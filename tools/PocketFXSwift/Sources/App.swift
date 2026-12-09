@@ -1,0 +1,896 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import SwiftUI
+import AppKit
+import CoreText
+import CryptoKit
+import UniformTypeIdentifiers
+import IOKit.pwr_mgt
+
+// Keep this name distinct from SwiftUI.View.font(_:) inside View conformances.
+private func pocketFont(_ size: CGFloat,_ weight: String = "Regular") -> Font { .custom("Metropolis-\(weight)",size:size) }
+private func registerFonts() {
+    guard let root = Bundle.main.resourceURL?.appendingPathComponent("Fonts") else { return }
+    for url in (try? FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:nil)) ?? [] where url.pathExtension == "otf" {
+        CTFontManagerRegisterFontsForURL(url as CFURL,.process,nil)
+    }
+}
+final class Model: ObservableObject {
+    @Published var ports = [DevicePort]()
+    @Published var midiInventory = ""
+    @Published var selected: UInt32 = 0
+    @Published var detected: Detected?
+    @Published var package: FirmwarePackage?
+    @Published var filename = ""
+    @Published var fileSHA = ""
+    @Published var expectedSHA = "" { didSet { if expectedSHA != oldValue {package=nil;consent=false;if hasFirmwareInput {status="Checksum changed. Click Verify SHA-256."}} } }
+    @Published var firmwareSource = ""
+    @Published var hasFirmwareInput = false
+    @Published var githubURL = ""
+    @Published var githubAssets = [GitHubFirmwareAsset]()
+    @Published var githubAssetID = 0
+    private var firmwareInput:FirmwareInput?
+    private var githubCatalog:GitHubFirmwareCatalog?
+    @Published var status = "Connect a device to begin."
+    @Published var log = ""
+    @Published var busy = false
+    @Published var flashing = false
+    @Published var fraction: Double? = nil
+    @Published var consent = false
+    @Published var confirm = false
+    @Published var backup: BackupEvidence?
+    @Published var fm1Recovery: FM1Recovery?
+    @Published var fm1Backup: FM1BackupEvidence?
+    var canBackUpFM1:Bool { guard let d=detected else {return false};return !busy && OTA.fm1Normal(d.identity) && ports == [d.port] && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 14 }
+    @Published var padBackupFolder: URL?
+    var canBackUpPad: Bool {
+        guard !busy,let d=detected else{return false}
+        return PadStockRead.eligible(ports,d)
+    }
+    @Published var backupConfirmed = false
+    private let work = DispatchQueue(label:"PocketFX.MIDI",qos:.userInitiated)
+    private var transport: CoreTransport?
+    var canBackUp: Bool {
+        guard let d = detected else { return false }
+        return !busy && OTA.allowed(d.identity) && !d.identity.hasPrefix("ota-") && ports == [d.port]
+    }
+    var canConfirmBackup: Bool {
+        guard let d = detected, let b = backup else { return false }
+        return !busy && (BackupEvidence.originalIdentity(d.identity) == b.identity ||
+            (package?.acceptsBackup(identity:b.identity,size:b.byteCount,for:d.identity) ?? false))
+    }
+    var updateBlocker: String? {
+        if busy { return "An operation is in progress." }
+        guard let d = detected else { return ports.isEmpty ? "No eligible USB MIDI port. Connect the device in normal USB MIDI mode, then Scan." : "Identify the connected device (Scan or Identify)." }
+        guard ports == [d.port] else { return "Disconnect other MIDI hardware and scan again." }
+        guard let p = package else { return hasFirmwareInput ? "Verify the firmware's expected SHA-256 before installing." : "Choose firmware or load a GitHub release." }
+        guard p.trusted else { return "Firmware is not approved. Reopen it and verify its checksum." }
+        guard p.permits(d.identity) else { return "This firmware cannot be installed from the detected identity." }
+        if p.isFM1 {
+            guard let r=fm1Recovery,r.permits(p,device:d.identity) else {return "Choose a separate compatible FM-1 recovery FWSC before installing."}
+            return nil
+        }
+        guard let b = backup else { return "Choose an existing recovery backup once. No new dump is needed." }
+        guard p.acceptsBackup(identity:b.identity,size:b.byteCount,for:d.identity) else { return "Choose a compatible existing recovery backup in Backups." }
+        return nil
+    }
+    var canUpdate: Bool { updateBlocker == nil }
+    private func backupHash(_ data: Data) -> String { SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined() }
+    private func append(_ s: String) { log += "\(DateFormatter.localizedString(from:Date(),dateStyle:.none,timeStyle:.medium))  \(s)\n" }
+    private func updater(_ transport: CoreTransport) -> Updater {
+        Updater(transport,log:{ [weak self] s in DispatchQueue.main.async { self?.append(s) } },progress:{ [weak self] s,f in DispatchQueue.main.async { self?.status=s; self?.fraction=f } })
+    }
+    func scan() {
+        guard !busy else { append("Scan ignored: another operation is busy."); return }
+        append("Scan requested: enumerating CoreMIDI devices and private endpoints.")
+        busy=true; detected=nil; consent=false; backupConfirmed=false; status="Scanning MIDI devices…"; fraction=nil
+        work.async {
+            do {
+                if self.transport == nil { self.transport = try CoreTransport() }
+                let ports = self.transport!.ports()
+                let inventory = self.transport!.inventory()
+                let service = ports.filter { PadStockRead.privateName($0.name) }
+                DispatchQueue.main.async { self.ports=ports; self.midiInventory=inventory; self.selected=(service.count == 1 ? service.first : ports.first)?.source ?? 0; self.busy=false; self.status=ports.isEmpty ? "No eligible USB MIDI port. Check the Device card and Diagnostics." : "Select a device and identify it."; self.append("Found \(ports.count) paired MIDI port(s).")
+                    if !inventory.isEmpty { self.append(inventory) }
+                    for p in ports { self.append("Eligible pair: \(p.name) [IN \(p.source), OUT \(p.destination)]") }
+                    if ports.count == 1 || service.count == 1 { self.identify() }
+                }
+            } catch { DispatchQueue.main.async { self.fail(error) } }
+        }
+    }
+    func identify() {
+        guard !busy else { append("Identify ignored: another operation is busy."); return }
+        guard let p=ports.first(where:{$0.source == selected}) else { append("Identify blocked: no selected paired MIDI endpoint. Scan again."); status="No selected MIDI endpoint."; return }
+        busy=true; detected=nil; consent=false; backupConfirmed=false; status="Reading device identity…"; fraction=nil
+        append("Identifying \(p.name) [IN \(p.source), OUT \(p.destination)]")
+        work.async {
+            do {
+                guard let t=self.transport else { throw FXError("Scan devices first.") }; let d = try self.updater(t).detect(p)
+                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (OTA.allowed(d.identity) || OTA.fm1(d.identity)) ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
+            } catch { DispatchQueue.main.async { self.fail(error) } }
+        }
+    }
+    func pickFile() {
+        guard !busy else {return}
+        let panel=NSOpenPanel();panel.canChooseDirectories=false;panel.allowsMultipleSelection=false
+        panel.allowedContentTypes=[UTType(filenameExtension:"fwsc") ?? .data,.zip]
+        panel.message="Choose a firmware FWSC or ZIP. You can paste its published SHA-256 after opening it."
+        guard panel.runModal() == .OK,let url=panel.url else {return}
+        openFirmware(url)
+    }
+    private func clearFirmware() {
+        package=nil;firmwareInput=nil;hasFirmwareInput=false;expectedSHA="";fileSHA="";firmwareSource="";filename="";consent=false
+    }
+    func openFirmware(_ url:URL,expectedSHA:String = "") {
+        guard !busy else {return}
+        clearFirmware();githubCatalog=nil;githubAssets=[];githubAssetID=0
+        self.expectedSHA=expectedSHA;filename=url.lastPathComponent;busy=true;status="Reading firmware and checksum…";fraction=nil
+        work.async {
+            do {
+                let input=try FirmwareInput.open(url)
+                self.verifyFirmware(input,expectedSHA:expectedSHA,source:"Local file")
+            } catch {DispatchQueue.main.async {self.fail(error)}}
+        }
+    }
+    func verifyExpectedSHA() {
+        guard !busy,let input=firmwareInput else {return}
+        let expected=expectedSHA,source=firmwareSource
+        package=nil;busy=true;status="Verifying SHA-256…";fraction=nil
+        work.async {self.verifyFirmware(input,expectedSHA:expected,source:source)}
+    }
+    private func verifyFirmware(_ input:FirmwareInput,expectedSHA:String,source:String) {
+        let sha=backupHash(input.bytes)
+        do {
+            let p=try input.verified(expectedSHA:expectedSHA,hash:{self.backupHash(Data($0))})
+            DispatchQueue.main.async {
+                self.firmwareInput=input;self.hasFirmwareInput=true;self.fileSHA=sha;self.filename=input.name;self.firmwareSource=source
+                self.package=p;self.busy=false;self.status="Firmware checksum and compatibility checks passed."
+                if CommandLine.arguments.contains("--smoke-test") {AppDelegate.smokeImportVerified=p.trusted}
+                self.append("Verified "+input.name+" · "+p.product+" · "+source+" · SHA-256 "+p.sha)
+            }
+        } catch {
+            DispatchQueue.main.async {
+                self.firmwareInput=input;self.hasFirmwareInput=true;self.fileSHA=sha;self.filename=input.name;self.firmwareSource=source;self.package=nil
+                if error is FirmwareInput.MissingChecksum {self.busy=false;self.status=error.localizedDescription;self.append("Checksum required for "+input.name)}
+                else {self.fail(error)}
+            }
+        }
+    }
+    func loadGitHub() {
+        guard !busy else {return}
+        let text=githubURL
+        clearFirmware();githubCatalog=nil;githubAssets=[];githubAssetID=0;busy=true;fraction=nil;status="Reading GitHub release assets and checksums…"
+        work.async {
+            do {
+                let source=try GitHubFirmwareSource.parse(text),catalog=try GitHubFirmwareCatalog.load(source)
+                if let name=source.assetName,let asset=catalog.assets.first(where:{$0.name==name}) {
+                    self.downloadGitHub(catalog,asset)
+                } else {
+                    DispatchQueue.main.async {
+                        self.githubCatalog=catalog;self.githubAssets=catalog.assets;self.busy=false
+                        self.status="Choose the firmware asset for your device, then download it."
+                    }
+                }
+            } catch {DispatchQueue.main.async {self.fail(error)}}
+        }
+    }
+    func downloadSelectedGitHubAsset() {
+        guard !busy,let catalog=githubCatalog,let asset=catalog.assets.first(where:{$0.id==githubAssetID}) else {return}
+        clearFirmware();busy=true;fraction=nil;status="Downloading "+asset.name+"…"
+        work.async {self.downloadGitHub(catalog,asset)}
+    }
+    private func downloadGitHub(_ catalog:GitHubFirmwareCatalog,_ asset:GitHubFirmwareAsset) {
+        do {
+            let input=try catalog.download(asset)
+            self.verifyFirmware(input,expectedSHA:"",source:"GitHub "+catalog.source.owner+"/"+catalog.source.repository+" · "+catalog.tag)
+        } catch {DispatchQueue.main.async {self.fail(error)}}
+    }
+    func chooseFM1Recovery() {
+        guard !busy else {return}
+        let panel=NSOpenPanel();panel.canChooseDirectories=false;panel.allowsMultipleSelection=false
+        panel.allowedContentTypes=[UTType(filenameExtension:"fwsc") ?? .data]
+        guard panel.runModal() == .OK,let url=panel.url else {return}
+        fm1Recovery=nil;busy=true;status="Verifying FM-1 recovery FWSC…"
+        work.async {
+            do {
+                let r=try FM1Recovery.verify(url,hash:self.backupHash)
+                DispatchQueue.main.async {self.fm1Recovery=r;self.busy=false;self.status="FM-1 recovery file verified.";self.append("FM-1 recovery: "+r.identity+" · SHA-256 "+r.sha)}
+            } catch {DispatchQueue.main.async {self.fail(error)}}
+        }
+    }
+    func restoreRememberedBackup() {
+        guard !busy,let path=UserDefaults.standard.string(forKey:"RecoveryBackupPath"),
+              let sha=UserDefaults.standard.string(forKey:"RecoveryBackupSHA") else {return}
+        do {
+            let b=try BackupEvidence.verify(folder:URL(fileURLWithPath:path),hash:backupHash)
+            guard b.sha256==sha else {throw FXError("Remembered recovery backup changed.")}
+            backup=b;append("Reused recovery backup: "+b.identity)
+        } catch {backup=nil;append("Remembered recovery backup unavailable: "+error.localizedDescription)}
+    }
+    func forgetRecoveryBackup() {
+        guard !busy else {return}
+        UserDefaults.standard.removeObject(forKey:"RecoveryBackupPath")
+        UserDefaults.standard.removeObject(forKey:"RecoveryBackupSHA")
+        backup=nil
+    }
+    var stockRestoreBlocker:String? {
+        if busy{return "An operation is in progress."}
+        guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion>=14 else{return "Requires macOS 14+."}
+        guard let d=detected,OTA.fm1Custom(d.identity),ports==[d.port] else{return "Identify one FM-1 running custom firmware."}
+        guard let b=fm1Backup,b.identity==d.identity,b.flashID=="0x856014",
+              b.unitID.range(of:"^[0-9a-f]{16}$",options:.regularExpression) != nil else{return "Back up this FM-1 or verify its existing full backup in Backups. First-chip P25Q80 only in this version."}
+        return nil
+    }
+    func requestStockRestore() {
+        guard stockRestoreBlocker==nil,let d=detected,let b=fm1Backup else{return}
+        let panel=NSOpenPanel();panel.canChooseDirectories=false;panel.allowsMultipleSelection=false
+        panel.allowedContentTypes=[UTType(filenameExtension:"fwsc") ?? .data]
+        panel.title="Choose Official FM-1 V15 or V16 FWSC"
+        guard panel.runModal() == .OK,let url=panel.url else{return}
+        let stock:FM1Recovery
+        do {
+            stock=try FM1Recovery.verify(url,hash:backupHash)
+            guard FM1StockRestore.permits(device:d.identity,backup:b,stock:stock) else{throw FXError("Choose exact official V15 or V16, not a custom package.")}
+        } catch {fail(error);return}
+        let alert=NSAlert()
+        alert.messageText="Restore M-VAVE "+(stock.identity=="FM-1_015" ? "V15" : "V16")+"?"
+        alert.informativeText="This switches firmware and may overwrite the stock boot area, projects, settings and samples. V15 also replaces all four voice banks with factory voices. Confirm the verified backup is from this physical FM-1; the MIDI identity does not prove its unique unit ID. The device may refuse a stock package if its bootloader differs. No compatibility bypass is used. Keep power and USB connected; do not unplug or quit."
+        alert.addButton(withTitle:"Restore Official Firmware");alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        busy=true;flashing=true;AppDelegate.updating=true;fraction=0;status="Rechecking stock firmware and FM-1 backup…"
+        work.async {
+            var assertion:IOPMAssertionID=0
+            let result=IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep as CFString,IOPMAssertionLevel(kIOPMAssertionLevelOn),"Pocket Updater FM-1 stock restore" as CFString,&assertion)
+            guard result==kIOReturnSuccess else{DispatchQueue.main.async{self.fail(FXError("Could not prevent sleep; no restore started."))};return}
+            defer{IOPMAssertionRelease(assertion)}
+            do {
+                guard try FM1BackupEvidence.verify(folder:b.directory,hash:self.backupHash)==b,
+                      try FM1Recovery.verify(stock.url,hash:self.backupHash)==stock else{throw FXError("Backup or firmware changed.")}
+                guard let t=self.transport,t.ports()==[d.port] else{throw FXError("MIDI device set changed.")}
+                let l=try t.open(d.port)
+                do{defer{l.close()};guard try self.updater(t).identity(l)==d.identity else{throw FXError("FM-1 identity changed.")}}
+                DispatchQueue.main.async{self.append("Official FM-1 restore selected: "+stock.identity+"; verified backup rechecked.")}
+                try FM1StockRestore.run(stock:stock,device:d.identity,backup:b){o in
+                    if o["event"] as? String=="progress" {
+                        let f=o["fraction"] as? Double;let msg=o["message"] as? String ?? "Restoring stock firmware…"
+                        DispatchQueue.main.async{self.fraction=f;self.status=msg}
+                    }
+                    if o["event"] as? String=="firmware_installed"{DispatchQueue.main.async{self.append("Official restart identity confirmed; checking remaining restore steps.")}}
+                }
+                DispatchQueue.main.async{
+                    self.busy=false;self.flashing=false;AppDelegate.updating=false;self.detected=nil;self.fraction=1
+                    self.status="Official firmware restored: "+stock.identity+". Scan again."
+                    self.append("Stock restore completed: "+stock.identity)
+                }
+            } catch {DispatchQueue.main.async{
+                self.detected=nil;self.fail(error)
+                self.append("Restore stopped. Keep the FM-1 powered; reidentify before further action. Do not retry with a different package in loader mode.")
+            }}
+        }
+    }
+    var rawRestoreBlocker:String? {
+        guard canBackUpFM1 else{return "Identify one normal-mode FM-1 on macOS 14+."}
+        guard let b=fm1Backup,b.unitID.range(of:"^[0-9a-f]{16}$",options:.regularExpression) != nil,
+              b.unitID != "0000000000000000",b.unitID != "ffffffffffffffff" else {
+            return "Verify a full FM-1 backup with its physical unit ID first."
+        }
+        return nil
+    }
+    func requestRawRestore() {
+        guard rawRestoreBlocker==nil,let d=detected,let b=fm1Backup else{return}
+        let alert=NSAlert();alert.messageText="Restore complete FM-1 flash?"
+        alert.informativeText="This overwrites the connected FM-1 with the selected 1 MiB snapshot, including bootloader, firmware, sounds, settings and factory data if changed. The actual flash unit ID, key and chip must match the backup before any flash write. A fresh rollback backup is saved and checked first. Only restore a snapshot known to have booted correctly; raw read verification does not guarantee its internal application CRCs or bootability. Keep the device charged and connected; do not power off if a write fails. The entire result is read twice and checked against the selected backup."
+        alert.addButton(withTitle:"Restore Known-Working Snapshot");alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        let panel=NSSavePanel();panel.title="Save Pre-Restore Rollback Backup";panel.prompt="Save and Restore"
+        panel.canCreateDirectories=true;panel.directoryURL=FileManager.default.homeDirectoryForCurrentUser
+        let date=DateFormatter();date.dateFormat="yyyyMMdd-HHmmss"
+        panel.nameFieldStringValue="FM1-before-restore-"+date.string(from:Date())
+        guard panel.runModal() == .OK,let folder=panel.url,rawRestoreBlocker==nil else{return}
+        do{
+            guard !FileManager.default.fileExists(atPath:folder.path) else{throw FXError("Select a new rollback folder.")}
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+            guard (try folder.resourceValues(forKeys:[.volumeAvailableCapacityKey]).volumeAvailableCapacity ?? 0)>=40*1024*1024 else{throw FXError("At least 40 MB free is required.")}
+        }catch{fail(error);return}
+        busy=true;flashing=true;AppDelegate.updating=true;fraction=nil;status="Checking selected backup and rollback destination…"
+        work.async{
+            var assertion:IOPMAssertionID=0
+            let result=IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep as CFString,IOPMAssertionLevel(kIOPMAssertionLevelOn),"Pocket Updater FM-1 raw restore" as CFString,&assertion)
+            guard result==kIOReturnSuccess else{DispatchQueue.main.async{self.fail(FXError("Could not prevent sleep; no restore started."))};return}
+            defer{IOPMAssertionRelease(assertion)}
+            var entered=false
+            do{
+                guard try FM1BackupEvidence.verify(folder:b.directory,hash:self.backupHash)==b else{throw FXError("Selected backup changed.")}
+                let runner=try BackupRunner()
+                try runner.run(["--fm1-preflight"],nativeUSB:true)
+                let suffix=["--output",folder.path,"--identity",d.identity]
+                try runner.run(["--fm1-check-output"]+suffix,administrator:true)
+                guard let t=self.transport,t.ports()==[d.port] else{throw FXError("Connect only the identified FM-1.")}
+                do{
+                    let link=try t.open(d.port);defer{link.close()}
+                    guard try self.updater(t).identity(link)==d.identity else{throw FXError("Device identity changed.")}
+                    try runner.run(["--fm1-preflight"],nativeUSB:true)
+                    try link.send([0xf0,0x22,0x24,0x35,0x7d,0xf7]);entered=true
+                }
+                DispatchQueue.main.async{self.detected=nil;self.status="Authorize USB restore; checking physical unit ID…"}
+                try runner.run(["--fm1-restore"]+suffix+["--source",b.directory.path,"--sha256",b.sha256],administrator:true){o in
+                    let kind=o["event"] as? String
+                    if kind=="progress" {
+                        let f=o["fraction"] as? Double;let msg=o["message"] as? String ?? "Restoring…"
+                        DispatchQueue.main.async{self.fraction=f;self.status=msg}
+                    }
+                    if kind=="rollback_saved"{
+                        let count=o["sectors"] as? Int ?? 0
+                        DispatchQueue.main.async{self.append("Same physical unit verified; rollback saved; "+String(count)+" sectors planned.")}
+                    }
+                    if let details=o["details"],let data=try? JSONSerialization.data(withJSONObject:details,options:[.sortedKeys]),let s=String(data:data,encoding:.utf8){
+                        DispatchQueue.main.async{self.append("FM1Kit restore: "+s)}
+                    }
+                }
+                let rollback=try FM1BackupEvidence.verify(folder:folder,hash:self.backupHash)
+                guard rollback.unitID==b.unitID,rollback.flashID==b.flashID else{throw FXError("Rollback metadata mismatch.")}
+                DispatchQueue.main.async{
+                    self.busy=false;self.flashing=false;AppDelegate.updating=false;self.fraction=1
+                    self.status="Full flash restore verified. Switch FM-1 off and on, then identify."
+                    self.append("Full restore verified: "+b.sha256+"; rollback: "+folder.path)
+                    NSWorkspace.shared.open(folder)
+                }
+            }catch{
+                let wasInROM=entered
+                DispatchQueue.main.async{
+                    self.fail(error)
+                    if wasInROM{
+                        self.detected=nil
+                        self.append("Restore stopped. Keep FM-1 powered; do not power-cycle after a failed write. Inspect diagnostics and rollback folder "+folder.path)
+                    }
+                }
+            }
+        }
+    }
+    func requestPadBackup(_ label: String) {
+        guard canBackUpPad,let d=detected,["SMC-PAD Pocket","STARRYPAD MINI"].contains(label) else{return}
+        let alert=NSAlert();alert.messageText="Read \(label) stock firmware?"
+        alert.informativeText="Connect only this physical controller over USB; close MidiSuite, DAWs and other MIDI tools. Confirm the label on the controller. Two reads of the expected 512 KiB SINCO CPU-visible flash range will be compared. This does not enter ROM mode or write anything. It is not a raw flash recovery image, and the USB MIDI identity is not a unique hardware serial."
+        alert.addButton(withTitle:"Read Only");alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        let panel=NSSavePanel();panel.title="Save Pad Firmware View";panel.prompt="Read and Save"
+        let date=DateFormatter();date.dateFormat="yyyyMMdd-HHmmss"
+        panel.nameFieldStringValue=label.replacingOccurrences(of:" ",with:"-")+"-SINCO-"+date.string(from:Date())
+        panel.message="Choose a new backup folder. Keep the two controllers' backups separate."
+        guard panel.runModal() == .OK,let folder=panel.url else{return}
+        guard !FileManager.default.fileExists(atPath:folder.path) else{status="Choose a new folder; existing backups are never overwritten.";return}
+        busy=true;padBackupFolder=nil;AppDelegate.updating=true;fraction=0;status="Starting read-only pad extraction…"
+        work.async {
+            var assertion: IOPMAssertionID=0
+            let result=IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep as CFString,IOPMAssertionLevel(kIOPMAssertionLevelOn),"Pocket Updater pad read" as CFString,&assertion)
+            guard result == kIOReturnSuccess else{DispatchQueue.main.async{self.fail(FXError("Could not prevent sleep; backup not started."))};return}
+            defer{IOPMAssertionRelease(assertion)}
+            do {
+                guard let t=self.transport else{throw FXError("Scan devices first.")}
+                let (a,b)=try PadStockRead.capture(t,d){message,fraction in
+                    DispatchQueue.main.async{self.status=message;self.fraction=fraction}
+                }
+                let sha=self.backupHash(a)
+                let meta:[String:Any]=["format":"sinco-cpu-view-v1","user_confirmed_device_label":label,"original_identity":d.identity,
+                    "midi_port":d.port.name,"flash_type":0,"start":0,"byte_count":a.count,"read_count":2,"reads_match":true,
+                    "sha256":sha,"raw_recovery_image":false,"unique_unit_id_verified":false,"captured_at":ISO8601DateFormatter().string(from:Date())]
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+                let f1=folder.appendingPathComponent("sinco-1.bin"),f2=folder.appendingPathComponent("sinco-2.bin")
+                try a.write(to:f1,options:.withoutOverwriting);try b.write(to:f2,options:.withoutOverwriting)
+                guard try Data(contentsOf:f1)==a,try Data(contentsOf:f2)==b else{throw FXError("Saved pad files failed readback.")}
+                try JSONSerialization.data(withJSONObject:meta,options:[.prettyPrinted,.sortedKeys]).write(to:folder.appendingPathComponent("pad-backup.json"),options:.withoutOverwriting)
+                DispatchQueue.main.async{self.padBackupFolder=folder;self.busy=false;self.fraction=1;AppDelegate.updating=false
+                    self.status="Two matching pad reads saved (512 KiB each). Read-only CPU view, not raw recovery."
+                    self.append("\(label) · \(d.identity) · SHA-256 \(sha) · \(folder.path)")}
+            } catch {DispatchQueue.main.async{self.fail(error);self.append("No verified pad backup accepted. Partial local files may remain at "+folder.path)}}
+        }
+    }
+
+    func requestFM1Backup() {
+        guard canBackUpFM1,let device=detected else {return}
+        let alert=NSAlert();alert.messageText="Back Up FM-1 Full Flash?"
+        alert.informativeText="The dedicated FM1Kit reader will enter USB download mode, load verified code into RAM, read all 1 MiB twice and check the chip CRC-32. No flash write or erase is sent. Keep the FM-1 powered; allow removable-volume access if asked. Choose Ignore if macOS reports an unreadable disk. Power-cycle only after the operation stops. Full restore is a separate explicitly authorized action."
+        alert.addButton(withTitle:"Authorize and Back Up");alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else {return}
+        let panel=NSSavePanel();panel.title="Back Up FM-1";panel.prompt="Back Up";panel.canCreateDirectories=true
+        panel.directoryURL=FileManager.default.homeDirectoryForCurrentUser
+        let date=DateFormatter();date.dateFormat="yyyyMMdd-HHmmss"
+        panel.nameFieldStringValue="FM1-backup-"+date.string(from:Date())
+        guard panel.runModal() == .OK,let folder=panel.url,canBackUpFM1 else {return}
+        do {
+            guard !FileManager.default.fileExists(atPath:folder.path) else {throw FXError("Choose a new backup folder.")}
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+            guard (try folder.resourceValues(forKeys:[.volumeAvailableCapacityKey]).volumeAvailableCapacity ?? 0)>=40*1024*1024 else {throw FXError("At least 40 MB free is required.")}
+        } catch {fail(error);return}
+        busy=true;fm1Backup=nil;AppDelegate.updating=true;fraction=nil;status="Checking FM1Kit backup helper…"
+        work.async {
+            var assertion:IOPMAssertionID=0
+            let result=IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep as CFString,IOPMAssertionLevel(kIOPMAssertionLevelOn),"Pocket Updater FM-1 backup" as CFString,&assertion)
+            guard result==kIOReturnSuccess else {DispatchQueue.main.async{self.fail(FXError("Could not prevent sleep; backup not started."))};return}
+            defer{IOPMAssertionRelease(assertion)}
+            var entered=false
+            do {
+                let runner=try BackupRunner()
+                try runner.run(["--fm1-preflight"],nativeUSB:true)
+                let suffix=["--output",folder.path,"--identity",device.identity]
+                try runner.run(["--fm1-check-output"]+suffix,administrator:true)
+                guard let t=self.transport,t.ports()==[device.port] else {throw FXError("Connect only the identified FM-1 and scan again.")}
+                // Recheck identity immediately before the single ROM-mode request.
+                do {
+                    let link=try t.open(device.port);defer{link.close()}
+                    guard try self.updater(t).identity(link)==device.identity else {throw FXError("FM-1 identity changed.")}
+                    try runner.run(["--fm1-preflight"],nativeUSB:true)
+                    try link.send([0xf0,0x22,0x24,0x35,0x7d,0xf7]);entered=true
+                }
+                DispatchQueue.main.async{self.detected=nil;self.status="Authorize FM-1 USB capture…";self.append("FM-1 identity rechecked; requested download mode.")}
+                try runner.run(["--fm1-dump"]+suffix,administrator:true){o in
+                    if o["event"] as? String=="progress" {
+                        let f=o["fraction"] as? Double;let msg=o["message"] as? String ?? "Reading FM-1…"
+                        DispatchQueue.main.async{self.status=msg;self.fraction=f}
+                    }
+                    if let details=o["details"],let data=try? JSONSerialization.data(withJSONObject:details,options:[.sortedKeys]),let s=String(data:data,encoding:.utf8) {
+                        DispatchQueue.main.async{self.append("FM1Kit: "+s)}
+                    }
+                }
+                let b=try FM1BackupEvidence.verify(folder:folder,hash:self.backupHash)
+                guard b.identity==device.identity else {throw FXError("FM-1 backup identity mismatch.")}
+                DispatchQueue.main.async {
+                    self.fm1Backup=b;self.busy=false;self.fraction=1;AppDelegate.updating=false
+                    self.status="FM-1 backup verified (1 MiB). Switch it off and on, then scan."
+                    self.append("FM-1 backup SHA-256 "+b.sha256+"; chip "+b.flashID+"; folder "+folder.path)
+                    NSWorkspace.shared.open(folder)
+                }
+            } catch {
+                let wasInROM=entered
+                DispatchQueue.main.async {
+                    if wasInROM {self.detected=nil}
+                    self.fail(error);self.append("No verified FM-1 backup accepted. Partial files may remain at "+folder.path)
+                    if wasInROM {self.status += " The backup has stopped. Power-cycle the FM-1 and scan again."}
+                }
+            }
+        }
+    }
+    func requestBackup(_ mode: BackupMode) {
+        guard canBackUp else { return }
+        append("Backup requested: " + mode.rawValue)
+        let alert = NSAlert()
+        alert.messageText = mode.administrator ? "Authorize USB ROM Access?" : "Back Up Original Firmware?"
+        alert.informativeText = mode.administrator
+            ? "The native helper asks for administrator authorization to check the destination and read the original flash twice. The app remains unprivileged. Save outside Downloads, Desktop and Documents. Keep the device connected, allow removable-volume access if asked, and choose Ignore for any disk warning. Power-cycle only after the helper stops. Restoration is not implemented."
+            : "This experimental procedure enters USB ROM mode, loads a reader into RAM and reads flash twice without flash write or erase commands. Keep the device connected and power-cycle after the helper stops. Restoration is not implemented."
+        alert.addButton(withTitle:mode.administrator ? "Authorize and Back Up" : "Back Up")
+        alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { append("Backup cancelled: " + mode.rawValue); return }
+        append("Backup confirmed: " + mode.rawValue)
+        backUpOriginal(mode:mode)
+    }
+    private func backUpOriginal(mode: BackupMode) {
+        let administrator = mode.administrator
+        guard canBackUp, let device = detected else { return }
+        let panel = NSSavePanel()
+        panel.title = "Back Up Original Firmware"
+        panel.message = "Choose where to create a new backup folder."
+        panel.prompt = "Back Up"
+        panel.canCreateDirectories = true
+        if administrator { panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser }
+        let date = DateFormatter(); date.dateFormat = "yyyyMMdd-HHmmss"
+        panel.nameFieldStringValue = "PocketFX-\(device.identity.replacingOccurrences(of:" ",with:"-"))-\(date.string(from:Date()))"
+        guard panel.runModal() == .OK, let folder = panel.url, canBackUp else { return }
+        do {
+            guard !FileManager.default.fileExists(atPath:folder.path) else { throw FXError("Choose a new folder; existing backups are never overwritten.") }
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+            let available = try folder.resourceValues(forKeys:[.volumeAvailableCapacityKey]).volumeAvailableCapacity ?? 0
+            guard available >= 40 * 1024 * 1024 else { throw FXError("At least 40 MB of free space is required for a full backup.") }
+        } catch { fail(error); return }
+        busy=true; backup=nil; backupConfirmed=false; consent=false; fraction=nil
+        AppDelegate.updating=true; status="Checking backup support…"
+        let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "unknown"
+        append("Backup dispatched: " + mode.rawValue)
+        append("Pocket Updater \(version): starting \(mode.action).")
+        work.async {
+            var assertion: IOPMAssertionID = 0
+            let result = IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep as CFString,IOPMAssertionLevel(kIOPMAssertionLevelOn),"Pocket Updater original firmware backup" as CFString,&assertion)
+            guard result == kIOReturnSuccess else { DispatchQueue.main.async { self.fail(FXError("Could not prevent system sleep; backup was not started.")) }; return }
+            defer { IOPMAssertionRelease(assertion) }
+            var enteredROM = false
+            do {
+                let runner = try BackupRunner()
+                try runner.run(["--preflight"],nativeUSB:administrator)
+                if let check = mode.destinationArguments(folder:folder,identity:device.identity) {
+                    DispatchQueue.main.async { self.status="Authorize destination access before entering ROM mode…" }
+                    try runner.run(check,administrator:true) { object in
+                        if object["event"] as? String == "diagnostic",
+                           let details = object["details"],
+                           let data = try? JSONSerialization.data(withJSONObject:details,options:[.sortedKeys]),
+                           let text = String(data:data,encoding:.utf8) {
+                            DispatchQueue.main.async { self.append("Destination diagnostic: " + text) }
+                        }
+                    }
+                    DispatchQueue.main.async { self.append("Administrator destination preflight passed.") }
+                }
+                guard let transport = self.transport, transport.ports() == [device.port] else { throw FXError("Connect only the identified device and scan again.") }
+                do {
+                    let link = try transport.open(device.port)
+                    defer { link.close() }
+                    guard try self.updater(transport).identity(link) == device.identity else { throw FXError("Device identity changed; backup was not started.") }
+                    Thread.sleep(forTimeInterval:0.3)
+                    try link.send([0xf0,0x22,0x24,0x35,0x7d,0xf7])
+                    enteredROM = true
+                    for _ in 0..<2 { Thread.sleep(forTimeInterval:0.02); try? link.send([0xf0,0x22,0x24,0x35,0x7d,0xf7]) }
+                }
+                DispatchQueue.main.async { self.detected=nil; self.append("Original identity rechecked: \(device.identity). Requested USB ROM mode for backup.") }
+                let arguments = mode.dumpArguments(folder:folder,identity:device.identity)
+                if administrator {
+                    DispatchQueue.main.async { self.status="Authorize USB ROM access. Allow removable-volume access if macOS asks. Backup progress is reported by the helper." }
+                }
+                try runner.run(arguments,administrator:administrator) { object in
+                    if object["event"] as? String == "diagnostic",
+                       let details = object["details"],
+                       let data = try? JSONSerialization.data(withJSONObject:details,options:[.sortedKeys]),
+                       let text = String(data:data,encoding:.utf8) {
+                        DispatchQueue.main.async { self.append("USB diagnostic: " + text) }
+                    }
+                    if object["event"] as? String == "progress" {
+                        let message = object["message"] as? String ?? "Reading original flash…"
+                        let fraction = object["fraction"] as? Double
+                        DispatchQueue.main.async { self.status=message; self.fraction=fraction }
+                    }
+                }
+                let evidence = try BackupEvidence.verify(folder:folder,hash:self.backupHash)
+                guard evidence.identity == device.identity else { throw FXError("Backup identity mismatch.") }
+                DispatchQueue.main.async {
+                    self.backup=evidence; self.busy=false; self.fraction=1; AppDelegate.updating=false
+                    self.status="Two matching flash reads saved. Power-cycle the device, scan again and confirm that the backup came from this unit."
+                    self.append("Backup verified: \(evidence.byteCount) bytes, SHA-256 \(evidence.sha256). Saved to \(folder.path).")
+                    NSWorkspace.shared.open(folder)
+                }
+            } catch {
+                let wasInROM = enteredROM
+                DispatchQueue.main.async {
+                    if wasInROM { self.detected=nil }
+                    self.fail(error)
+                    self.append("No verified backup was accepted. Partial files, if present, remain in \(folder.path).")
+                    if wasInROM { self.status += " The backup has stopped. Power-cycle the device and scan again." }
+                }
+            }
+        }
+    }
+    func verifyBackup() {
+        guard !busy else { return }
+        let panel = NSOpenPanel(); panel.canChooseFiles=true; panel.canChooseDirectories=true
+        panel.allowedContentTypes=[.json]; panel.resolvesAliases=false
+        panel.allowsMultipleSelection=false; panel.prompt="Verify Backup"; panel.title="Choose an Existing Backup"
+        panel.message="Choose an extracted backup folder, fm1.json or manifest.json. The format is detected automatically. Recovery FWSC is separate."
+        guard panel.runModal() == .OK, let selection=panel.url else { return }
+        busy=true; backup=nil; fm1Backup=nil; backupConfirmed=false; consent=false; fraction=nil; status="Detecting and verifying backup format…"
+        work.async {
+            do {
+                let evidence = try VerifiedBackupSelection.verify(selection,hash:self.backupHash)
+                DispatchQueue.main.async {
+                    self.busy=false
+                    switch evidence {
+                    case .fm1(let b):
+                        self.fm1Backup=b; self.status="FM-1 backup hash and metadata verified. Recovery FWSC is selected separately."
+                        self.append("Imported verified FM-1 full backup for \(b.identity): \(b.sha256).")
+                    case .amp(let b):
+                        self.backup=b; self.status="Pocket AMP/Fame backup verified: \(b.identity). It will be remembered after your next confirmed flash."
+                        self.append("Imported verified Pocket AMP/Fame backup for \(b.identity): \(b.sha256).")
+                    }
+                }
+            } catch { DispatchQueue.main.async { self.fail(error) } }
+        }
+    }
+    func showBackup() { if let folder = backup?.directory { NSWorkspace.shared.open(folder) } }
+    func checkUSBAccess() {
+        guard !busy else { return }
+        busy=true; fraction=nil; status="Checking USB descriptors without changing device mode…"
+        work.async {
+            do {
+                try BackupRunner().run(["--diagnose"]) { object in
+                    if object["event"] as? String == "diagnostic", let details = object["details"],
+                       let data = try? JSONSerialization.data(withJSONObject:details,options:[.sortedKeys]),
+                       let text = String(data:data,encoding:.utf8) {
+                        DispatchQueue.main.async { self.append("USB diagnostic (no device-mode change): " + text) }
+                    }
+                }
+                DispatchQueue.main.async { self.busy=false; self.status="USB diagnostic recorded. Open Diagnostics → Copy Log. This check did not start a backup or change device mode." }
+            } catch { DispatchQueue.main.async { self.fail(error) } }
+        }
+    }
+    func update() {
+        guard canUpdate,let d=detected,let p=package else { return }
+        let evidence=backup, fmRecovery=fm1Recovery
+        if !p.isFM1,let evidence=evidence {
+            UserDefaults.standard.set(evidence.directory.path,forKey:"RecoveryBackupPath")
+            UserDefaults.standard.set(evidence.sha256,forKey:"RecoveryBackupSHA")
+        }
+        busy=true; flashing=true; AppDelegate.updating=true; consent=false; backupConfirmed=false; status="Rechecking backup and device…"; fraction=nil
+        work.async {
+            var assertion: IOPMAssertionID=0
+            let result=IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep as CFString,IOPMAssertionLevel(kIOPMAssertionLevelOn),"Pocket Updater firmware update" as CFString,&assertion)
+            guard result == kIOReturnSuccess else { DispatchQueue.main.async { self.fail(FXError("Could not prevent system sleep; update not started.")) }; return }
+            defer { IOPMAssertionRelease(assertion) }
+            do {
+                if p.isFM1 {
+                    guard let r=fmRecovery, r.permits(p,device:d.identity),
+                          try FM1Recovery.verify(r.url,hash:self.backupHash)==r else {throw FXError("FM-1 recovery file changed or is incompatible.")}
+                    DispatchQueue.main.async {self.append("FM-1 recovery FWSC rechecked. This is not a full flash backup.")}
+                } else {
+                guard let evidence=evidence else {throw FXError("Recovery backup missing.")}
+                guard try BackupEvidence.verify(folder:evidence.directory,hash:self.backupHash) == evidence else { throw FXError("Backup changed; verify it again before updating.") }
+                guard p.acceptsBackup(identity:evidence.identity,size:evidence.byteCount,for:d.identity) else {
+                    throw FXError("The selected backup does not match this update/recovery operation.")
+                }
+                if p.usesPendelLoader {
+                    let bytes = Array(try Data(contentsOf:evidence.directory.appendingPathComponent("flash-1.bin")))
+                    try p.validateRecoveryLayout(bytes)
+                    DispatchQueue.main.async { self.append("Offline recovery layout check passed (chip key and application/VM boundaries).") }
+                }
+                }
+                guard let t=self.transport else { throw FXError("No MIDI transport.") }
+                let id=try self.updater(t).update(p,d)
+                DispatchQueue.main.async { self.busy=false;self.flashing=false;AppDelegate.updating=false;self.detected=nil;self.status="Update verified: \(id). Scan to reconnect.";self.fraction=1 }
+            } catch { DispatchQueue.main.async { self.detected=nil; self.fail(error);self.append("Keep the device powered. Re-scan before any further update attempt.") } }
+        }
+    }
+    private func fail(_ error: Error) { busy=false;flashing=false;backupConfirmed=false;AppDelegate.updating=false;fraction=nil;status=error.localizedDescription;append("Error: \(status)") }
+    func copyLog() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(log,forType:.string) }
+}
+struct Card<Content: View>: View {
+    let title: String; let symbol: String; let content: Content
+    init(title: String, symbol: String, @ViewBuilder content: () -> Content) { self.title=title;self.symbol=symbol;self.content=content() }
+    var body: some View {
+        VStack(alignment:.leading,spacing:15) {
+            HStack(spacing:10) { Image(systemName:symbol).font(.system(size:19,weight:.light)); Text(title).font(pocketFont(16,"SemiBold")) }
+            content
+        }.padding(20).frame(maxWidth:.infinity,alignment:.leading)
+            .background(RoundedRectangle(cornerRadius:12).fill(Color(nsColor:.controlBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(Color.primary.opacity(0.10),lineWidth:1))
+    }
+}
+struct ValueRow: View { let key: String;let value: String
+    var body: some View { HStack(alignment:.firstTextBaseline) { Text(key).foregroundColor(.secondary);Spacer();Text(value).multilineTextAlignment(.trailing).textSelection(.enabled) }.font(pocketFont(12)) }
+}
+struct ContentView: View {
+    @ObservedObject var model: Model
+    @State private var page=0
+    var body: some View {
+        HStack(spacing:0) {
+            VStack(alignment:.leading,spacing:12) {
+                Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:49,height:49).padding(.bottom,5)
+                Text("Pocket Updater").font(pocketFont(18,"Medium")).fixedSize(horizontal:false,vertical:true);Text("Firmware & backup").font(pocketFont(11)).foregroundColor(.secondary).padding(.bottom,16)
+                nav("Firmware / USB", "arrow.up.circle",0);nav("Pad USB Write","cable.connector",4);nav("Bluetooth OTA","antenna.radiowaves.left.and.right",3);nav("Backups","externaldrive",2);nav("Diagnostics","waveform.path",1)
+                Spacer();Text("Native macOS · \(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.12")").font(pocketFont(10)).foregroundColor(.secondary)
+            }.padding(20).frame(width:185).background(Color(nsColor:.windowBackgroundColor))
+            Divider()
+            VStack(alignment:.leading,spacing:0) {
+                HStack {
+                    VStack(alignment:.leading,spacing:5) {
+                        Text(model.detected.map { OTA.family($0.identity) } ?? "Firmware management").font(pocketFont(24,"Medium"))
+                        Text(model.detected.map { "Firmware \(OTA.version($0.identity))" } ?? "USB MIDI firmware updater").font(pocketFont(12)).foregroundColor(.secondary)
+                    };Spacer();Button { model.scan() } label: { Label("Scan",systemImage:"arrow.clockwise") }.disabled(model.busy)
+                }.padding(24)
+                Divider()
+                ScrollView { VStack(alignment:.leading,spacing:18) { if page == 0 { firmware } else if page == 2 { originalBackup } else if page == 3 { BluetoothOTAView(model:model) } else if page == 4 { PadUSBWriteView(model:model) } else { diagnostics } }.padding(24).frame(maxWidth:850) }
+                Divider()
+                VStack(alignment:.leading,spacing:7) {
+                    Text(model.status).font(pocketFont(12)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                    if model.busy { if let f=model.fraction { ProgressView(value:f) } else { ProgressView().progressViewStyle(.linear) } }
+                }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+            }
+        }.frame(minWidth:760,minHeight:680).font(pocketFont(13)).tint(Color.primary).onAppear {
+            if !CommandLine.arguments.contains("--smoke-test") {model.restoreRememberedBackup();model.scan()}
+            else if let path=ProcessInfo.processInfo.environment["POCKETFX_UI_FIRMWARE_FIXTURE"] {
+                model.openFirmware(URL(fileURLWithPath:path),expectedSHA:ProcessInfo.processInfo.environment["POCKETFX_UI_FIRMWARE_SHA"] ?? "")
+            }
+        }
+            .alert("Update Firmware?",isPresented:$model.confirm) {
+                Button("Cancel",role:.cancel) {};Button("Update",role:.destructive) { model.update() }
+            } message: {
+                if model.package?.isFM1 == true {
+                    Text("Flash \(model.filename) to \(model.detected?.identity ?? "FM-1")? Confirm this is your physical FM-1, the selected recovery file is appropriate and you accept experimental installation risk. Only resume your own interrupted update. Keep power and USB connected. Recovery FWSC is not a raw backup; a non-booting FM-1 may need ROM rescue. Same-version restart does not prove which build is installed. " + (model.package?.fm1Approved == true ? "Local checksum is not a publisher signature." : "Reviewed package checksum matches."))
+                } else {
+                    Text("Flash \(model.package?.product ?? "firmware") to \(model.detected?.identity ?? "device")? By continuing, you confirm that the recovery backup is from this physical device and accept the experimental firmware risk. No new backup will be taken. Only resume your own interrupted update. Keep power and USB connected. " + (model.package?.customApproved == true ? "This local build has a matching checksum, not a publisher signature. Only continue if you trust its source." : "Release checksum verified."))
+                }
+            }
+
+    }
+    private func nav(_ label:String,_ icon:String,_ index:Int)->some View {
+        Button {page=index} label: {
+            HStack(spacing:9) {
+                Image(systemName:icon).font(.system(size:18,weight:.light))
+                Text(label).font(pocketFont(13,page==index ? "SemiBold":"Regular"))
+                Spacer(minLength:0)
+            }
+            .padding(.horizontal,10).frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
+            .background(RoundedRectangle(cornerRadius:7).fill(Color.primary.opacity(page==index ? 0.09 : 0)))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(label).disabled(model.flashing)
+    }
+    private var firmware: some View {
+        VStack(alignment:.leading,spacing:18) {
+            Card(title:"Device",symbol:"cable.connector") {
+                if model.ports.isEmpty {
+                    Text("Connect your device directly with a USB data cable.").foregroundColor(.secondary)
+                    if model.package?.isFM1 == true || model.package == nil {
+                        Text("FM-1 with PlayLoop: GLO twice → Setup → USB OUT → BOTH. Disconnect the pad controller and reconnect the FM-1 to the Mac. GRID and DRUM use the FM-1 as a USB host, so the updater cannot reach it in those modes.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                    }
+                    Text("If the device is already in normal USB MIDI mode, check Audio MIDI Setup → Window → Show MIDI Studio, then Scan. If it is absent there, check the USB cable and connection. If it is visible there but not here, copy the scan inventory from Diagnostics.").font(pocketFont(11)).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                    HStack { Button("Scan Again") {model.scan()}.disabled(model.busy); Button("Diagnostics") {page=1} }
+                }
+                else { HStack { Picker("MIDI port",selection:$model.selected) { ForEach(model.ports,id:\.source) { p in Text(p.name).tag(p.source) } }.onChange(of:model.selected) { _ in model.detected=nil;model.consent=false;model.backupConfirmed=false };Button("Identify") { model.identify() } }.disabled(model.busy) }
+                if let d=model.detected { ValueRow(key:"Identity",value:d.identity);ValueRow(key:"Update support",value:PadStockRead.knownIdentity(d.identity) ? "Pad · read-only backup (private port required)" : OTA.fm1(d.identity) ? "FM-1 · experimental OTA" : (OTA.allowed(d.identity) ? (OTA.family(d.identity)=="URM Tour FX" ? "Experimental Fame support":"Pocket AMP") : "Not supported")) }
+            }
+            Card(title:"Firmware",symbol:"doc") {
+                Text("Open an FWSC or ZIP, or paste a public GitHub release link to download firmware and its SHA-256.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                Button("Choose Firmware…") {model.pickFile()}.disabled(model.busy)
+                HStack {
+                    TextField("GitHub release or .fwsc asset URL",text:$model.githubURL).textFieldStyle(.roundedBorder)
+                    Button("Load from GitHub") {model.loadGitHub()}.disabled(model.busy || model.githubURL.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                }.disabled(model.busy)
+                if !model.githubAssets.isEmpty {
+                    HStack {
+                        Picker("Release asset",selection:$model.githubAssetID) {
+                            Text("Choose firmware for your device…").tag(0)
+                            ForEach(model.githubAssets) {asset in Text(asset.name).tag(asset.id)}
+                        }
+                        Button("Download & Verify") {model.downloadSelectedGitHubAsset()}.disabled(model.githubAssetID==0)
+                    }.disabled(model.busy)
+                }
+                if !model.filename.isEmpty {ValueRow(key:"File",value:model.filename)}
+                if !model.firmwareSource.isEmpty {ValueRow(key:"Source",value:model.firmwareSource)}
+                if let p=model.package {ValueRow(key:"Product",value:p.product);ValueRow(key:"Verification",value:"SHA-256 and package checks passed")}
+                if !model.fileSHA.isEmpty {ValueRow(key:"File SHA-256",value:model.fileSHA)}
+                if model.hasFirmwareInput {
+                    HStack {
+                        TextField("Expected SHA-256 from the release (sha256:… also accepted)",text:$model.expectedSHA).textFieldStyle(.roundedBorder)
+                        Button("Verify SHA-256") {model.verifyExpectedSHA()}.disabled(model.expectedSHA.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    }.disabled(model.busy)
+                    Text("For a local file, paste the full SHA-256 of the .fwsc. GitHub links use the release asset's digest automatically when available.").font(pocketFont(11)).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+            }
+            if model.detected.map({OTA.fm1($0.identity)}) == true {
+                Card(title:"Restore official FM-1 firmware",symbol:"arrow.uturn.backward") {
+                    Text("Restore exact M-VAVE V15 or V16 using FM1Kit over USB MIDI. V15 also restores factory voices. This is not a raw flash restore.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                    if let b=model.fm1Backup {ValueRow(key:"Verified full backup",value:b.identity+" · 1 MiB")}
+                    if let reason=model.stockRestoreBlocker {Text(reason).foregroundColor(.secondary)}
+                    Button("Restore Official FM-1 Firmware…"){model.requestStockRestore()}.buttonStyle(.borderedProminent).disabled(model.stockRestoreBlocker != nil)
+                    Link("Official M-VAVE downloads",destination:URL(string:"https://www.m-vave.com/download")!)
+                }
+            }
+            Card(title:"Before updating",symbol:"exclamationmark.triangle") {
+                let recoveryKind = UpdateRecoveryKind.choose(identity:model.detected?.identity,packageIsFM1:model.package?.isFM1)
+                if recoveryKind == .fm1 {
+                    if let r=model.fm1Recovery {ValueRow(key:"FM-1 recovery file",value:r.url.lastPathComponent)}
+                    Button("Choose FM-1 Recovery FWSC…") {model.chooseFM1Recovery()}.disabled(model.busy)
+                    Text("Required for FM-1 installation: compatible original V15/V16 or reviewed PlayLoop recovery FWSC. This is not a full-flash backup.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                    if let b=model.fm1Backup {ValueRow(key:"Verified full-flash backup",value:b.identity+" · 1 MiB")}
+                    Button("Verify Existing Full-Flash Backup…") {model.verifyBackup()}.disabled(model.busy)
+                    Text("Recommended separately: verify your existing fm1.json / fm1.bin snapshot. File verification does not establish a physical unit match.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                    Link("FM-1 recovery instructions",destination:URL(string:"https://github.com/PerplexOn/playloop-fm/blob/main/BUILDING.md")!)
+                } else if recoveryKind == .amp, let b=model.backup {
+                    ValueRow(key:"Recovery backup",value:b.identity+" · reusable")
+                    Text("Existing backup is rechecked automatically before flashing.").foregroundColor(.secondary)
+                } else if recoveryKind == .amp {
+                    Button("Choose Existing Recovery Backup…") {model.verifyBackup()}.disabled(model.busy)
+                    Text("Use your existing compatible Pocket AMP/Fame backup; no new dump is needed if you have a valid backup.").foregroundColor(.secondary)
+                } else {
+                    Text("Scan and identify the device, then select and verify compatible firmware. Recovery requirements depend on the device family.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                    Button("Verify Existing Backup…") {model.verifyBackup()}.disabled(model.busy)
+                    Text("FM-1 and Pocket AMP/Fame backup formats are detected automatically.").foregroundColor(.secondary)
+                }
+                Text("Experimental firmware. Keep the device powered and connected; turn down external audio output.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                if let reason = model.updateBlocker {
+                    Text(reason).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+                if model.package?.pendelRollback == true {
+                    Text("Rollback uses your existing compatible same-unit recovery backup. Only resume your own interrupted update. This restores the Pendel app, not the original Fame raw flash.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+                HStack { Button(model.package?.pendelRollback == true ? "Restore Pendel 1.1.0" : (model.detected?.identity.hasPrefix("ota-")==true ? "Resume Update":"Flash Firmware")) { model.confirm=true }.buttonStyle(.borderedProminent).tint(Color(nsColor:.labelColor)).disabled(!model.canUpdate);Spacer() }
+            }
+        }
+    }
+    private var originalBackup: some View {
+        VStack(alignment:.leading,spacing:18) {
+        Card(title:"Verify existing backup",symbol:"checkmark.shield") {
+            Text("Select an extracted backup folder or metadata. FM-1: fm1.json + fm1.bin. Pocket AMP/Fame: manifest.json + two flash reads. Recovery FWSC is a separate file.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+            Button("Verify Existing Backup…") {model.verifyBackup()}.disabled(model.busy)
+        }
+
+        Card(title:"Pad firmware extraction (read-only)",symbol:"externaldrive") {
+            Text("SMC-PAD Pocket / STARRYPAD MINI. Reads the expected 512 KiB SINCO CPU-visible range twice over the private USB MIDI port. No firmware writes, ROM access or administrator permission. This is not a raw recovery image.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text("Connect only one pad, Scan, select its Private MIDI port and Identify. Select the physical label below.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+            Button("Back Up SMC-PAD Pocket…"){model.requestPadBackup("SMC-PAD Pocket")}.buttonStyle(.borderedProminent).disabled(!model.canBackUpPad)
+            Button("Back Up STARRYPAD MINI…"){model.requestPadBackup("STARRYPAD MINI")}.disabled(!model.canBackUpPad)
+            if let folder=model.padBackupFolder {Button("Show Pad Backup in Finder"){NSWorkspace.shared.open(folder)}}
+            Text("Stock installation and cross-brand conversion are not enabled. The exact firmware identity, board layout and recovery method still need validation.").font(pocketFont(11)).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+        }
+        if model.detected == nil || model.detected.map({OTA.fm1($0.identity)}) == true || model.fm1Backup != nil {
+            Card(title:"FM-1 full flash backup",symbol:"externaldrive") {
+                Text("Dedicated FM1Kit reader: 1 MiB, two matching reads, on-chip CRC-32 and independent SHA-256. No flash write or erase. Requires macOS 14+.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                if let b=model.fm1Backup {
+                    ValueRow(key:"Firmware",value:b.identity)
+                    ValueRow(key:"Flash chip",value:b.flashID)
+                    ValueRow(key:"Unit ID",value:b.unitID)
+                    ValueRow(key:"SHA-256",value:b.sha256)
+                    Button("Show FM-1 Backup in Finder") {NSWorkspace.shared.open(b.directory)}
+                }
+                HStack {
+                    Button("Back Up FM-1…") {model.requestFM1Backup()}.buttonStyle(.borderedProminent).disabled(!model.canBackUpFM1)
+                    Button("Verify FM-1 Backup…") {model.verifyBackup()}.disabled(model.busy)
+                }
+                Text("The FM-1 must be identified in normal mode. Connect only this device; allow removable-volume access.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                Divider()
+                Text("Restore full flash").font(pocketFont(14,"SemiBold"))
+                Text("A matching live unit ID, chip key and flash chip are mandatory. Saves a new rollback backup before writing; verifies the entire restored flash.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                if let reason=model.rawRestoreBlocker{Text(reason).foregroundColor(.secondary)}
+                Button("Restore Full FM-1 Backup…"){model.requestRawRestore()}.buttonStyle(.borderedProminent).disabled(model.rawRestoreBlocker != nil)
+                Divider()
+                Text("Recovery firmware (FWSC) is a separate file, not a backup.").foregroundColor(.secondary)
+                if let r=model.fm1Recovery {ValueRow(key:"Recovery FWSC",value:r.url.lastPathComponent)}
+                Button("Choose FM-1 Recovery FWSC…") {model.chooseFM1Recovery()}.disabled(model.busy)
+            }
+        }
+        if model.detected.map({OTA.allowed($0.identity)}) == true || model.backup != nil {
+        Card(title:"Current firmware backup (Pocket AMP / Fame)",symbol:"externaldrive") {
+            Text("Reads the full flash twice and checks both copies. Verify an extracted backup folder or its manifest.json. Raw flash restoration is not implemented.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+            if let backup = model.backup {
+                ValueRow(key:"Original identity",value:backup.identity)
+                ValueRow(key:"Flash size",value:ByteCountFormatter.string(fromByteCount:Int64(backup.byteCount),countStyle:.file))
+                ValueRow(key:"SHA-256",value:backup.sha256)
+                Button("Show Backup in Finder") { model.showBackup() }
+            }
+            HStack {
+                Button("Back Up Current Firmware (Native USB)…") { model.requestBackup(.administrator) }.buttonStyle(.borderedProminent).disabled(!model.canBackUp)
+                Button("Verify Existing Backup…") { model.verifyBackup() }.disabled(model.busy)
+            }
+            Text("Uses direct administrator authorization. Allow removable-volume access if macOS asks; checks destination before ROM mode.").font(pocketFont(11)).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+            if !model.canBackUp && model.backup == nil && !model.busy {
+                Text("Identify the device in its normal firmware mode before backing up.").font(pocketFont(11)).foregroundColor(.secondary)
+            }
+            Button("Forget Remembered Backup") {model.forgetRecoveryBackup()}.disabled(model.busy || model.backup == nil)
+        }
+        }
+        }
+    }
+    private var diagnostics: some View {
+        Card(title:"MIDI diagnostics",symbol:"waveform.path") {
+            HStack { Button("Scan Devices") {model.scan()}.disabled(model.busy);Button("Check USB Access") {model.checkUSBAccess()}.disabled(model.busy);Button("Copy Log") {model.copyLog()};Spacer() }
+            ScrollView { Text(model.log.isEmpty ? "No messages yet.":model.log).font(.system(size:11,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading) }.frame(minHeight:200)
+        }
+    }
+}
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    static var updating = false
+    static var smokeImportVerified = false
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard CommandLine.arguments.contains("--smoke-test") else { return }
+        DispatchQueue.main.asyncAfter(deadline:.now()+3) {
+            if ProcessInfo.processInfo.environment["POCKETFX_UI_FIRMWARE_FIXTURE"] != nil && !Self.smokeImportVerified {
+                fputs("UI smoke test: firmware import did not verify.\n",stderr);exit(1)
+            }
+            guard let view = NSApp.windows.first(where: { $0.contentView != nil })?.contentView,
+                  let bitmap = view.bitmapImageRepForCachingDisplay(in:view.bounds) else {
+                fputs("UI smoke test: no app window was rendered.\n",stderr); exit(1)
+            }
+            view.cacheDisplay(in:view.bounds,to:bitmap)
+            if let path = ProcessInfo.processInfo.environment["POCKETFX_UI_SNAPSHOT"],
+               let png = bitmap.representation(using:.png,properties:[:]) {
+                do { try png.write(to:URL(fileURLWithPath:path)) }
+                catch { fputs("UI snapshot could not be saved.\n",stderr); exit(1) }
+            }
+            NSApp.terminate(nil)
+        }
+    }
+    func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
+        if Self.updating { NSSound.beep(); return .terminateCancel }; return .terminateNow
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { false }
+}
+@main struct PocketFXApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
+    @StateObject private var model = Model()
+    init() { registerFonts() }
+    var body: some Scene { WindowGroup("Pocket Updater") { ContentView(model:model) }.commands { CommandGroup(replacing:.newItem) {} } }
+}
+
+
