@@ -1,0 +1,186 @@
+{
+  "zip_sha256": "c1b34d2e18715fa4c7b957ea60202d3848ccb1c34b8008c98a8608aadad652d1",
+  "zip_bytes": 4466877,
+  "files": {
+    "Contents/Info.plist": {
+      "bytes": 1005,
+      "sha256": "17d4a7094c415ae06ccf5655c3b1ab9a5ea02c5af27b0b7d7f181c82bab7992c"
+    },
+    "Contents/_CodeSignature/CodeResources": {
+      "bytes": 13141,
+      "sha256": "2b6cbbae2c1da7153592d598532c50b5500d4e5df130a125dc96c0c122e99624"
+    },
+    "Contents/MacOS/PocketFM1Backup": {
+      "bytes": 4046848,
+      "sha256": "c303d5b8734d1829a40b531dd779ba825ce7ae9d0719b40cf2955035e44d2b3a"
+    },
+    "Contents/MacOS/PocketFM1Restore": {
+      "bytes": 3046000,
+      "sha256": "478b0779ba16edc4987c352c7da9269e34db9ef98ba244ddff45c3ba73aaf7ef"
+    },
+    "Contents/MacOS/PocketFX": {
+      "bytes": 2391072,
+      "sha256": "d3653df70f88a87e5f59ea0203e8fa917c1309eb00509b224e2c7f007e24f879"
+    },
+    "Contents/MacOS/PocketFXBackup": {
+      "bytes": 647440,
+      "sha256": "cdf1be98bfb5b22ca7ca24d652f6a235ef361e59fac91bc5cb9ac8f6d8ed13c0"
+    },
+    "Contents/Resources/AppIcon.icns": {
+      "bytes": 486257,
+      "sha256": "36528be2296ed23bb4426492c592833742fcb183a6f6bede6e903145a2e53d44"
+    },
+    "Contents/Resources/README.txt": {
+      "bytes": 24899,
+      "sha256": "9c2088e859cc79256d1f0b44b8fecff36e5236ea4c87323f2e6fdfec3943df7a"
+    },
+    "Contents/Resources/LICENSE.txt": {
+      "bytes": 35149,
+      "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+    },
+    "Contents/Resources/FM1Kit/FM1Kit-LICENSE.txt": {
+      "bytes": 1070,
+      "sha256": "e5f36c927a6848f690912cd553e426ce7935b4390b9743e55bae236f934a1eee"
+    },
+    "Contents/Resources/FM1Kit/mflr-loader-b.bin": {
+      "bytes": 6020,
+      "sha256": "6f9d97fcd3b16a74dd2b056ebca5e516c56a1c789a4b46b5afdd824d42fd684f"
+    },
+    "Contents/Resources/FM1Kit/mflr-loader-a.bin": {
+      "bytes": 6016,
+      "sha256": "ae0cdf4965cc2438a362e933ccf11d41159322d67f2dc630a61ab84cc58e04d7"
+    },
+    "Contents/Resources/FM1Kit/NOTICE.md": {
+      "bytes": 2166,
+      "sha256": "b276e222eb0d29dec0f5610acb908a76a2d004ccde3fcdc70c98f51ac8c5dd4f"
+    },
+    "Contents/Resources/Backup/DEPENDENCIES.json": {
+      "bytes": 819,
+      "sha256": "1530b5311796f4bba3a17fe9741bd310b2baea4ce5a2638bc65311ec808b44e6"
+    },
+    "Contents/Resources/Backup/libusb-1.0.dylib": {
+      "bytes": 362128,
+      "sha256": "419dcc86e218063ab62cef46e8ade07ca091ad80a8ce8acee020b52d90a1b455"
+    },
+    "Contents/Resources/Backup/FM1Kit-LICENSE.txt": {
+      "bytes": 1070,
+      "sha256": "e5f36c927a6848f690912cd553e426ce7935b4390b9743e55bae236f934a1eee"
+    },
+    "Contents/Resources/Backup/M-Flasher-LICENSE.txt": {
+      "bytes": 1144,
+      "sha256": "833a22a34ae16b7bbacc0f8c83783c8167a84d58c945307f48ecd8b81f89a530"
+    },
+    "Contents/Resources/Backup/dump.py": {
+      "bytes": 22691,
+      "sha256": "88b33f6cb78032977ca840b4b78d8271e016644a51639b054cb383b0daf2f9a7"
+    },
+    "Contents/Resources/Backup/wl82loader.bin": {
+      "bytes": 24064,
+      "sha256": "d41da6126760c9d66660bcc0cac8d27d221806c5e369a8036921efe68dca5376"
+    },
+    "Contents/Resources/Backup/jl-uboot-tool-LICENSE.txt": {
+      "bytes": 1084,
+      "sha256": "ea3b223c78904e0bbeafb0874321076313fce767244f0f59f162d5c87ff8a215"
+    },
+    "Contents/Resources/Fonts/Metropolis-Bold.otf": {
+      "bytes": 24340,
+      "sha256": "acb267783a575aeb4001ad74c8ddf4b1f087e5900baa71cef78cfbbd035f4279"
+    },
+    "Contents/Resources/Fonts/Metropolis-RegularItalic.otf": {
+      "bytes": 24924,
+      "sha256": "f2b4b7b42adf9932dbbf60f215c385aaa8584881d47678f15d800f3d2904e31e"
+    },
+    "Contents/Resources/Fonts/Metropolis-Light.otf": {
+      "bytes": 23868,
+      "sha256": "e4617763ace66dd74db704f84899c65590db396c2e8400328a8cd12e9cfc9678"
+    },
+    "Contents/Resources/Fonts/Metropolis-Regular.otf": {
+      "bytes": 23852,
+      "sha256": "b55f07be5dd88b274f731a2efc19589b3c9a9aa9224676306c908ee7c3da254f"
+    },
+    "Contents/Resources/Fonts/Metropolis-Medium.otf": {
+      "bytes": 23916,
+      "sha256": "9c27b36f598f66a0cf175f867be242ae57ac726617bcf96ad66f809824aeaf9a"
+    },
+    "Contents/Resources/Fonts/OFL.md": {
+      "bytes": 4430,
+      "sha256": "30ae06f351abdc519769d70d128d774c3518434d7de16a6fa3a1d6a260ef543c"
+    },
+    "Contents/Resources/Fonts/Metropolis-SemiBold.otf": {
+      "bytes": 24160,
+      "sha256": "1f4037738a9887a4e8d579f33485ad5a0f55146973cfe30ca6554177fb88b51c"
+    },
+    "Contents/Resources/Backup/Source/libusb-1.0.30.tar.gz": {
+      "bytes": 436888,
+      "sha256": "26733c3eee2475c062e14f80a62ece4b33ee3b33fc0c88b2758964412a42b7e0"
+    },
+    "Contents/Resources/Backup/Licences/PyUSB-LICENSE.txt": {
+      "bytes": 1513,
+      "sha256": "03e39fdcee9c18f2f9d0c3500a993ddeac050695eb81070ea41347587c76a7fe"
+    },
+    "Contents/Resources/Backup/Licences/libusb-COPYING.txt": {
+      "bytes": 26436,
+      "sha256": "5df07007198989c622f5d41de8d703e7bef3d0e79d62e24332ee739a452af62a"
+    },
+    "Contents/Resources/Backup/Python/usb/legacy.py": {
+      "bytes": 12840,
+      "sha256": "5d3c418e0c712a186b1e769b6b7b7a24af88301c283bc07cebd61bf7b880bbe0"
+    },
+    "Contents/Resources/Backup/Python/usb/_objfinalizer.py": {
+      "bytes": 4804,
+      "sha256": "9322135c71ce5968140352873396ad0106d2a7027670cbe3b4622fb859e8e68f"
+    },
+    "Contents/Resources/Backup/Python/usb/_version.py": {
+      "bytes": 411,
+      "sha256": "70e54f0af0f68761bfd8a07a1b775dade6242107c09d2e96aa002417faa018e4"
+    },
+    "Contents/Resources/Backup/Python/usb/util.py": {
+      "bytes": 12094,
+      "sha256": "4be8a03d725fb82f773ed79b890ba3167781e9cee722015228d369c25cd19294"
+    },
+    "Contents/Resources/Backup/Python/usb/control.py": {
+      "bytes": 8947,
+      "sha256": "037e0030c3c1ba3cb108f45d9d754fd4b4b9e2c0e1953cf5660645c84396f0ba"
+    },
+    "Contents/Resources/Backup/Python/usb/__init__.py": {
+      "bytes": 4018,
+      "sha256": "273b5fba3dfeb5f9092224cfcc3f9f4f0e005ff9b7b4c5510558c81b0f3d825d"
+    },
+    "Contents/Resources/Backup/Python/usb/core.py": {
+      "bytes": 48671,
+      "sha256": "aa6089accb592aecb18e1eb8bba9ea62b0a1eee7df4e564b8d4b5a0877bc7c7c"
+    },
+    "Contents/Resources/Backup/Python/usb/_interop.py": {
+      "bytes": 2726,
+      "sha256": "4a216f41bebf83dfa6fa05169db5589f29c343c2742eb7137ea4f431968870c2"
+    },
+    "Contents/Resources/Backup/Python/usb/_lookup.py": {
+      "bytes": 3364,
+      "sha256": "eb7d197159682ea97064852ad4467f8ffac4b461313f23198ce53decb0e82e41"
+    },
+    "Contents/Resources/Backup/Python/usb/_debug.py": {
+      "bytes": 3297,
+      "sha256": "77e2a76d02f096424adc3aad2e23b097598fec04b7c444591a481a46e61893b3"
+    },
+    "Contents/Resources/Backup/Python/usb/libloader.py": {
+      "bytes": 7536,
+      "sha256": "0347789cec30a0b32540a9bc09785a7f46a84107472a5b30f3600f835618ad03"
+    },
+    "Contents/Resources/Backup/Python/usb/backend/openusb.py": {
+      "bytes": 28529,
+      "sha256": "ea83a409baf45edc708741b427ec9bb6e4420c35aac5619b98e50efb47c747da"
+    },
+    "Contents/Resources/Backup/Python/usb/backend/__init__.py": {
+      "bytes": 16284,
+      "sha256": "99bf9cb97ea16ce320fa78bbfd48d74b8a124525a3dc583e7161aa3fb985e4cc"
+    },
+    "Contents/Resources/Backup/Python/usb/backend/libusb0.py": {
+      "bytes": 27061,
+      "sha256": "b5d9b62922c1ff2de932a4d3bb1658c1a7cecf01f8871d921fbc2a124aa89291"
+    },
+    "Contents/Resources/Backup/Python/usb/backend/libusb1.py": {
+      "bytes": 36215,
+      "sha256": "ea13c99dbe9667904ad1d3f364a147cf75bfdf98111b3426ceec20d055f3203d"
+    }
+  }
+}

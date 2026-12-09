@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import SwiftUI
+import AppKit
+import CoreBluetooth
+import CryptoKit
+import UniformTypeIdentifiers
+
+// CoreBluetooth discovery and explicit read-only identity probe. OTA transfer
+// intentionally not enabled: advertising/service presence is not authorization.
+final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+    struct Peer: Identifiable {
+        let id: UUID
+        let name: String
+        let rssi: Int
+        let advertised: String
+    }
+    @Published private(set) var peers: [Peer] = []
+    @Published var selection: UUID?
+    @Published private(set) var status = "Click Scan Bluetooth. No wireless writes are enabled."
+    @Published private(set) var log = ""
+    @Published private(set) var active = false
+    @Published private(set) var scanning = false
+    @Published private(set) var canReadIdentity = false
+    @Published private(set) var identity = ""
+    @Published private(set) var rcspAvailable = false
+    @Published private(set) var packageText = "No package inspected."
+    private var central: CBCentralManager?
+    private var peripherals: [UUID:CBPeripheral] = [:]
+    private var chosen: CBPeripheral?
+    private var controlWrite: CBCharacteristic?
+    private var controlNotify: CBCharacteristic?
+    private var waitingForIdentity = false
+    private var identityBytes = [UInt8]()
+    private var timeout: DispatchWorkItem?
+    private var pendingScan = false
+    private var pendingServices = Set<CBUUID>()
+    private var rcspWrite = false, rcspNotify = false
+    private func short(_ uuid: CBUUID) -> String {
+        let s = uuid.uuidString.uppercased()
+        if s.count == 36 && s.hasPrefix("0000") && s.hasSuffix("-0000-1000-8000-00805F9B34FB") { return String(s.dropFirst(4).prefix(4)) }
+        return s
+    }
+    private func note(_ text: String) { log += text + "\n"; if log.count > 24000 { log = String(log.suffix(20000)) } }
+    private func deadline(_ seconds: Double, _ action: @escaping () -> Void) {
+        timeout?.cancel()
+        let w = DispatchWorkItem(block: action); timeout = w
+        DispatchQueue.main.asyncAfter(deadline:.now()+seconds,execute:w)
+    }
+    func scan() {
+        stop(); peers = []; peripherals = [:]; selection = nil; log = ""; identity = ""; pendingScan = true
+        if central == nil { central = CBCentralManager(delegate:self,queue:.main) }
+        if central?.state == .poweredOn { beginScan() }
+        else { status = "Waiting for Bluetooth permission / powered-on adapter…" }
+    }
+    private func beginScan() {
+        guard pendingScan, let c = central, c.state == .poweredOn else { return }
+        pendingScan = false; scanning = true
+        status = "Scanning all BLE advertisements for 12 seconds…"
+        c.scanForPeripherals(withServices:nil, options:[CBCentralManagerScanOptionAllowDuplicatesKey:false])
+        deadline(12) { [weak self] in
+            guard let self = self, self.scanning else { return }; self.central?.stopScan(); self.scanning = false
+            self.status = "Scan complete: \(self.peers.count) BLE devices. Select your powered-on device."
+        }
+    }
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if central.state == .poweredOn { beginScan(); return }
+        if central.state == .unknown || central.state == .resetting { return }
+        stop(); status = central.state == .unauthorized ? "Bluetooth access denied. Check System Settings → Privacy & Security → Bluetooth." : "Bluetooth unavailable (state \(central.state.rawValue))."
+    }
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String:Any], rssi RSSI: NSNumber) {
+        guard scanning, peers.count < 128, peripherals[peripheral.identifier] == nil else { return }
+        let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? "Unnamed device"
+        let ids = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []).map(short).joined(separator:", ")
+        peripherals[peripheral.identifier] = peripheral
+        peers.append(Peer(id:peripheral.identifier,name:name,rssi:RSSI.intValue,advertised:ids))
+    }
+    func connect() {
+        guard let id = selection, let p = peripherals[id], let c = central, c.state == .poweredOn, !active else { return }
+        timeout?.cancel(); c.stopScan(); scanning = false; chosen = p; active = true
+        resetServices(); identity = ""; log = ""; p.delegate = self
+        note("Selected BLE name: \(peers.first(where: {$0.id == id})?.name ?? p.name ?? "Unnamed")")
+        note("Advertised services: \(peers.first(where: {$0.id == id})?.advertised ?? "")")
+        status = "Connecting for service discovery only…"; c.connect(p,options:nil)
+        deadline(15) { [weak self] in self?.failed("Connection/service discovery timed out.") }
+    }
+    private func resetServices() {
+        controlWrite = nil; controlNotify = nil; pendingServices = []; waitingForIdentity = false; identityBytes = []; canReadIdentity = false; rcspAvailable = false; rcspWrite = false; rcspNotify = false
+    }
+    func stop() {
+        pendingScan = false; timeout?.cancel(); timeout = nil; central?.stopScan(); scanning = false
+        if let p = chosen { p.delegate = nil; central?.cancelPeripheralConnection(p) }
+        chosen = nil; active = false; resetServices()
+    }
+    private func failed(_ message: String) { note(message); stop(); status = message }
+    func disconnect() { stop(); status = "Disconnected. No firmware data sent." }
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard chosen === peripheral else { return }
+        status = "Discovering GATT services…"; peripheral.discoverServices(nil)
+    }
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard chosen === peripheral else { return }; failed(error?.localizedDescription ?? "BLE connection failed")
+    }
+    func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        guard chosen === peripheral else { return }; failed(error?.localizedDescription ?? "BLE disconnected")
+    }
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard chosen === peripheral else { return }
+        if let error = error { failed(error.localizedDescription); return }
+        let services = peripheral.services ?? []
+        guard !services.isEmpty else { failed("No GATT services discovered."); return }
+        pendingServices = Set(services.map(\.uuid))
+        for s in services { note("Service \(s.uuid.uuidString)"); peripheral.discoverCharacteristics(nil,for:s) }
+    }
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard chosen === peripheral, pendingServices.contains(service.uuid) else { return }
+        if let error = error { failed(error.localizedDescription); return }
+        let sid = short(service.uuid)
+        for c in service.characteristics ?? [] {
+            let cid = short(c.uuid)
+            let canWrite = c.properties.contains(.write) || c.properties.contains(.writeWithoutResponse)
+            let canNotify = c.properties.contains(.notify) || c.properties.contains(.indicate)
+            note("  \(c.uuid.uuidString) properties=0x\(String(c.properties.rawValue,radix:16))")
+            if sid == "AE40" && cid == "AE41" && canWrite { controlWrite = c }
+            if sid == "AE40" && cid == "AE42" && canNotify { controlNotify = c }
+            if sid == "AE00" && cid == "AE01" && canWrite { rcspWrite = true }
+            if sid == "AE00" && cid == "AE02" && canNotify { rcspNotify = true }
+        }
+        pendingServices.remove(service.uuid)
+        if pendingServices.isEmpty {
+            timeout?.cancel(); rcspAvailable = rcspWrite && rcspNotify
+            // Only offer the known identity query for named Sinco/M-VAVE products;
+            // unrelated devices may still be inspected passively.
+            let n = (peers.first(where: {$0.id == peripheral.identifier})?.name ?? peripheral.name ?? "").lowercased()
+            let known = ["sinco","smc-pad","starrypad","footctrl","chocolate","m-vave","mvave","smk","tank","cube baby","galaxia","elemental","pocket amp","fm-1","ir box","blackbox"].contains(where:{n.contains($0)})
+            canReadIdentity = known && controlWrite != nil && controlNotify != nil
+            note("RCSP candidate AE00/AE01/AE02: \(rcspAvailable ? "present" : "not found")")
+            note("SINCO control AE40/AE41/AE42 identity probe available: \(canReadIdentity)")
+            status = "GATT discovery complete. Wireless installation remains disabled."
+        }
+    }
+    func readIdentity() {
+        guard canReadIdentity, !waitingForIdentity, let p = chosen, p.state == .connected, let n = controlNotify else { return }
+        identity = ""; identityBytes = []; waitingForIdentity = true; canReadIdentity = false
+        status = "Reading SINCO identity (no firmware writes)…"
+        deadline(6) { [weak self] in self?.failed("SINCO identity probe timed out; this BLE protocol may differ.") }
+        if n.isNotifying { sendIdentity(p) } else { p.setNotifyValue(true,for:n) }
+    }
+    private func sendIdentity(_ p: CBPeripheral) {
+        guard chosen === p, waitingForIdentity, let c = controlWrite else { return }
+        let t: CBCharacteristicWriteType = c.properties.contains(.write) ? .withResponse : .withoutResponse
+        guard p.maximumWriteValueLength(for:t) >= WirelessIdentityProbe.request.count,
+              t == .withResponse || p.canSendWriteWithoutResponse else { failed("BLE identity request cannot be queued safely."); return }
+        p.writeValue(WirelessIdentityProbe.request,for:c,type:t)
+        note("Sent read-only SINCO identity query (command 0x11).")
+    }
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        guard chosen === peripheral, characteristic === controlNotify, waitingForIdentity else { return }
+        if let error = error { failed(error.localizedDescription); return }
+        guard characteristic.isNotifying else { failed("Identity notification subscription failed"); return }
+        sendIdentity(peripheral)
+    }
+    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard chosen === peripheral, characteristic === controlWrite, waitingForIdentity else { return }
+        if let error = error { failed(error.localizedDescription) }
+    }
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard chosen === peripheral, characteristic === controlNotify, waitingForIdentity else { return }
+        if let error = error { failed(error.localizedDescription); return }
+        guard let d = characteristic.value, d.count <= 256-identityBytes.count else { failed("Identity response exceeds limit"); return }
+        identityBytes += d
+        do {
+            if let id = try WirelessIdentityProbe.parse(identityBytes) {
+                timeout?.cancel(); waitingForIdentity = false; identity = id; canReadIdentity = true
+                note("Verified SINCO identity: \(id)"); status = "Identity read successfully; not an OTA authorization."
+                peripheral.setNotifyValue(false,for:characteristic)
+            }
+        } catch { failed(error.localizedDescription) }
+    }
+    func inspectPackage() {
+        let panel = NSOpenPanel(); panel.canChooseDirectories = false; panel.allowsMultipleSelection = false; panel.allowedContentTypes = [UTType(filenameExtension:"fwsc") ?? .data]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let v = try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+            guard v.isRegularFile == true, v.isSymbolicLink != true, let size = v.fileSize, size > 0, size <= WirelessPackageInfo.maxBytes else { throw WirelessInspectError("Select a bounded regular FWSC file") }
+            let d = try Data(contentsOf:url); let p = try WirelessPackageInfo.parse(Array(d))
+            let digest = SHA256.hash(data:d).map { String(format:"%02x",$0) }.joined()
+            packageText = "\(url.lastPathComponent)\n\(p.identity) · \(p.chip) · \(p.wrapperCount)-byte wrapper\nSHA-256 \(digest)\n\(p.hasLoader ? "OTA component present (stored CRC passes)" : "No validated OTA component — archive only")\n" + p.members.map { "\($0.name) · \($0.length) B · \($0.storedCRCMatches ? "stored CRC OK" : "decoded CRC not verified")" }.joined(separator:"\n")
+            if !identity.isEmpty { packageText += "\nLive identity: \(identity) (compatibility not established)" }
+        } catch { packageText = "Inspection refused: \(error.localizedDescription)" }
+    }
+    func copy() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(log,forType:.string) }
+}
+
+struct BluetoothOTAView: View {
+    let usbBusy: Bool
+    @StateObject private var probe = BluetoothOTAProbe()
+    var body: some View {
+        VStack(alignment:.leading,spacing:18) {
+            Card(title:"Bluetooth OTA",symbol:"antenna.radiowaves.left.and.right") {
+                Text("Wireless discovery and package preflight. Existing USB firmware update and backup routes are unchanged. No OTA loader, flash block, erase or reboot command is sent by this page.").foregroundColor(.secondary)
+                HStack {
+                    Button("Scan Bluetooth") { probe.scan() }.disabled(probe.active || probe.scanning)
+                    Button("Disconnect / Stop") { probe.disconnect() }.disabled(!probe.active && !probe.scanning)
+                    Button("Copy BLE Log") { probe.copy() }
+                }
+                if !probe.peers.isEmpty {
+                    Picker("BLE device",selection:$probe.selection) {
+                        Text("Select your physical controller…").tag(UUID?.none)
+                        ForEach(probe.peers) { peer in Text("\(peer.name) (\(peer.rssi) dBm) \(peer.advertised)").tag(Optional(peer.id)) }
+                    }.disabled(probe.active)
+                    Button("Connect & Discover Services") { probe.connect() }.disabled(probe.selection == nil || probe.active)
+                }
+                Text(probe.status).textSelection(.enabled)
+                if probe.active {
+                    ValueRow(key:"RCSP OTA GATT candidate",value:probe.rcspAvailable ? "AE00 present" : "Not detected / discovering")
+                    Button("Read SINCO Identity") { probe.readIdentity() }.disabled(!probe.canReadIdentity)
+                    if !probe.identity.isEmpty { ValueRow(key:"Device identity",value:probe.identity) }
+                }
+            }
+            Card(title:"FWSC preflight",symbol:"doc.badge.magnifyingglass") {
+                Button("Inspect Firmware…") { probe.inspectPackage() }
+                Text(probe.packageText).font(.system(size:11,design:.monospaced)).textSelection(.enabled)
+                Text("Container and code-member CRC checks do not prove installation compatibility. Authenticated RCSP update, reconnect, recovery and post-update verification are not implemented for this device yet.").foregroundColor(.secondary)
+                Button("Install over Bluetooth") {}.disabled(true)
+            }
+            Card(title:"Bluetooth diagnostics",symbol:"waveform.path") { Text(probe.log.isEmpty ? "No selected-device diagnostics yet." : probe.log).font(.system(size:11,design:.monospaced)).textSelection(.enabled) }
+        }.disabled(usbBusy).onDisappear { probe.stop() }.onChange(of:usbBusy) { busy in if busy { probe.stop() } }
+    }
+}
