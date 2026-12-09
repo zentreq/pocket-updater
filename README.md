@@ -2,7 +2,7 @@
 
 Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
-**Current version: 0.3.15 (experimental USB/Bluetooth writer).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
+**Current version: 0.3.16 (experimental USB/Bluetooth writer with MIDI handshake diagnostics).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
 
 ## Features
 

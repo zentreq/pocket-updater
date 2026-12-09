@@ -84,9 +84,11 @@ private final class CoreLink: DeviceLink {
     private let condition = NSCondition()
     private var queue = [OTAFrame](), splitter = SysExSplitter(), closed = false
     private var receivedPackets = 0, receivedFrames = 0, rejectedFrames = 0
+    private var trace = [String]()
+    private func note(_ s: String) { if trace.count == 12 { trace.removeFirst() }; trace.append(s) }
     func diagnostics() -> String {
         condition.lock(); defer { condition.unlock() }
-        return "MIDI packets=\(receivedPackets), SysEx=\(receivedFrames), rejected=\(rejectedFrames)"
+        return "MIDI packets=\(receivedPackets), SysEx=\(receivedFrames), rejected=\(rejectedFrames)" + (trace.isEmpty ? "" : "; recent RX/TX headers: " + trace.joined(separator:" | "))
     }
     init(client: MIDIClientRef,port: DevicePort) throws {
         self.port=port
@@ -105,15 +107,16 @@ private final class CoreLink: DeviceLink {
         for _ in 0..<Int(list.pointee.numPackets) {
             let bytes = Array(UnsafeRawBufferPointer(start:UnsafeRawPointer(packet).advanced(by:dataOffset),count:Int(packet.pointee.length)))
             receivedPackets += 1
+            note("RX packet \(bytes.count)B: " + OTA.hex(Array(bytes.prefix(12))))
             for raw in splitter.feed(bytes) {
                 receivedFrames += 1
-                if let m = OTA.parse(raw), queue.count < 4096 { queue.append(m) } else { rejectedFrames += 1 }
+                if let m = OTA.parse(raw), queue.count < 4096 { queue.append(m); note("RX command 0x" + String(m.command,radix:16) + " payload \(m.payload.count)B") } else { rejectedFrames += 1; note("RX rejected SysEx \(raw.count)B: " + OTA.hex(Array(raw.prefix(12)))) }
             }
             packet = UnsafePointer(MIDIPacketNext(packet))
         }
         condition.broadcast()
     }
-    func clear() { condition.lock(); queue.removeAll(keepingCapacity:true); splitter=SysExSplitter(); condition.unlock() }
+    func clear() { condition.lock(); queue.removeAll(keepingCapacity:true); splitter=SysExSplitter(); receivedPackets=0;receivedFrames=0;rejectedFrames=0;trace.removeAll(keepingCapacity:true); condition.unlock() }
     func read(_ seconds: TimeInterval) throws -> OTAFrame? {
         condition.lock(); defer { condition.unlock() }
         let deadline = Date().addingTimeInterval(seconds)
@@ -121,7 +124,7 @@ private final class CoreLink: DeviceLink {
         if closed { throw FXError("MIDI connection closed.") }; return queue.isEmpty ? nil : queue.removeFirst()
     }
     func send(_ bytes: [UInt8]) throws {
-        condition.lock(); let isClosed=closed; condition.unlock()
+        condition.lock(); let isClosed=closed; note("TX \(bytes.count)B: " + OTA.hex(Array(bytes.prefix(12)))); condition.unlock()
         guard !isClosed, !bytes.isEmpty, bytes.count <= 608 else { throw FXError("Invalid MIDI send.") }
         let size = 2048
         let raw = UnsafeMutableRawPointer.allocate(byteCount:size,alignment:MemoryLayout<MIDIPacketList>.alignment)

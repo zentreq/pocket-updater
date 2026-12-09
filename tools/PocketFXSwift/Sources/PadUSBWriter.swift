@@ -49,6 +49,12 @@ private final class PadHIDLink {
     private static func devices(_ manager: IOHIDManager) -> [IOHIDDevice] {
         Array(IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> ?? [])
     }
+    static func inventory() -> String {
+        let m=matching();let all=devices(m)
+        return "HID 4d4a:4155 candidates: \(all.count)" + all.map { d in
+            "; location=" + String((IOHIDDeviceGetProperty(d,"LocationID" as CFString) as? NSNumber)?.intValue ?? -1) + ", input=" + String((IOHIDDeviceGetProperty(d,"MaxInputReportSize" as CFString) as? NSNumber)?.intValue ?? -1) + ", output=" + String((IOHIDDeviceGetProperty(d,"MaxOutputReportSize" as CFString) as? NSNumber)?.intValue ?? -1)
+        }.joined()
+    }
     static func assertNoLoader() throws {
         let m=matching();guard devices(m).isEmpty else { throw PadRCSPError("A JieLi HID loader is already connected. Disconnect other hardware before starting.") }
     }
@@ -103,37 +109,29 @@ private final class PadHIDLink {
 }
 
 private enum PadUSBWriter {
-    static func verifyLoader(_ link:DeviceLink, image:[UInt8], progress:(String,Double?)->Void) throws {
-        let start=ProcessInfo.processInfo.systemUptime;var last=start,bytes=0,requests=0
-        link.clear();try link.send(OTA.arm)
-        while true {
-            let now=ProcessInfo.processInfo.systemUptime
-            guard now-start<120,now-last<15,requests<100000 else { throw PadRCSPError("USB MIDI verification timed out") }
-            guard let f=try link.read(0.25),f.command==OTA.data else { continue }
-            guard f.payload.count==8 else { throw PadRCSPError("Malformed MIDI verifier request") }
-            let a=OTA.le(f.payload,1,4), n=OTA.le(f.payload,5,3);requests+=1
-            if a & 0xf0000000 == 0xd0000000 { throw PadRCSPError("Device rejected loader/package: \(String(a,radix:16)). No force mode used.") }
-            if a & 0xf0000000 == 0xc0000000 {
-                guard n==8, a & 0xff000000 != 0xc2000000 else { throw PadRCSPError("Unsupported or failure diagnostic from device: \(String(a,radix:16))") }
-                try link.send(OTA.frame(OTA.data,f.payload+Array("success".utf8)+[0]));last=now;continue
-            }
-            guard let answer=try OTA.response(f,image:image,finish:OTA.loaderEnd) else { throw PadRCSPError("Unsupported MIDI request") }
-            try link.send(answer.bytes)
-            if answer.finished { progress("MIDI verifier acknowledged. Waiting for USB HID loader…",nil);Thread.sleep(forTimeInterval:3);return }
-            bytes+=n;guard bytes<=image.count*8 else { throw PadRCSPError("MIDI verifier request budget exceeded") }
-            last=now;progress("Serving USB verifier requests",min(0.99,Double(bytes)/Double(image.count)))
-        }
-    }
-    static func install(_ file:PadFirmwareFile, selected:Detected, experimentalConfirmed:Bool, progress:@escaping (String,Double?)->Void) throws -> String {
+    static func install(_ file:PadFirmwareFile, selected:Detected, experimentalConfirmed:Bool, log:@escaping (String)->Void, progress:@escaping (String,Double?)->Void) throws -> String {
         let transport=try CoreTransport(),ports=transport.ports()
         guard PadStockRead.eligible(ports,selected),ports.allSatisfy({PadStockRead.padName($0.name)}) else { throw PadRCSPError("Disconnect other MIDI hardware, scan and identify the pad again") }
         let unit=try USBPadUnit.normal();try PadHIDLink.assertNoLoader()
-        let updater=Updater(transport,log:{_ in},progress:{_,_ in})
+        let updater=Updater(transport,log:log,progress:{_,_ in})
         let link=try transport.open(selected.port);defer {link.close()}
         guard try updater.identity(link)==selected.identity else { throw PadRCSPError("USB identity changed") }
         try PadWriteAdmission.check(file.info,sha:file.sha,live:selected.identity,experimentalConfirmed:experimentalConfirmed)
+        log("Pad preflight: live=\(selected.identity), package=\(file.info.identity), UFW bytes=\(file.info.ufw.count), SHA-256=\(file.sha)")
+        log("Using explicitly identified private MIDI endpoint; USB location \(unit.location)")
         progress("Starting experimental USB MIDI verifier",0)
-        try verifyLoader(link,image:file.info.ufw,progress:progress);link.close()
+        do {
+            try PadMIDIVerifier.run(link,image:file.info.ufw,log:log,progress:progress)
+        } catch {
+            log("MIDI verifier failed: \(error.localizedDescription)")
+            log(link.diagnostics())
+            log("Current MIDI pairs: \(transport.ports().map{$0.name}.joined(separator:" | "))")
+            log(PadHIDLink.inventory())
+            if (try? USBPadUnit.normal())==unit { log("Original normal USB unit still enumerated (identity not re-queried).") }
+            else { log("Normal USB unit absent or changed; no further commands sent.") }
+            throw error
+        }
+        link.close()
         let hid=try PadHIDLink.connect(location:unit.location);defer {hid.close()}
         var session=try RCSPInstallSession(ufw:file.info.ufw,profile:.usbHIDLoader)
         try hid.send(session.begin()) // read-only capabilities first; no auth bypass
@@ -199,13 +197,13 @@ struct PadUSBWriteView: View {
     }
     private func start(){
         guard admitted,let f=file,let d=model.detected else{return}
-        let allowed=authorized;model.busy=true;model.flashing=true;model.status="Starting native pad USB writer…";model.fraction=nil
+        let allowed=authorized;model.busy=true;model.flashing=true;AppDelegate.updating=true;model.status="Starting native pad USB writer…";model.fraction=nil
         DispatchQueue.global(qos:.userInitiated).async {
-            let result=Result {try PadUSBWriter.install(f,selected:d,experimentalConfirmed:allowed,progress:{s,p in DispatchQueue.main.async{model.status=s;model.fraction=p}})}
+            let result=Result {try PadUSBWriter.install(f,selected:d,experimentalConfirmed:allowed,log:{s in DispatchQueue.main.async{model.log += "\nPad USB: "+s+"\n"}},progress:{s,p in DispatchQueue.main.async{model.status=s;model.fraction=p}})}
             DispatchQueue.main.async {
                 switch result {case .success(let s):message=s;model.status=s;model.fraction=1
                 case .failure(let e):message="Stopped: \(e.localizedDescription)";model.status=message;model.fraction=nil}
-                model.log += "\n"+message+"\n";model.flashing=false;model.busy=false;authorized=false;model.detected=nil
+                model.log += "\n"+message+"\n";model.flashing=false;model.busy=false;AppDelegate.updating=false;authorized=false;model.detected=nil
             }
         }
     }
