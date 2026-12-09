@@ -1,0 +1,81 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+if [[ $(uname -s) != Darwin ]]; then echo 'Run this build on macOS with Apple Command Line Tools.' >&2; exit 1; fi
+command -v xcrun >/dev/null || { echo 'Install Command Line Tools: xcode-select --install'; exit 1; }
+command -v python3 >/dev/null || { echo 'Python 3.9+ is required to bundle backup support.'; exit 1; }
+sdk=$(xcrun --sdk macosx --show-sdk-path)
+arch=$(uname -m)
+echo "Pocket Updater native build -- source: $PWD"
+[[ "$arch" == arm64 || "$arch" == x86_64 ]] || { echo "Unsupported architecture: $arch"; exit 1; }
+mkdir -p build
+if [[ -z ${POCKET_FOMAJAM_FIXTURE:-} ]]; then
+  mkdir -p build/fixtures
+  export POCKET_FOMAJAM_FIXTURE="$PWD/build/fixtures/fomajam-bt-0.1.12.fwsc"
+  curl -fsSL --retry 2 -o "$POCKET_FOMAJAM_FIXTURE" https://github.com/konsumer/fomajam/releases/download/v0.1.12/fomajam-bt-0.1.12.fwsc
+fi
+echo "8821af5045646b35e671ae328d8e94dfa6f4ffa885c8e392a03532de47e32852  $POCKET_FOMAJAM_FIXTURE" | shasum -a 256 -c -
+xcrun swiftc -swift-version 5 Sources/Protocol.swift Sources/Updater.swift Sources/Backup.swift Tests/main.swift -o build/protocol-tests
+./build/protocol-tests
+xcrun swiftc -swift-version 5 -O Sources/Protocol.swift Sources/FirmwareDownload.swift Tests/Import/main.swift -framework CryptoKit -o build/firmware-import-tests
+./build/firmware-import-tests
+xcrun swiftc -swift-version 5 -O Sources/Protocol.swift Sources/Backup.swift Sources/ROMBackup.swift Tests/ROM/main.swift -o build/native-rom-tests
+./build/native-rom-tests
+python3 Backup/test_dump.py
+app="$PWD/build/Pocket Updater.app"
+# Stage the new bundle separately: an unsuccessful build does not replace a prior build.
+stage=$(mktemp -d "$PWD/build/stage.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+bundle="$stage/Pocket Updater.app"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/Fonts"
+cp Resources/Info.plist "$bundle/Contents/Info.plist"
+cp LICENSE "$bundle/Contents/Resources/LICENSE.txt"
+cp README.md "$bundle/Contents/Resources/README.txt"
+# Compile before fetching assets so source errors appear immediately.
+echo "Compiling native Swift application for ${arch}..."
+xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O -sdk "$sdk" -target "$arch-apple-macos12.0" \
+  Sources/Protocol.swift Sources/FirmwareDownload.swift Sources/Updater.swift Sources/MIDI.swift Sources/Backup.swift Sources/App.swift Sources/BluetoothOTA.swift Sources/BluetoothOTAProtocol.swift Sources/PadFirmwareFile.swift Sources/PadRCSPTransfer.swift Sources/PadUSBWriter.swift Sources/PadWriteAdmission.swift Sources/RCSPInstallSession.swift Sources/VendorFirmwareHandoff.swift \
+  -framework SwiftUI -framework AppKit -framework CoreMIDI -framework CoreText -framework IOKit -framework Security -framework CoreBluetooth \
+  -o "$bundle/Contents/MacOS/PocketFX"
+xcrun --sdk macosx swiftc -swift-version 5 -O -sdk "$sdk" -target "$arch-apple-macos12.0" \
+  Sources/Protocol.swift Sources/ROMBackup.swift Sources/NativeUSB.swift BackupHelper/main.swift \
+  -framework IOKit -framework IOUSBHost -o "$bundle/Contents/MacOS/PocketFXBackup"
+codesign --force --sign - "$bundle/Contents/MacOS/PocketFXBackup"
+bash FM1Helper/build_fm1_helper.sh "$bundle"
+python3 Backup/build_support.py "$bundle/Contents/Resources/Backup"
+codesign --force --sign - "$bundle/Contents/Resources/Backup/libusb-1.0.dylib"
+python3 -I -S -B "$bundle/Contents/Resources/Backup/dump.py" --check-runtime
+"$bundle/Contents/MacOS/PocketFXBackup" --check-runtime
+base='https://raw.githubusercontent.com/zentreq/beocreate/1afe3d701cc1947b8225f45c03f674ff4aed1814/Beocreate2/beo-system/common/fonts'
+# No font files are distributed in this source archive; fetch the exact Beocreate fonts locally.
+while read -r name expected; do
+  f="$bundle/Contents/Resources/Fonts/Metropolis-$name.otf"
+  curl -fLsS --retry 2 "$base/Metropolis-$name.otf" -o "$f"
+  [[ $(git hash-object "$f") == "$expected" ]] || { echo "Font hash mismatch: $name" >&2; exit 1; }
+done <<'FONTS'
+Light fa71f205cde0c9527adda086fe2ca4911643a6ce
+Regular 74c74e09c99bdb5213777f15fd507b6d405d2ab8
+Medium aee4d98c48a94810291c69913f2b0c764403efde
+SemiBold 2fb1be69d87044ace3e95d497dfda9fdb34af41b
+Bold 40a8a16829a81b554e1700158b23457a36b76253
+RegularItalic 84760dbd4cd4617a0b4767983c7c7a9d5df413ba
+FONTS
+curl -fLsS --retry 2 'https://raw.githubusercontent.com/njugunagathere/Metropolis/738e74cea1b5bcef8b3c4fc8f4441829c102867f/Open%20Font%20License.md' -o "$bundle/Contents/Resources/Fonts/OFL.md"
+grep -qi 'SIL OPEN FONT LICENSE' "$bundle/Contents/Resources/Fonts/OFL.md" || { echo 'Font licence missing'; exit 1; }
+mkdir "$stage/AppIcon.iconset"
+xcrun swift Resources/render_icon.swift "$stage/AppIcon.png"
+for n in 16 32 128 256 512; do
+  sips -z "$n" "$n" "$stage/AppIcon.png" --out "$stage/AppIcon.iconset/icon_${n}x${n}.png" >/dev/null
+  d=$((n*2)); sips -z "$d" "$d" "$stage/AppIcon.png" --out "$stage/AppIcon.iconset/icon_${n}x${n}@2x.png" >/dev/null
+done
+iconutil -c icns "$stage/AppIcon.iconset" -o "$bundle/Contents/Resources/AppIcon.icns"
+plutil -lint "$bundle/Contents/Info.plist"
+codesign --force --sign - "$bundle"
+# Keep a prior successful build until all checks above pass.
+if [[ -e "$app" ]]; then mv "$app" "$stage/Previous.app"; fi
+mv "$bundle" "$app"
+echo "Built: $app"
+echo 'Nothing has been written to a connected device.'
+if [[ ${POCKETFX_NO_REVEAL:-0} != 1 ]]; then open -R "$app"; fi
+
+

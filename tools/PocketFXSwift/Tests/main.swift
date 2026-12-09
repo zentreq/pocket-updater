@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import Foundation
+func check(_ b: Bool,_ message: String) { if !b { fatalError(message) } }
+func reject(_ f: () throws -> Void) { do { try f(); fatalError("Expected rejection") } catch {} }
+func bytes(_ s: String)->[UInt8] { s.split(separator:" ").map{UInt8($0,radix:16)!} }
+let capture=bytes("F0 00 32 45 58 01 00 40 2A 52 1A 01 21 75 2D 1D 39 20 0C 61 7A 05 06 4C 1B 00 00 00 00 00 00 00 00 00 00 00 00 00 20 23 F7")
+check(OTA.frame(OTA.identity)==bytes("F0 00 32 45 00 00 00 40 7F F7"),"identity request")
+let captured=OTA.parse(capture)!
+check(captured.command==OTA.identity && OTA.asciiZ(captured.payload)=="URM Tour FX_007","captured identity")
+check(OTA.allowed("URM Tour FX_007") && OTA.allowed("ota-URM Tour FX_007") && !OTA.allowed("FM-1_015") && !OTA.allowed("URM Tour FX_008"),"exact identity rules")
+for n in 0...520 { let p=(0..<n).map{UInt8(truncatingIfNeeded:$0*31)};check(OTA.parse(OTA.frame(0x30,p)) == OTAFrame(command:0x30,payload:p),"roundtrip \(n)") }
+var bad=capture;bad[12]^=1;check(OTA.parse(bad)==nil,"bad checksum")
+var splitter=SysExSplitter();check(splitter.feed(Array(capture.prefix(8))).isEmpty,"split prefix");check(splitter.feed([0xf8]+capture.dropFirst(8)) == [capture],"split remainder")
+check(FirmwarePackage.crc(Array("123456789".utf8))==0x31c3,"crc XMODEM")
+func put(_ a: inout [UInt8],_ at:Int,_ n:Int,_ v:Int) { for i in 0..<n { a[at+i]=UInt8(truncatingIfNeeded:v>>(i*8)) } }
+func entry(_ type:Int,_ offset:Int,_ data:[UInt8])->[UInt8] { var e=[UInt8](repeating:0,count:80);put(&e,0,2,type);put(&e,4,2,FirmwarePackage.crc(data));put(&e,8,4,offset);put(&e,12,4,data.count);return FirmwarePackage.decode(e) }
+let flash=[UInt8](repeating:0x55,count:16384), loader=[UInt8](repeating:0x23,count:128)
+let table=entry(0,224,flash)+entry(100,224+flash.count,loader)
+var head=[UInt8](repeating:0,count:64);put(&head,2,2,FirmwarePackage.crc(table));put(&head,4,4,224+flash.count+loader.count);put(&head,8,2,2);head.replaceSubrange(16..<22,with:"AC791N".utf8);put(&head,0,2,FirmwarePackage.crc(Array(head.dropFirst(2))))
+let img=FirmwarePackage.decode(head)+table+flash+loader
+let name=Array("Pocket AMP_105".utf8);var raw=[UInt8]()
+for i in 0..<20 { raw += img[i*47..<i*47+47];raw.append(i<name.count ? name[i]+UInt8(i+1):125) };raw += img[940...]
+let pkg=try FirmwarePackage.parse(raw,sha256:{_ in "synthetic"});check(pkg.product=="Pocket AMP_105" && pkg.image==img && !pkg.trusted,"structural package parser; synthetic package refused")
+var broken=raw;broken[broken.count-1]^=1;reject { _=try FirmwarePackage.parse(broken,sha256:{_ in "synthetic"}) }
+func req(_ a:Int,_ n:Int)->OTAFrame {var p=[UInt8](repeating:0,count:8);put(&p,1,4,a);put(&p,5,3,n);return OTAFrame(command:0x30,payload:p)}
+let res=try OTA.response(req(8,512),image:img,finish:OTA.loaderEnd)!;check(res.range==8..<520 && OTA.parse(res.bytes)!.payload.count==520,"data reply")
+let done=try OTA.response(req(OTA.loaderEnd,8),image:img,finish:OTA.loaderEnd)!;check(done.finished && OTA.parse(done.bytes)!.payload.suffix(8)==Array("success".utf8)+[0],"finish acknowledgement")
+reject { _=try OTA.response(req(OTA.flashEnd,8),image:img,finish:OTA.loaderEnd) };reject { _=try OTA.response(req(img.count-1,2),image:img,finish:OTA.loaderEnd) };reject { _=try OTA.response(req(0,513),image:img,finish:OTA.loaderEnd) }
+final class FakeTransport: DeviceTransport {
+    var id="URM Tour FX_007", arms=0, replies=0
+    var nextLoader="ota-URM Tour FX_007", nextProduct="Pocket AMP_105"
+    let port=DevicePort(source:1,destination:2,name:"USB Composite Device")
+    func ports()->[DevicePort]{[port]}
+    func open(_ port:DevicePort)throws->DeviceLink{FakeLink(self)}
+}
+final class FakeLink: DeviceLink {
+    let t:FakeTransport;var q=[OTAFrame]();init(_ t:FakeTransport){self.t=t}
+    func clear(){q=[]};func close(){}
+    func read(_ seconds:TimeInterval)throws->OTAFrame?{if q.isEmpty {Thread.sleep(forTimeInterval:min(0.005,seconds));return nil};return q.removeFirst()}
+    func send(_ b:[UInt8])throws {
+        if b==OTA.arm {t.arms+=1;q.append(req(0,512));q.append(req(t.id.hasPrefix("ota-") ? OTA.flashEnd:OTA.loaderEnd,8));return}
+        guard let m=OTA.parse(b) else{throw FXError("bad fake message")}
+        if m.command==OTA.identity{q.append(OTAFrame(command:OTA.identity,payload:Array(t.id.utf8)+[0]));return}
+        t.replies+=1;let a=OTA.le(m.payload,1,4)
+        if a==OTA.loaderEnd{t.id=t.nextLoader};if a==OTA.flashEnd{t.id=t.nextProduct}
+    }
+}
+let fake=FakeTransport(), updater=Updater(fake,log:{_ in},progress:{_,_ in});let d=try updater.detect(fake.port);check(d.identity=="URM Tour FX_007","detect fake")
+reject{_=try updater.update(pkg,d)};check(fake.arms==0,"untrusted package never arms")
+// Trusted metadata injected only in mock transport test; actual app hashes every byte with CryptoKit.
+let testPkg=FirmwarePackage(product:"Pocket AMP_105",image:img,sha:FirmwarePackage.officialSHA,loaderHash:FirmwarePackage.loaderSHA)
+let result=try updater.update(testPkg,d);check(result=="Pocket AMP_105" && fake.arms==2 && fake.replies==4,"full simulated update")
+fake.id="ota-URM Tour FX_007";fake.arms=0;fake.replies=0;let resume=try updater.detect(fake.port);let resumed=try updater.update(testPkg,resume);check(resumed=="Pocket AMP_105" && fake.arms==1 && fake.replies==2,"simulated resume")
+print("PASS: captured Fame SysEx, 521 frame round trips, CRC, package validation, request boundaries, mock update and resume.")
+
+// Non-cryptographic injected digest for portable file-change tests only.
+// The app supplies CryptoKit SHA-256 to BackupEvidence.verify.
+func fixtureHash(_ data: Data) -> String {
+    var value: UInt64 = 14695981039346656037
+    for byte in data { value = (value ^ UInt64(byte)) &* 1099511628211 }
+    return String(format:"%064llx",value)
+}
+let backupFolder = FileManager.default.temporaryDirectory.appendingPathComponent("PocketFX-backup-test-" + UUID().uuidString)
+try FileManager.default.createDirectory(at:backupFolder,withIntermediateDirectories:false)
+defer { try? FileManager.default.removeItem(at:backupFolder) }
+let backupOne = backupFolder.appendingPathComponent("flash-1.bin")
+let backupTwo = backupFolder.appendingPathComponent("flash-2.bin")
+let backupManifest = backupFolder.appendingPathComponent("manifest.json")
+let backupData = Data((0..<524288).map { UInt8(truncatingIfNeeded:$0) })
+var manifest: [String:Any] = ["schema":1,"kind":"pocketfx-original-flash","original_identity":"URM Tour FX_007",
+    "flash_size":backupData.count,"sha256":fixtureHash(backupData),"files":["flash-1.bin","flash-2.bin"],
+    "loader_git_blob":BackupEvidence.readerBlob,"reads_match":true]
+func saveManifest() throws { try JSONSerialization.data(withJSONObject:manifest).write(to:backupManifest) }
+try backupData.write(to:backupOne);try backupData.write(to:backupTwo);try saveManifest()
+let evidence = try BackupEvidence.verify(folder:backupFolder,hash:fixtureHash)
+check(evidence.identity == "URM Tour FX_007" && evidence.byteCount == backupData.count,"matching backup accepted")
+check(BackupEvidence.originalIdentity("ota-URM Tour FX_007") == evidence.identity,"resume original identity")
+var changedBackup = backupData;changedBackup[123]^=1
+try changedBackup.write(to:backupTwo)
+reject { _ = try BackupEvidence.verify(folder:backupFolder,hash:fixtureHash) }
+try changedBackup.write(to:backupOne)
+reject { _ = try BackupEvidence.verify(folder:backupFolder,hash:fixtureHash) }
+manifest["sha256"] = fixtureHash(changedBackup);try saveManifest()
+let changedEvidence = try BackupEvidence.verify(folder:backupFolder,hash:fixtureHash)
+check(changedEvidence != evidence,"changed backup cannot satisfy previously accepted evidence")
+let uniformBackup = Data(repeating:255,count:backupData.count)
+try uniformBackup.write(to:backupOne);try uniformBackup.write(to:backupTwo)
+manifest["sha256"] = fixtureHash(uniformBackup);try saveManifest()
+reject { _ = try BackupEvidence.verify(folder:backupFolder,hash:fixtureHash) }
+try backupData.write(to:backupOne);try backupData.write(to:backupTwo)
+manifest["sha256"] = fixtureHash(backupData);manifest["files"] = ["../flash-1.bin","flash-2.bin"];try saveManifest()
+reject { _ = try BackupEvidence.verify(folder:backupFolder,hash:fixtureHash) }
+manifest["files"] = ["flash-1.bin","flash-2.bin"];manifest["original_identity"] = "ota-URM Tour FX_007";try saveManifest()
+reject { _ = try BackupEvidence.verify(folder:backupFolder,hash:fixtureHash) }
+manifest["original_identity"] = "URM Tour FX_007";try saveManifest()
+try FileManager.default.removeItem(at:backupOne)
+try FileManager.default.createSymbolicLink(at:backupOne,withDestinationURL:backupTwo)
+reject { _ = try BackupEvidence.verify(folder:backupFolder,hash:fixtureHash) }
+print("PASS: backup equality, corruption, changed-file evidence, uniform reads, manifest paths, original identity and symlink rejection.")
+reject { try BackupRunner.validateAdministratorArguments(["--diagnose"]) }
+let routeIdentity = "URM Tour FX_007"
+let adminRoute = BackupMode.administrator
+let standardRoute = BackupMode.standard
+check(adminRoute.administrator && !standardRoute.administrator,"backup modes select distinct privilege routes")
+let adminArgs = adminRoute.dumpArguments(folder:backupFolder,identity:routeIdentity)
+let standardArgs = standardRoute.dumpArguments(folder:backupFolder,identity:routeIdentity)
+check(adminArgs == ["--dump","--capture-rom","--output",backupFolder.path,"--identity",routeIdentity],"administrator mode always requests native capture")
+check(standardArgs == ["--dump","--output",backupFolder.path,"--identity",routeIdentity],"standard mode never requests capture")
+check(standardRoute.destinationArguments(folder:backupFolder,identity:routeIdentity) == nil,"standard mode does not request administrator destination check")
+let destinationArgs = adminRoute.destinationArguments(folder:backupFolder,identity:routeIdentity)!
+check(destinationArgs == ["--check-output","--output",backupFolder.path,"--identity",routeIdentity],"administrator mode checks destination without capture")
+try BackupRunner.validateAdministratorArguments(destinationArgs)
+reject { try BackupRunner.validateAdministratorArguments(standardArgs) }
+reject { try BackupRunner.validateAdministratorArguments(destinationArgs+["--capture-rom"]) }
+reject { try BackupRunner.validateAdministratorArguments(adminArgs+["--diagnose"]) }
+print("PASS: explicit backup routes and destination authorization guards.")
+let trickyPath = backupFolder.appendingPathComponent("name ' ; $() `test` file").path
+try BackupRunner.validateAdministratorArguments(["--dump","--capture-rom","--output",trickyPath,"--identity",routeIdentity])
+reject { try BackupRunner.validateAdministratorArguments(["--dump","--capture-rom","--output","/tmp/bad\0path","--identity",routeIdentity]) }
+reject { try BackupRunner.validateAdministratorArguments(["--dump","--capture-rom","--output","relative","--identity",routeIdentity]) }
+print("PASS: direct authorization argument allow-list, literal path preservation and embedded NUL rejection.")
+
+check(OTA.custom("Pocket AMP_801") && !OTA.custom("ota-Pocket AMP_801") && !OTA.custom("Pocket AMP_911"),"custom identities separate from Pendel")
+reject { _=try pkg.approvingCustom(expectedSHA:pkg.sha) }
+check(!pkg.permits("Pocket AMP_911"),"unapproved package never arms")
+check(OTA.pendel("Pocket AMP_911") && OTA.allowed("Pocket AMP_801"),"Pendel and custom backup identities")
+
+// Structural synthetic package with injected digest: no actual firmware or USB used.
+func testPendelPackage(_ id:String,_ hash:String) throws -> FirmwarePackage {
+    let fl=[UInt8](repeating:0x55,count:0xA5000)
+    var ld=[UInt8](repeating:0x23,count:128)
+    ld.replaceSubrange(76..<92,with:Array("PENDEL-LOADER-01".utf8))
+    let tab=entry(0,224,fl)+entry(100,224+fl.count,ld)
+    var h=[UInt8](repeating:0,count:64);put(&h,2,2,FirmwarePackage.crc(tab));put(&h,4,4,224+fl.count+ld.count);put(&h,8,2,2)
+    h.replaceSubrange(16..<22,with:"AC791N".utf8);put(&h,0,2,FirmwarePackage.crc(Array(h.dropFirst(2))))
+    let im=FirmwarePackage.decode(h)+tab+fl+ld;let n=Array(id.utf8);var raw=[UInt8]()
+    for i in 0..<20 {raw += im[i*47..<i*47+47];raw.append(i<n.count ? n[i]+UInt8(i+1):125)}
+    raw += im[940...]
+    return try FirmwarePackage.parse(raw,sha256:{_ in hash})
+}
+let rollback=try testPendelPackage("Pocket AMP_911",FirmwarePackage.pendel911SHA)
+check(rollback.trusted && rollback.pendelRollback && rollback.usesPendelLoader,"exact Pendel release trusted")
+check(rollback.permits("Pocket AMP_801") && rollback.permits("ota-Pocket AMP_900"),"normal and interrupted rollback")
+check(!rollback.permits("URM Tour FX_007") && !rollback.permits("ota-Pocket AMP_105") && !rollback.permits("Pocket AMP_911"),"wrong identities refused")
+check(rollback.acceptsBackup(identity:"Pocket AMP_911",size:1048576,for:"ota-Pocket AMP_900"),"same-unit prior Pendel backup allowed for emergency")
+check(!rollback.acceptsBackup(identity:"URM Tour FX_007",size:1048576,for:"ota-Pocket AMP_900") && !rollback.acceptsBackup(identity:"Pocket AMP_911",size:524288,for:"ota-Pocket AMP_900"),"foreign/short backup refused")
+let badRollback=try testPendelPackage("Pocket AMP_911",String(repeating:"0",count:64))
+check(!badRollback.trusted,"other Pendel hashes refused")
+reject {try rollback.validateRecoveryLayout([UInt8](repeating:0,count:1048576))}
+fake.id="Pocket AMP_801";fake.nextLoader="ota-Pocket AMP_900";fake.nextProduct="Pocket AMP_911";fake.arms=0
+let rollbackResult=try updater.update(rollback,try updater.detect(fake.port))
+check(rollbackResult=="Pocket AMP_911" && fake.arms==2,"mock Pocket FX to Pendel rollback")
+fake.id="ota-Pocket AMP_900";fake.arms=0
+let resumeRollback=try updater.update(rollback,try updater.detect(fake.port))
+check(resumeRollback=="Pocket AMP_911" && fake.arms==1,"mock emergency Pendel rollback")
+print("PASS: pinned Pendel rollback trust, backup compatibility, invalid layout refusal, normal and loader recovery simulation.")
+
+// Selection regression: one nested folder, manifest selection, ambiguous parent,
+// missing manifest and symlink rejection. Verification itself stays strict.
+let importRoot = FileManager.default.temporaryDirectory.appendingPathComponent("PocketFX-import-"+UUID().uuidString)
+try FileManager.default.createDirectory(at:importRoot,withIntermediateDirectories:false)
+defer { try? FileManager.default.removeItem(at:importRoot) }
+let nested = importRoot.appendingPathComponent("Pendel")
+try FileManager.default.createDirectory(at:nested,withIntermediateDirectories:false)
+let selectedManifest = nested.appendingPathComponent("manifest.json")
+try Data("{}".utf8).write(to:selectedManifest)
+func canonicalTestPath(_ u: URL) -> String { u.resolvingSymlinksInPath().standardizedFileURL.path }
+check(canonicalTestPath(try BackupEvidence.resolveSelection(nested)) == canonicalTestPath(nested),"direct backup folder")
+check(canonicalTestPath(try BackupEvidence.resolveSelection(importRoot)) == canonicalTestPath(nested),"single nested backup")
+check(canonicalTestPath(try BackupEvidence.resolveSelection(selectedManifest)) == canonicalTestPath(nested),"manifest selection")
+let other = importRoot.appendingPathComponent("other")
+try FileManager.default.createDirectory(at:other,withIntermediateDirectories:false)
+try Data("{}".utf8).write(to:other.appendingPathComponent("manifest.json"))
+reject { _=try BackupEvidence.resolveSelection(importRoot) }
+let empty = importRoot.appendingPathComponent("empty")
+try FileManager.default.createDirectory(at:empty,withIntermediateDirectories:false)
+reject { _=try BackupEvidence.resolveSelection(empty) }
+let link = importRoot.appendingPathComponent("alias")
+try FileManager.default.createSymbolicLink(at:link,withDestinationURL:nested)
+reject { _=try BackupEvidence.resolveSelection(link) }
+let zipped = importRoot.appendingPathComponent("backup.zip")
+try Data([1]).write(to:zipped)
+reject { _=try BackupEvidence.resolveSelection(zipped) }
+let betaWrongLoader = try testPendelPackage("Pocket AMP_801",FirmwarePackage.beta1SHA)
+check(!betaWrongLoader.pinnedBeta && !betaWrongLoader.trusted,"beta hash alone cannot approve mismatched loader fixture")
+print("PASS: direct, nested and manifest selection; ambiguous, missing, ZIP and symlink refusals; beta loader guard.")
+
+let checksumName="PocketFX-0.7.0-beta.7.fwsc"
+let beta7=FirmwarePackage.betaHashes["Pocket AMP_807"]!
+let checksumData=Data((beta7+"  "+checksumName+"\n").utf8)
+let parsedChecksum=try FirmwareInput.digest(checksumData,name:checksumName)
+check(parsedChecksum==beta7,"filename-matched SHA-256")
+reject {_=try FirmwareInput.digest(checksumData,name:"other.fwsc")}
+reject {_=try FirmwareInput.digest(checksumData+checksumData,name:checksumName)}
+check(rollback.acceptsBackup(identity:"Pocket AMP_802",size:1048576,for:"Pocket AMP_806"),"reuse previous compatible recovery backup")
+let badBeta7=try testPendelPackage("Pocket AMP_807",beta7)
+check(!badBeta7.trusted,"known beta rejects wrong loader")
+reject {_=try badBeta7.approvingCustom(expectedSHA:beta7)}
+print("PASS: automatic checksum parsing, wrong filename/duplicate refusal, prior compatible backup and known release loader guards.")
+
+// Separate FM-1 test: a reviewed loader and geometry are required even when a
+// checksum is supplied. Synthetic transport is not physical validation.
+check(OTA.fm1("FM-1_015") && OTA.fm1("FM-1_016") && OTA.fm1("FM-1_97010201") && OTA.fm1("ota-FM-1_900"),"FM-1 identities")
+check(!OTA.fm1("ota-FM-1_015") && !OTA.fm1("FM-1_123") && !OTA.allowed("FM-1_015"),"FM-1 cannot enter AMP backup")
+let fmUnparsed=FirmwarePackage(product:"FM-1_97010201",image:img,sha:FirmwarePackage.fm1USB1SHA,loaderHash:FirmwarePackage.fm1LoaderSHA)
+check(!fmUnparsed.trusted && !fmUnparsed.permits("FM-1_015"),"FM-1 raw metadata is not approval")
+reject{_=try fmUnparsed.approvingCustom(expectedSHA:FirmwarePackage.fm1USB1SHA)}
+check(!testPkg.permits("FM-1_015"),"AMP package cannot cross-flash FM-1")
+if let path=ProcessInfo.processInfo.environment["POCKETFX_FM1_FIXTURE"] {
+    let data=try Data(contentsOf:URL(fileURLWithPath:path))
+    // CI/local harness supplies SHA-256 using the OS shasum tool, not fixture hashes.
+    func actualHash(_ bytes:[UInt8])->String {
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try! Data(bytes).write(to:dir);defer{try? FileManager.default.removeItem(at:dir)}
+        let proc=Process(),pipe=Pipe()
+        proc.executableURL=URL(fileURLWithPath:"/usr/bin/shasum");proc.arguments=["-a","256",dir.path]
+        proc.standardOutput=pipe;try! proc.run()
+        let out=pipe.fileHandleForReading.readDataToEndOfFile();proc.waitUntilExit()
+        precondition(proc.terminationStatus==0)
+        return String(data:out,encoding:.utf8)!.split(separator:" ").first.map(String.init)!
+    }
+    let p=try FirmwarePackage.parse(Array(data),sha256:actualHash)
+    check(p.fm1Pinned && p.trusted && p.isFM1,"actual PlayLoop parsed")
+    check(p.permits("FM-1_015") && p.permits(p.product) && p.permits("ota-FM-1_900"),"FM-1 normal, same version, resume")
+    check(!p.permits("Pocket AMP_105") && !p.permits("STARRYPAD MINI_010") && !p.permits("ota-FM-1_015"),"cross-family and foreign loader refusal")
+    check(!p.acceptsBackup(identity:"FM-1_015",size:1048576,for:"FM-1_015"),"AMP backup is not FM1 recovery")
+    var corrupted=Array(data);corrupted[corrupted.count-20]^=1
+    reject{_=try FirmwarePackage.parse(corrupted,sha256:actualHash)}
+    let rec=FM1Recovery(url:URL(fileURLWithPath:"/tmp/stock.fwsc"),sha:"db1642b2b6fa5c2cccb11ffd13878068bb28601678d3644049f99dc40e7edb8a",identity:"FM-1_015")
+    check(rec.permits(p,device:"FM-1_015") && !rec.permits(p,device:"FM-1_016"),"matching stock recovery")
+    let t=FakeTransport();t.id="FM-1_015";t.nextLoader="ota-FM-1_900";t.nextProduct=p.product
+    let u=Updater(t,log:{_ in},progress:{_,_ in})
+    let detected=try u.detect(t.port)
+    check(try u.update(p,detected)==p.product && t.arms==2,"FM-1 two phases")
+    t.arms=0;let same=try u.detect(t.port)
+    check(try u.update(p,same)==p.product && t.arms==2,"FM-1 same identity reflash")
+    t.id="ota-FM-1_900";t.arms=0
+    check(try u.update(p,u.detect(t.port))==p.product && t.arms==1,"FM-1 loader resume")
+    t.id="Pocket AMP_105";t.arms=0
+    reject{_=try u.update(p,u.detect(t.port))};check(t.arms==0,"FM-1 foreign target cannot arm")
+    print("PASS: actual PlayLoop FWSC, separate FM-1 profile, two-phase, same-ID reflash, resume and cross-family guards.")
+} else {print("FM-1 actual artifact fixture not provided; generic identity and trust guards exercised.")}
+
+// FM-1 authorization never routes through the AMP dump arguments.
+try BackupRunner.validateAdministratorArguments(["--fm1-check-output","--output","/tmp/fm1","--identity","FM-1_97010201"])
+try BackupRunner.validateAdministratorArguments(["--fm1-dump","--output","/tmp/fm1","--identity","FM-1_015"])
+for id in ["Pocket AMP_105","STARRYPAD MINI_010","ota-FM-1_900","FM-1_123"] {
+    reject {try BackupRunner.validateAdministratorArguments(["--fm1-dump","--output","/tmp/fm1","--identity",id])}
+}
+reject {try BackupRunner.validateAdministratorArguments(["--fm1-dump","--output","/tmp/fm1","--identity","FM-1_015","--write"])}
+reject {try BackupRunner.validateAdministratorArguments(["--dump","--capture-rom","--output","/tmp/fm1","--identity","FM-1_015"])}
+let fmFolder=FileManager.default.temporaryDirectory.appendingPathComponent("PocketFM1-test-"+UUID().uuidString)
+try FileManager.default.createDirectory(at:fmFolder,withIntermediateDirectories:false)
+defer {try? FileManager.default.removeItem(at:fmFolder)}
+let fmData=Data((0..<1048576).map{UInt8(truncatingIfNeeded:$0)})
+let fmBin=fmFolder.appendingPathComponent("fm1.bin")
+let fmJSON=fmFolder.appendingPathComponent("fm1.json")
+try fmData.write(to:fmBin)
+var fmMeta:[String:Any]=["model":"FM-1","original_identity":"FM-1_015","flash_size":1048576,
+    "reads_match":true,"chip_crc32_match":true,"chip key":"0x980F","flash":"0x856014",
+    "unit id":"0123456789abcdef","sha256":fixtureHash(fmData),"fm1kit_commit":"408ac4c0e7b7cec0ffb0b008431108bb24074261"]
+func saveFM1Meta()throws {try JSONSerialization.data(withJSONObject:fmMeta).write(to:fmJSON)}
+try saveFM1Meta()
+let fmEvidence=try FM1BackupEvidence.verify(folder:fmFolder,hash:fixtureHash)
+func expectFM1(_ selection: URL) throws {
+    guard case .fm1(let routed) = try VerifiedBackupSelection.verify(selection,hash:fixtureHash) else {fatalError("wrong backup family")}
+    check(routed.sha256 == fmEvidence.sha256 && routed.unitID == fmEvidence.unitID,"FM-1 automatic routing")
+}
+try expectFM1(fmFolder)
+try expectFM1(fmJSON)
+let routingRoot = FileManager.default.temporaryDirectory.appendingPathComponent("PocketRouting-"+UUID().uuidString)
+try FileManager.default.createDirectory(at:routingRoot,withIntermediateDirectories:false)
+defer {try? FileManager.default.removeItem(at:routingRoot)}
+let nestedFM = routingRoot.appendingPathComponent("FM1-A")
+try FileManager.default.copyItem(at:fmFolder,to:nestedFM)
+try expectFM1(routingRoot)
+let routedAMP = routingRoot.appendingPathComponent("AMP")
+try FileManager.default.createDirectory(at:routedAMP,withIntermediateDirectories:false)
+try backupData.write(to:routedAMP.appendingPathComponent("flash-1.bin"))
+try backupData.write(to:routedAMP.appendingPathComponent("flash-2.bin"))
+let ampManifest = routedAMP.appendingPathComponent("manifest.json")
+try JSONSerialization.data(withJSONObject:manifest).write(to:ampManifest)
+for choice in [routedAMP,ampManifest] {
+    guard case .amp(let routed) = try VerifiedBackupSelection.verify(choice,hash:fixtureHash) else {fatalError("wrong AMP backup family")}
+    check(routed.sha256 == fixtureHash(backupData),"AMP automatic routing")
+}
+reject { _=try VerifiedBackupSelection.verify(routingRoot,hash:fixtureHash) }
+let mixed = nestedFM.appendingPathComponent("manifest.json")
+try Data("{}".utf8).write(to:mixed)
+reject { _=try VerifiedBackupSelection.verify(nestedFM,hash:fixtureHash) }
+try FileManager.default.removeItem(at:mixed)
+let nestedBin=nestedFM.appendingPathComponent("fm1.bin")
+try FileManager.default.removeItem(at:nestedBin)
+reject { _=try VerifiedBackupSelection.verify(nestedFM,hash:fixtureHash) }
+try FileManager.default.createSymbolicLink(at:nestedBin,withDestinationURL:fmBin)
+reject { _=try VerifiedBackupSelection.verify(nestedFM,hash:fixtureHash) }
+let linkedFM=routingRoot.appendingPathComponent("alias")
+try FileManager.default.createSymbolicLink(at:linkedFM,withDestinationURL:fmFolder)
+reject { _=try VerifiedBackupSelection.verify(linkedFM,hash:fixtureHash) }
+reject { _=try VerifiedBackupSelection.verify(zipped,hash:fixtureHash) }
+check(UpdateRecoveryKind.choose(identity:nil,packageIsFM1:nil) == .neutral,"unidentified UI neutral")
+check(UpdateRecoveryKind.choose(identity:nil,packageIsFM1:false) == .neutral,"non-FM1 file alone not AMP")
+check(UpdateRecoveryKind.choose(identity:nil,packageIsFM1:true) == .fm1,"verified FM-1 package UI")
+check(UpdateRecoveryKind.choose(identity:"FM-1_015",packageIsFM1:nil) == .fm1,"identified FM-1 UI")
+check(UpdateRecoveryKind.choose(identity:"Pocket AMP_105",packageIsFM1:nil) == .amp,"identified AMP UI")
+check(UpdateRecoveryKind.choose(identity:"URM Tour FX_007",packageIsFM1:false) == .amp,"identified Fame UI")
+check(UpdateRecoveryKind.choose(identity:"FM-1_015",packageIsFM1:false) == .neutral,"conflicting device/package UI")
+check(UpdateRecoveryKind.choose(identity:"Pocket AMP_105",packageIsFM1:true) == .neutral,"reverse conflicting device/package UI")
+check(UpdateRecoveryKind.choose(identity:"STARRYPAD MINI_010",packageIsFM1:nil) == .neutral,"unsupported device UI neutral")
+print("PASS: automatic backup routing, mixed/incomplete/symlink/ZIP refusal and neutral recovery UI policy.")
+check(fmEvidence.identity=="FM-1_015" && fmEvidence.unitID=="0123456789abcdef","FM-1 backup evidence")
+fmMeta["chip_crc32_match"]=false;try saveFM1Meta()
+reject{_=try FM1BackupEvidence.verify(folder:fmFolder,hash:fixtureHash)}
+fmMeta["chip_crc32_match"]=true;try saveFM1Meta()
+var badFM=fmData;badFM[100]^=1;try badFM.write(to:fmBin)
+reject{_=try FM1BackupEvidence.verify(folder:fmFolder,hash:fixtureHash)}
+reject{_=try VerifiedBackupSelection.verify(fmFolder,hash:fixtureHash)}
+print("PASS: FM-1 separate administrator route and backup evidence guards.")
+
+// Official firmware restore cannot use the AMP backup or a loader identity.
+let restoreStock=FM1Recovery(url:URL(fileURLWithPath:"/tmp/stock.fwsc"),sha:"db1642b2b6fa5c2cccb11ffd13878068bb28601678d3644049f99dc40e7edb8a",identity:"FM-1_015")
+let restoreEvidence=FM1BackupEvidence(directory:fmFolder,identity:"FM-1_97010201",sha256:fixtureHash(fmData),unitID:"0123456789abcdef",flashID:"0x856014")
+check(FM1StockRestore.permits(device:"FM-1_97010201",backup:restoreEvidence,stock:restoreStock),"stock restore gate")
+check(!FM1StockRestore.permits(device:"ota-FM-1_900",backup:restoreEvidence,stock:restoreStock),"no blind loader resume")
+check(!FM1StockRestore.permits(device:"FM-1_97010201",backup:nil,stock:restoreStock),"backup mandatory")
+check(!FM1StockRestore.permits(device:"FM-1_97010201",backup:fmEvidence,stock:restoreStock),"wrong firmware backup refused")
+print("PASS: official FM-1 stock restore preconditions.")
+
+// Separate explicit restore authorization, never an arbitrary privileged write.
+try BackupRunner.validateAdministratorArguments(["--fm1-restore","--output","/tmp/new","--identity","FM-1_015","--source","/tmp/old","--sha256",String(repeating:"a",count:64)])
+reject{try BackupRunner.validateAdministratorArguments(["--fm1-restore","--output","/tmp/new","--identity","Pocket AMP_105","--source","/tmp/old","--sha256",String(repeating:"a",count:64)])}
+reject{try BackupRunner.validateAdministratorArguments(["--fm1-restore","--output","/tmp/new","--identity","FM-1_015","--source","/tmp/new","--sha256",String(repeating:"a",count:64)])}
+reject{try BackupRunner.validateAdministratorArguments(["--fm1-restore","--output","/tmp/new","--identity","FM-1_015","--source","/tmp/old","--sha256","bad"])}
+print("PASS: raw restore argument scope.")
+
+
+
+// Separate controller flash-view reader: only identity and read commands are permitted.
+final class PadFixtureTransport: DeviceTransport {
+    let port=DevicePort(source:11,destination:12,name:"SINCO SMC-PAD-Private")
+    var id="SMC-PAD_004", reads=0, sent=[UInt8](), corrupt=false
+    var extra=false
+    func ports()->[DevicePort] {
+        let regular=DevicePort(source:13,destination:14,name:"SINCO")
+        return extra ? [port,regular,DevicePort(source:21,destination:22,name:"SINCO SMC-PAD-Private")] : [port,regular]
+    }
+    func open(_ port: DevicePort)throws->DeviceLink {
+        guard port==self.port else{throw FXError("wrong endpoint")}
+        return PadFixtureLink(self)
+    }
+}
+final class PadFixtureLink:DeviceLink {
+    let t:PadFixtureTransport;var q=[OTAFrame]()
+    init(_ t:PadFixtureTransport){self.t=t}
+    func clear(){q=[]}
+    func close(){}
+    func read(_ seconds:TimeInterval)throws->OTAFrame?{q.isEmpty ? nil : q.removeFirst()}
+    func send(_ bytes:[UInt8])throws{
+        guard let f=OTA.parse(bytes),[OTA.identity,PadStockRead.command].contains(f.command) else{throw FXError("non-read command refused")}
+        t.sent.append(f.command)
+        if f.command==OTA.identity{q.append(OTAFrame(command:f.command,payload:Array(t.id.utf8)+[0]));return}
+        let a=OTA.le(f.payload,1,4)
+        guard f.payload.count==8,f.payload[0]==0,OTA.le(f.payload,5,3)==256 else{throw FXError("bad read")}
+        t.reads+=1
+        var p=f.payload+(0..<256).map{UInt8(truncatingIfNeeded:a/256+$0)}
+        if t.corrupt && t.reads==2049{p[8]^=1}
+        q.append(OTAFrame(command:f.command,payload:p))
+    }
+}
+let pad=PadFixtureTransport(),pd=Detected(port:pad.port,identity:pad.id)
+check(PadStockRead.knownIdentity("STARRYPAD MINI_010") && PadStockRead.knownIdentity("SMC-PAD Pocket_100"),"pad identity families")
+check(!PadStockRead.knownIdentity("ota-SMC-PAD_004") && !OTA.allowed(pad.id),"no pad OTA/ROM authorization")
+check(PadStockRead.eligible(pad.ports(),pd),"private port can coexist with normal MIDI ports")
+pad.extra=true;reject{_=try PadStockRead.capture(pad,pd,progress:{_,_ in})};check(pad.sent.isEmpty,"ambiguous ports refused before sending")
+pad.extra=false
+reject{_=try PadStockRead.request(-256)};reject{_=try PadStockRead.request(1)};reject{_=try PadStockRead.request(0x80000)}
+let padReads=try PadStockRead.capture(pad,pd,progress:{_,_ in})
+check(padReads.0.count==524288 && padReads.0==padReads.1 && pad.reads==4096,"two matching complete CPU views")
+check(Set(pad.sent)==Set([OTA.identity,PadStockRead.command]),"only identity/read messages")
+let badPadFrame=OTAFrame(command:0x23,payload:[0,0,0,0,0,0,1,0]+[UInt8](repeating:0,count:255))
+reject{_=try PadStockRead.block(badPadFrame,0)}
+let foreignPadFrame=OTAFrame(command:0x23,payload:[0,0,1,0,0,0,1,0]+[UInt8](repeating:0,count:256))
+reject{_=try PadStockRead.block(foreignPadFrame,0)}
+pad.reads=0;pad.corrupt=true;reject{_=try PadStockRead.capture(pad,pd,progress:{_,_ in})}
+print("PASS: pad private endpoint selection, two 512 KiB read-only captures, response bounds, mismatch rejection; no OTA/erase/write authorization.")
+
+check(PadStockRead.privateName("Pad Private · SINCO · entity 3"),"explicit private label")
+check(!PadStockRead.privateName("Pad MIDI · SINCO · ambiguous Private IN"),"ambiguous label cannot become private")
+check(PadStockRead.padName("STARRYPAD MINI") && !PadStockRead.padName("Pocket AMP"),"pad label classification")

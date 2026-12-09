@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import Foundation
+
+var checks = 0
+func check(_ value: Bool, _ label: String) { precondition(value,label); checks += 1 }
+func reject(_ label: String, _ block: () throws -> Void) {
+    do { try block(); fatalError("Expected rejection: \(label)") } catch { checks += 1 }
+}
+final class FlashFixture: ROMCommands {
+    var flashSize = 1 << 19
+    var commands = [[UInt8]](), reads = 0
+    var different = false, uniform = false, short = false, product = "UBOOT1.00"
+    func transfer(_ command: [UInt8], count: Int, outgoing: [UInt8]?) throws -> [UInt8] {
+        try ROMBackup.allow(command,count:count,outgoing:outgoing != nil,flashSize:flashSize)
+        commands.append(command)
+        if command[0] == 0x12 { return Array(repeating:0,count:16)+Array(product.padding(toLength:16,withPad:" ",startingAt:0).utf8)+Array("1.00".utf8) }
+        let opcode = ROMBackup.readBE(command,0,2)
+        if outgoing != nil { return [] }
+        if opcode == 0xFC0A { return [0xfc,0x0a,3,0]+ROMBackup.le(0xef4013,4)+Array(repeating:0,count:8) }
+        if opcode != 0xFD05 { return Array(command.prefix(2))+Array(repeating:0,count:14) }
+        let address = ROMBackup.readBE(command,2,4), second = reads >= flashSize/ROMBackup.chunk
+        reads += 1
+        var bytes = (0..<count).map { uniform ? UInt8(0) : UInt8(truncatingIfNeeded:address+$0) }
+        if different && second { bytes = bytes.map { $0 ^ 1 } }
+        if short { bytes.removeLast() }
+        return bytes
+    }
+}
+final class PipeFixture: ROMPipe {
+    var writes = [[UInt8]](), replies = [[UInt8]]()
+    func send(_ bytes: [UInt8], stage: String) throws { writes.append(bytes) }
+    func receive(_ count: Int, stage: String) throws -> [UInt8] { precondition(!replies.isEmpty); return replies.removeFirst() }
+}
+check(FirmwarePackage.crc(Array("123456789".utf8)) == 0x31c3,"known RAM CRC fixture")
+let pipe = PipeFixture(), inquiry: [UInt8] = [0x12,0,0,0,0x24,0]
+pipe.replies = [Array(repeating:0,count:36),ROMBackup.le(0x53425355,4)+ROMBackup.le(1,4)+[0,0,0,0,0]]
+_ = try ROMBulk(pipe).transfer(inquiry,count:36)
+check(pipe.writes[0] == [0x55,0x53,0x42,0x43,1,0,0,0,36,0,0,0,0x80,0,6,0x12,0,0,0,0x24,0,0,0,0,0,0,0,0,0,0,0],"known BOT wrapper")
+let validStatus: [UInt8] = [0x55,0x53,0x42,0x53,1,0,0,0,0,0,0,0,0]
+var wrongTag = validStatus; wrongTag[4] = 2
+var wrongResidue = validStatus; wrongResidue[8] = 1
+var wrongResult = validStatus; wrongResult[12] = 1
+let invalidStatuses: [[UInt8]] = [Array(repeating:0,count:13),wrongTag,wrongResidue,wrongResult]
+for status in invalidStatuses {
+    let pipe = PipeFixture(); pipe.replies = [Array(repeating:0,count:36),status]
+    reject("invalid status signature/tag/residue/result") { _ = try ROMBulk(pipe).transfer(inquiry,count:36) }
+}
+let shortPipe = PipeFixture(); shortPipe.replies = [[0]]
+reject("short USB data") { _ = try ROMBulk(shortPipe).transfer(inquiry,count:36) }
+for command in [0xFB00,0xFB01,0xFB02,0xFB04,0xFC12,0xFC0D] {
+    for outgoing in [true,false] { reject("destructive opcode") { try ROMBackup.allow(ROMBackup.cdb(command),count:16,outgoing:outgoing,flashSize:1<<20) } }
+}
+reject("read beyond flash") { try ROMBackup.allow(ROMBackup.cdb(0xFD05,ROMBackup.be((1<<20)-1,4)+ROMBackup.be(2,2)),count:2,outgoing:false,flashSize:1<<20) }
+reject("RAM write before pinned reader address") { try ROMBackup.allow(ROMBackup.cdb(0xFB06,ROMBackup.be(ROMBackup.ram-1,4)+ROMBackup.be(1,2)),count:1,outgoing:true,flashSize:0) }
+let invalidReader = FlashFixture()
+reject("invalid reader before USB") { _ = try ROMReader(invalidReader).start(Array(repeating:0,count:ROMBackup.readerSize)) }
+check(invalidReader.commands.isEmpty,"reader integrity checked before USB")
+let wrong = FlashFixture(); wrong.product = "NOT-UBOOT"
+reject("wrong ROM before RAM writes") { _ = try ROMReader(wrong).start(Array(repeating:1,count:ROMBackup.readerSize),verify:{ _ in }) }
+check(wrong.commands.count == 1,"only inquiry before wrong-product refusal")
+let fixture = FlashFixture(), reader = ROMReader(fixture)
+let flashID = try reader.start(Array(repeating:1,count:ROMBackup.readerSize),verify:{ _ in })
+check(flashID == 0xef4013 && fixture.flashSize == 524288,"flash descriptor parsing")
+check(fixture.commands.count == 51,"inquiry, 47 RAM chunks, jump and two read-only queries")
+let folder = FileManager.default.temporaryDirectory.appendingPathComponent("PocketFX-ROM-tests-\(UUID().uuidString)")
+try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false)
+defer { try? FileManager.default.removeItem(at:folder) }
+try ROMFiles.save(reader,folder:folder,identity:"URM Tour FX_007",flashID:flashID,event:{ _,_ in })
+let evidence = try BackupEvidence.verify(folder:folder,hash:ROMBackup.sha256)
+check(evidence.byteCount == 524288 && fixture.reads == 2048,"two full independent reads accepted by GUI verifier")
+let properties = try FileManager.default.attributesOfItem(atPath:folder.appendingPathComponent("flash-1.bin").path)
+check((properties[.posixPermissions] as? NSNumber)?.intValue == 0o600,"private backup permissions")
+reject("existing backup unchanged") { try ROMFiles.save(reader,folder:folder,identity:"URM Tour FX_007",flashID:flashID,event:{ _,_ in }) }
+for kind in ["different","uniform","short","deadline","identity"] {
+    let destination = folder.appendingPathComponent(kind); try FileManager.default.createDirectory(at:destination,withIntermediateDirectories:false)
+    let fixture = FlashFixture(); fixture.different = kind == "different"; fixture.uniform = kind == "uniform"; fixture.short = kind == "short"
+    reject("invalid backup: \(kind)") {
+        try ROMFiles.save(ROMReader(fixture),folder:destination,identity:kind == "identity" ? "ota-URM Tour FX_007" : "URM Tour FX_007",flashID:flashID,
+                         deadline:kind == "deadline" ? 0 : ProcessInfo.processInfo.systemUptime+600,event:{ _,_ in })
+    }
+    check(!FileManager.default.fileExists(atPath:destination.appendingPathComponent("manifest.json").path),"no verified manifest on \(kind)")
+}
+let symlink = folder.appendingPathComponent("link")
+try FileManager.default.createSymbolicLink(at:symlink,withDestinationURL:folder)
+reject("symlink output") { _ = try ROMFiles.validate(symlink) }
+let probeFolder = FileManager.default.temporaryDirectory.appendingPathComponent("pocketfx-probe-"+UUID().uuidString,isDirectory:true)
+try FileManager.default.createDirectory(at:probeFolder,withIntermediateDirectories:false)
+defer { try? FileManager.default.removeItem(at:probeFolder) }
+try ROMFiles.checkDestination(probeFolder)
+check(try FileManager.default.contentsOfDirectory(atPath:probeFolder.path).isEmpty,"destination check leaves no files")
+try Data([1]).write(to:probeFolder.appendingPathComponent("existing"))
+reject("destination check rejects nonempty folder") { try ROMFiles.checkDestination(probeFolder) }
+let underlying = NSError(domain:"IOUSBHostErrorDomain",code:Int(Int32(bitPattern:0xe00002c1)))
+let native = ROMAccessError("IOUSBHostInterface open",NSError(domain:"OuterDomain",code:5,userInfo:[NSUnderlyingErrorKey:underlying]))
+let errors = native.details["native_errors"] as? [[String:Any]]
+check(errors?.last?["code_hex"] as? String == "0xe00002c1","underlying native error code retained")
+check(native.details["native_domain"] as? String == "OuterDomain","native error domain retained")
+print("PASS: \(checks) native ROM checks: command fixtures, forbidden writes, reader/ROM identity, double-read backup, GUI verification, failed-output handling, permissions and native error chains.")
