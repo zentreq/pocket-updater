@@ -35,6 +35,54 @@ var single=try RCSPInstallSession(ufw:image)
 let feature=try single.begin()
 reject { _=try single.receive(.response(feature,[3,8,0,0,2,9,1])) }
 must(single.stage == .failed,"single-bank write remains blocked")
+// Public SDK sequence: eligibility starts loader data directly, E6=0x80 routes,
+ // reconnect must be same peer + mandatory loader, then E3 and final verification.
+func prepareSingle(_ loader: UInt8) throws -> (RCSPInstallSession,[PadRCSPPacket]) {
+    var a=try RCSPInstallSession(ufw:image,profile:.bleSingleBank)
+    let f=try a.begin()
+    let info=try a.receive(.response(f,[3,8,0,loader,2,9,0]))
+    must(info.count == 1 && info[0].opcode == 0xe1,"single-bank file info")
+    let eligible=try a.receive(.response(info[0],[0,0,0,0,0,0]))
+    must(eligible.count == 1 && eligible[0].opcode == 0xe2 && eligible[0].payload == [0],"BLE eligibility")
+    let after=try a.receive(.response(eligible[0],[0]))
+    return (a,after)
+}
+var (sb,first)=try prepareSingle(1)
+must(first.isEmpty && sb.stage == .transfer,"loader pull without E3")
+let block=try sb.receive(req(8,16))
+must(block == [.response(req(8,16),Array(image[8..<24]))],"loader bytes exact")
+let lEnd=try sb.receive(req(0,0))
+let route=try sb.receive(.response(lEnd[1],[128]))
+must(route.count == 1 && route[0].opcode == 0x0b && route[0].payload == [0,0],"BLE route after loader")
+let ack=try sb.receive(.response(route[0],[0]))
+must(ack.isEmpty && sb.stage == .awaitingReconnect,"wait for reconnect; no data")
+var foreign=sb
+reject {_=try foreign.resumeAfterReconnect(samePeer:false)}
+var ordinary=sb
+let ordinaryQuery=try ordinary.resumeAfterReconnect(samePeer:true)
+reject {_=try ordinary.receive(.response(ordinaryQuery,[3,8,0,0,2,9,0]))}
+let fresh=try sb.resumeAfterReconnect(samePeer:true)
+must(fresh.opcode == 0x03,"fresh topology query")
+let enter=try sb.receive(.response(fresh,[3,8,0,0,2,9,1]))
+must(enter.count == 1 && enter[0].opcode == 0xe3,"mandatory loader enters")
+_=try sb.receive(.response(enter[0],[0]))
+_=try sb.receive(req(0,image.count))
+let fEnd=try sb.receive(req(0,0))
+_=try sb.receive(.response(fEnd[1],[0]))
+must(sb.stage == .verified,"second stage firmware verified")
+let reboot=try sb.reboot()
+must(reboot.opcode == 0xe7,"final reboot")
+var (direct,directRoute)=try prepareSingle(0)
+must(directRoute.count == 1 && directRoute[0].opcode == 0x0b,"existing loader route")
+_=try direct.receive(.response(directRoute[0],[1]))
+must(direct.stage == .awaitingReconnect,"new adv response still requires bound peer")
+var (premature,_)=try prepareSingle(1)
+_=try premature.receive(req(0,1))
+let pEnd=try premature.receive(req(0,0))
+reject {_=try premature.receive(.response(pEnd[1],[0]))}
+var (refused,refusedRoute)=try prepareSingle(0)
+reject {_=try refused.receive(.response(refusedRoute[0],[2]))}
+print("PASS: single-bank loader, route, same-peer gate, mandatory topology, final transfer and refusal tests")
 let loader=WirelessPackageInfo.Member(name:"ota.bin",type:100,offset:0,length:1,storedCRCMatches:true)
 func fake(_ id:String)->WirelessPackageInfo {
     WirelessPackageInfo(identity:id,chip:"AC636N",ufw:[1],members:Array(repeating:loader,count:9),wrapperCount:20)

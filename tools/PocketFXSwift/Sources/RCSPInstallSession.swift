@@ -1,20 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Standard RCSP dual-bank update session. No authentication bypass, no raw flash writes.
+// RCSP dual-bank and experimental single-bank BLE update session. No authentication bypass, no raw flash writes.
 // Evidence: Jieli-Tech WeChat-Mini-Program-OTA 6db11194ba53e9f0caf08321bbbd683a7d904d60.
 import Foundation
 
 struct RCSPInstallSession {
-    enum Stage: Equatable { case idle, features, topologyRead, fileInfo, eligibility, entering, transfer, verified, rebootRequested, loaderRequired, failed }
+    enum Stage: Equatable { case idle, features, topologyRead, fileInfo, eligibility, entering, transfer, route, awaitingReconnect, reconnectFeatures, verified, rebootRequested, loaderRequired, failed }
     private(set) var stage: Stage = .idle
     private(set) var progress: Double = 0
-    enum Profile { case bleDualBank, usbHIDLoader, bleProbe }
+    enum Profile { case bleDualBank, usbHIDLoader, bleProbe, bleSingleBank }
+    private var needsLoader = false
+    private var loaderPhase = false
+    private var resumed = false
+    private(set) var routeResult: UInt8?
     private(set) var topologyDescription = ""
     static func describeTopology(_ attrs: [UInt8:[UInt8]]) -> String {
         let hex: ([UInt8]) -> String = { $0.map { String(format:"%02x",$0) }.joined(separator:" ") }
         let banks = attrs[8] ?? [], flags = attrs[9] ?? []
         let kind: String
         if banks.count >= 2 && banks[1] == 0 && banks[0] == 1 && flags.first == 0 { kind = "ordinary dual-bank" }
-        else if banks.count >= 2 && banks[1] == 0 && banks[0] == 0 && flags.first == 1 { kind = "single-bank loader required" }
+        else if banks.count >= 2 && banks[0] == 0 && banks[1] == 1 && flags.first == 0 { kind = "single-bank, download loader first" }
+        else if banks.count >= 2 && banks[0] == 0 && banks[1] == 0 && flags.first == 0 { kind = "single-bank, route to existing loader" }
+        else if banks.count >= 2 && banks[0] == 0 && banks[1] == 0 && flags.first == 1 { kind = "single-bank mandatory/recovery loader" }
         else { kind = "unknown/unsupported" }
         return "\(kind); attribute 08=[\(hex(banks))], 09=[\(hex(flags))]; attributes: " + attrs.keys.sorted().map { String(format:"%02x",$0) + "=[" + hex(attrs[$0] ?? []) + "]" }.joined(separator:" ")
     }
@@ -36,6 +42,21 @@ struct RCSPInstallSession {
         // Request only version, SDK, bank topology, OTA status, MTU; not auth credentials.
         return command(0x03,[0,0,0x23,0x60,2])
     }
+    // Caller must reconnect the exact original CoreBluetooth UUID. A new transport
+    // must rediscover AE00 and receive a fresh mandatory-loader feature response.
+    mutating func resumeAfterReconnect(samePeer: Bool) throws -> PadRCSPPacket {
+        guard profile == .bleSingleBank, stage == .awaitingReconnect, samePeer, !resumed else {
+            stage = .failed; throw PadRCSPError("Unexpected or different-peer loader reconnect")
+        }
+        resumed = true; stage = .reconnectFeatures; progress = 0
+        return command(0x03,[0,0,0x23,0x60,2])
+    }
+    private mutating func beginTransfer(loader: Bool) throws {
+        loaderPhase = loader; transfer = try PadRCSPTransfer(ufw:image,nextSequence:next); stage = .transfer
+    }
+    private mutating func routeToLoader() -> [PadRCSPPacket] {
+        stage = .route; return [command(0x0b,[0,0])] // BLE, legacy reconnect request (public SDK default)
+    }
     static func attributes(_ data: [UInt8]) throws -> [UInt8:[UInt8]] {
         var a = [UInt8:[UInt8]](), i = 0
         while i < data.count {
@@ -54,8 +75,16 @@ struct RCSPInstallSession {
             let out = try t.receive(p); transfer = t
             progress = min(0.99,Double(t.uniqueBytes)/Double(image.count))
             switch t.phase {
-            case .loaderFinished: stage = .loaderRequired
-            case .firmwareVerified: stage = .verified
+            case .loaderFinished:
+                if profile == .bleSingleBank {
+                    guard loaderPhase, !resumed else { throw PadRCSPError("Unexpected second loader handoff") }
+                    next &+= 1; transfer = nil; loaderPhase = false
+                    return out + routeToLoader()
+                }
+                stage = .loaderRequired
+            case .firmwareVerified:
+                guard !loaderPhase, profile != .bleSingleBank || resumed else { throw PadRCSPError("Loader phase cannot complete firmware installation") }
+                stage = .verified
             default: break
             }
             return out
@@ -67,9 +96,18 @@ struct RCSPInstallSession {
             let attrs = try Self.attributes(p.payload)
             topologyDescription = Self.describeTopology(attrs)
             if profile == .bleProbe { stage = .topologyRead; return [] }
-            guard let banks = attrs[8], banks.count >= 2, let flags = attrs[9], let mandatory = flags.first,
-                  banks[1] == 0, (profile == .bleDualBank ? (banks[0] == 1 && mandatory == 0) : (banks[0] == 0 && mandatory == 1)) else {
-                throw PadRCSPError("Unsupported RCSP bank/loader profile. No eligibility or write command sent.")
+            guard let banks = attrs[8], banks.count >= 2, let mandatory = attrs[9]?.first else {
+                throw PadRCSPError("Missing RCSP bank/loader profile")
+            }
+            switch profile {
+            case .bleDualBank:
+                guard banks[0] == 1, banks[1] == 0, mandatory == 0 else { throw PadRCSPError("Not ordinary dual-bank; no eligibility sent") }
+            case .usbHIDLoader:
+                guard banks[0] == 0, banks[1] == 0, mandatory == 1 else { throw PadRCSPError("Not USB mandatory loader") }
+            case .bleSingleBank:
+                guard banks[0] == 0, banks[1] <= 1, mandatory == 0 else { throw PadRCSPError("Not a normal single-bank application; no eligibility sent") }
+                needsLoader = banks[1] == 1
+            case .bleProbe: throw PadRCSPError("Unexpected probe state")
             }
             stage = .fileInfo;return [command(0xe1)]
         case .fileInfo:
@@ -79,10 +117,25 @@ struct RCSPInstallSession {
             stage = .eligibility;return [command(0xe2,n == 0 ? [profile == .usbHIDLoader ? 2 : 0] : Array(image[off..<off+n]))]
         case .eligibility:
             guard p.payload == [0] else { throw PadRCSPError("Device refused package eligibility") }
+            if profile == .bleSingleBank {
+                if needsLoader { try beginTransfer(loader:true); return [] }
+                return routeToLoader()
+            }
             stage = .entering;return [command(0xe3)]
+        case .route:
+            guard p.payload == [0] || p.payload == [1] else { throw PadRCSPError("Device refused BLE loader route") }
+            routeResult = p.payload[0]; stage = .awaitingReconnect; return []
+        case .reconnectFeatures:
+            let attrs = try Self.attributes(p.payload)
+            topologyDescription = Self.describeTopology(attrs)
+            guard profile == .bleSingleBank, resumed, let banks=attrs[8], banks.count >= 2,
+                  banks[0] == 0, banks[1] == 0, attrs[9]?.first == 1 else {
+                throw PadRCSPError("Same UUID did not report mandatory single-bank loader; no firmware data sent")
+            }
+            stage = .entering; return [command(0xe3)]
         case .entering:
             guard p.payload == [0] else { throw PadRCSPError("Device refused update mode") }
-            transfer = try PadRCSPTransfer(ufw:image,nextSequence:next);stage = .transfer;return []
+            try beginTransfer(loader:false);return []
         default: throw PadRCSPError("Unexpected RCSP response")
         }
     }
