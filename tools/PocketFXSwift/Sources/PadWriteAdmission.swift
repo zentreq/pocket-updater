@@ -9,10 +9,21 @@ enum PadWriteAdmission {
     ]
     static let experimental = "ab119dac3703e8146bf6e4266672378d202ca6839d73ec3a1b006780fb4d045e"
     static func family(_ id: String) -> String { id.lastIndex(of:"_").map { String(id[..<$0]) } ?? "" }
-    static func check(_ p: WirelessPackageInfo, sha: String, live: String, experimentalConfirmed: Bool) throws {
+    static func check(_ p: WirelessPackageInfo, sha: String, live: String, experimentalConfirmed: Bool, crossModelConfirmed: Bool = false) throws {
         guard p.chip == "AC636N", p.hasLoader, p.members.count == 9,
-              ["STARRYPAD MINI","SMC-PAD Pocket"].contains(family(live)), family(live) == family(p.identity),
-              live.range(of:"^.{1,28}_[0-9]{3}$",options:.regularExpression) != nil else { throw PadRCSPError("Not a complete, same-family AC636N package or normal pad identity") }
+              ["STARRYPAD MINI","SMC-PAD Pocket"].contains(family(live)),
+              ["STARRYPAD MINI","SMC-PAD Pocket"].contains(family(p.identity)),
+              live.range(of:"^.{1,28}_[0-9]{3}$",options:.regularExpression) != nil else { throw PadRCSPError("Not a complete AC636N package or recognized mini-pad identity") }
+        if family(live) != family(p.identity) {
+            // Explicit Bluetooth-only laboratory policy. The USB caller uses the default false.
+            // V100 has a distinct partition map; do not cross-flash it. No arbitrary hashes.
+            guard crossModelConfirmed, experimentalConfirmed, live == "SMC-PAD Pocket_004",
+                  (official[sha] == "STARRYPAD MINI_010" && p.identity == "STARRYPAD MINI_010" ||
+                   sha == experimental && p.identity == "STARRYPAD MINI_008") else {
+                throw PadRCSPError("Cross-model update requires explicit experimental consent and reviewed older-layout Donner firmware on Pocket V004; V100 and unreviewed packages are excluded")
+            }
+            return
+        }
         if official[sha] == p.identity { return }
         guard sha == experimental, p.identity == "STARRYPAD MINI_008", live == "STARRYPAD MINI_010", experimentalConfirmed else { throw PadRCSPError("Package is not one of the reviewed originals or explicitly authorized V008 reconstruction") }
     }

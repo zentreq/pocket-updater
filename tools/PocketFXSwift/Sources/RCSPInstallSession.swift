@@ -4,17 +4,27 @@
 import Foundation
 
 struct RCSPInstallSession {
-    enum Stage: Equatable { case idle, features, fileInfo, eligibility, entering, transfer, verified, rebootRequested, loaderRequired, failed }
+    enum Stage: Equatable { case idle, features, topologyRead, fileInfo, eligibility, entering, transfer, verified, rebootRequested, loaderRequired, failed }
     private(set) var stage: Stage = .idle
     private(set) var progress: Double = 0
-    enum Profile { case bleDualBank, usbHIDLoader }
+    enum Profile { case bleDualBank, usbHIDLoader, bleProbe }
+    private(set) var topologyDescription = ""
+    static func describeTopology(_ attrs: [UInt8:[UInt8]]) -> String {
+        let hex: ([UInt8]) -> String = { $0.map { String(format:"%02x",$0) }.joined(separator:" ") }
+        let banks = attrs[8] ?? [], flags = attrs[9] ?? []
+        let kind: String
+        if banks.count >= 2 && banks[1] == 0 && banks[0] == 1 && flags.first == 0 { kind = "ordinary dual-bank" }
+        else if banks.count >= 2 && banks[1] == 0 && banks[0] == 0 && flags.first == 1 { kind = "single-bank loader required" }
+        else { kind = "unknown/unsupported" }
+        return "\(kind); attribute 08=[\(hex(banks))], 09=[\(hex(flags))]; attributes: " + attrs.keys.sorted().map { String(format:"%02x",$0) + "=[" + hex(attrs[$0] ?? []) + "]" }.joined(separator:" ")
+    }
     private let profile: Profile
     private var image: [UInt8]
     private var pending: PadRCSPPacket?
     private var transfer: PadRCSPTransfer?
     private var next: UInt8 = 0
     init(ufw: [UInt8], profile: Profile = .bleDualBank) throws {
-        guard !ufw.isEmpty, ufw.count <= 16*1024*1024 else { throw PadRCSPError("Invalid image extent") }
+        guard (profile == .bleProbe || !ufw.isEmpty), ufw.count <= 16*1024*1024 else { throw PadRCSPError("Invalid image extent") }
         image = ufw; self.profile = profile
     }
     private mutating func command(_ op: UInt8,_ data: [UInt8] = []) -> PadRCSPPacket {
@@ -55,6 +65,8 @@ struct RCSPInstallSession {
         switch stage {
         case .features:
             let attrs = try Self.attributes(p.payload)
+            topologyDescription = Self.describeTopology(attrs)
+            if profile == .bleProbe { stage = .topologyRead; return [] }
             guard let banks = attrs[8], banks.count >= 2, let flags = attrs[9], let mandatory = flags.first,
                   banks[1] == 0, (profile == .bleDualBank ? (banks[0] == 1 && mandatory == 0) : (banks[0] == 0 && mandatory == 1)) else {
                 throw PadRCSPError("Unsupported RCSP bank/loader profile. No eligibility or write command sent.")

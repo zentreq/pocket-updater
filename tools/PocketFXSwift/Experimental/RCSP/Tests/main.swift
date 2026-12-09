@@ -23,6 +23,33 @@ var t2=try PadRCSPTransfer(ufw:image)
 _=try t2.receive(req(0,4096));let last=try t2.receive(req(0,0));_=try t2.receive(.response(last[1],[0]));must(t2.phase == .firmwareVerified,"device verified status")
 for bad in [req(4095,2),req(1,0),req(0,4097),req(0,0),.cmd(0xe7,1)] { var x=try PadRCSPTransfer(ufw:image);reject { _=try x.receive(bad) };must(x.phase == .failed,"failure latched") }
 var x=try PadRCSPTransfer(ufw:image);_=try x.receive(req(0,1));let status=try x.receive(req(0,0));reject { _=try x.receive(.response(status[1],[3])) }
+// Topology query must terminate without E1/E2/E3 or firmware transfer.
+for attrs: [UInt8] in [[3,8,1,0,2,9,0],[3,8,0,0,2,9,1],[2,8,7]] {
+    var probe=try RCSPInstallSession(ufw:[],profile:.bleProbe)
+    let query=try probe.begin()
+    must(query.opcode == 0x03,"read-only target query")
+    let replies=try probe.receive(.response(query,attrs))
+    must(replies.isEmpty && probe.stage == .topologyRead,"probe must not emit update commands")
+}
+var single=try RCSPInstallSession(ufw:image)
+let feature=try single.begin()
+reject { _=try single.receive(.response(feature,[3,8,0,0,2,9,1])) }
+must(single.stage == .failed,"single-bank write remains blocked")
+let loader=WirelessPackageInfo.Member(name:"ota.bin",type:100,offset:0,length:1,storedCRCMatches:true)
+func fake(_ id:String)->WirelessPackageInfo {
+    WirelessPackageInfo(identity:id,chip:"AC636N",ufw:[1],members:Array(repeating:loader,count:9),wrapperCount:20)
+}
+let donor=fake("STARRYPAD MINI_010")
+let donorSHA=PadWriteAdmission.official.first(where:{$0.value == donor.identity})!.key
+reject {try PadWriteAdmission.check(donor,sha:donorSHA,live:"SMC-PAD Pocket_004",experimentalConfirmed:true)}
+try PadWriteAdmission.check(donor,sha:donorSHA,live:"SMC-PAD Pocket_004",experimentalConfirmed:true,crossModelConfirmed:true)
+reject {try PadWriteAdmission.check(donor,sha:donorSHA,live:"SMC-PAD Pocket_004",experimentalConfirmed:false,crossModelConfirmed:true)}
+reject {try PadWriteAdmission.check(donor,sha:"unknown",live:"SMC-PAD Pocket_004",experimentalConfirmed:true,crossModelConfirmed:true)}
+let v100=fake("SMC-PAD Pocket_100")
+let v100SHA=PadWriteAdmission.official.first(where:{$0.value == v100.identity})!.key
+reject {try PadWriteAdmission.check(v100,sha:v100SHA,live:"STARRYPAD MINI_008",experimentalConfirmed:true,crossModelConfirmed:true)}
+try PadWriteAdmission.check(donor,sha:donorSHA,live:"STARRYPAD MINI_008",experimentalConfirmed:false)
+print("PASS: topology-only query, unsupported bank rejection, default model restriction, explicit pinned cross-model admission")
 print("PASS: RCSP codec, split/coalesced notification, pull transfer, duplicate/overlap accounting, loader vs firmware status, invalid frames, out-of-bounds, premature end, rejection")
 if CommandLine.arguments.count > 1 {
     let root=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)

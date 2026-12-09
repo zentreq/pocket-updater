@@ -36,6 +36,14 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     private var rcspWrite = false, rcspNotify = false
     private var otaWrite: CBCharacteristic?, otaNotify: CBCharacteristic?
     @Published private(set) var writing = false
+    @Published var crossModel = false
+    private var probingTopology = false
+    var canProbeTopology: Bool { !writing && rcspAvailable && !waitingForIdentity && ["SMC-PAD Pocket", "STARRYPAD MINI"].contains(PadWriteAdmission.family(identity)) }
+    var admissionText: String {
+        guard let f=selectedFile, !identity.isEmpty else { return "Select firmware and read device identity." }
+        do { try PadWriteAdmission.check(f.info,sha:f.sha,live:identity,experimentalConfirmed:true,crossModelConfirmed:crossModel); return "Host policy permits this selection; device eligibility and topology still required." }
+        catch { return error.localizedDescription }
+    }
     @Published private(set) var selectedFile: PadFirmwareFile?
     @Published private(set) var writeProgress: Double = 0
     private var session: RCSPInstallSession?
@@ -47,23 +55,34 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     private var postRestartPeer: UUID?
     var canInstall: Bool {
         guard !writing,rcspAvailable,!waitingForIdentity,let f=selectedFile,!identity.isEmpty else{return false}
-        return (try? PadWriteAdmission.check(f.info,sha:f.sha,live:identity,experimentalConfirmed:true)) != nil
+        return (try? PadWriteAdmission.check(f.info,sha:f.sha,live:identity,experimentalConfirmed:true,crossModelConfirmed:crossModel)) != nil
     }
     func chooseWriteFile() {
-        do { if let f=try PadFirmwareFile.choose(){ selectedFile=f; packageText="\(f.info.identity) · \(f.experimental ? "experimental V008 template" : "full FWSC")\nSHA-256 \(f.sha)" } }
+        do { if let f=try PadFirmwareFile.choose(){ selectedFile=f; crossModel=false; packageText="\(f.info.identity) · \(f.experimental ? "experimental V008 template" : "full FWSC")\nSHA-256 \(f.sha)" } }
         catch { packageText=error.localizedDescription }
     }
     func startWrite(confirmed:Bool, finished:@escaping (String)->Void) {
         guard confirmed,canInstall,let f=selectedFile,let p=chosen,let n=otaNotify else {finished("BLE preflight incomplete");return}
         do {
-            try PadWriteAdmission.check(f.info,sha:f.sha,live:identity,experimentalConfirmed:confirmed)
-            session=try RCSPInstallSession(ufw:f.info.ufw); decoder=PadRCSPDecoder();outgoing=[];inFlight=false
+            try PadWriteAdmission.check(f.info,sha:f.sha,live:identity,experimentalConfirmed:confirmed,crossModelConfirmed:crossModel)
+            probingTopology=false; note("Host admission: \(identity) -> \(f.info.identity), cross-model=\(crossModel), SHA-256 \(f.sha)"); session=try RCSPInstallSession(ufw:f.info.ufw); decoder=PadRCSPDecoder();outgoing=[];inFlight=false
             completion=finished;writing=true;writeProgress=0;totalDeadline=ProcessInfo.processInfo.systemUptime+600
             status="Subscribing to RCSP OTA service…";writeTimeout()
             if n.isNotifying { try beginWrite() } else {p.setNotifyValue(true,for:n)}
         } catch {endWrite("Stopped: \(error.localizedDescription)")}
     }
-    private func writeTimeout() {deadline(25){[weak self] in self?.endWrite("BLE RCSP response timed out. Keep device powered and use its vendor recovery path.")}}
+    func probeTopology() {
+        guard canProbeTopology,let p=chosen,let n=otaNotify else {return}
+        do {
+            session=try RCSPInstallSession(ufw:[],profile:.bleProbe); probingTopology=true
+            decoder=PadRCSPDecoder();outgoing=[];inFlight=false;writing=true;writeProgress=0
+            totalDeadline=ProcessInfo.processInfo.systemUptime+30
+            note("Read-only RCSP target info probe; no eligibility, update entry or data transfer")
+            status="Subscribing for read-only topology probe…";writeTimeout()
+            if n.isNotifying { try beginWrite() } else {p.setNotifyValue(true,for:n)}
+        } catch {endWrite("Topology probe stopped: \(error.localizedDescription)")}
+    }
+    private func writeTimeout() {deadline(25){[weak self] in self?.endWrite(self?.probingTopology == true ? "Read-only RCSP response timed out; no firmware transfer initiated." : "BLE RCSP response timed out. Keep device powered and use its vendor recovery path.")}}
     private func beginWrite() throws {
         guard var s=session else{throw PadRCSPError("No BLE session")}
         let packet=try s.begin();session=s;try enqueue([packet]);status="Reading RCSP bank topology before any update command…"
@@ -73,7 +92,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         let type:CBCharacteristicWriteType=c.properties.contains(.write) ? .withResponse : .withoutResponse
         let mtu=p.maximumWriteValueLength(for:type)
         guard mtu>0,mtu<=1024 else {throw PadRCSPError("Invalid BLE write MTU")}
-        for packet in packets {let bytes=try packet.encode();for i in stride(from:0,to:bytes.count,by:mtu){outgoing.append(Data(bytes[i..<min(i+mtu,bytes.count)]))}}
+        for packet in packets {note(String(format:"TX RCSP %02X seq=%d payload=%d",packet.opcode,packet.sequence,packet.payload.count));let bytes=try packet.encode();for i in stride(from:0,to:bytes.count,by:mtu){outgoing.append(Data(bytes[i..<min(i+mtu,bytes.count)]))}}
         guard outgoing.count<=1024 else{throw PadRCSPError("BLE send queue overflow")}
         pump()
     }
@@ -89,7 +108,11 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
             for packet in try decoder.append(Array(data)) {
                 // Reboot may be acknowledged or the peer may disconnect immediately.
                 if s.stage == .rebootRequested {continue}
-                let replies=try s.receive(packet);session=s;try enqueue(replies)
+                note(String(format:"RX RCSP %02X seq=%d status=%d payload=%d",packet.opcode,packet.sequence,Int(packet.status ?? 255),packet.payload.count))
+                if s.stage == .features { note("Target info raw: " + packet.payload.map { String(format:"%02x",$0) }.joined(separator:" ")) }
+                let replies=try s.receive(packet);session=s
+                if s.stage == .topologyRead { endWrite("Read-only topology: \(s.topologyDescription). No update command sent.");return }
+                try enqueue(replies)
                 writeProgress=s.progress;status="BLE RCSP: \(s.stage)";writeTimeout()
                 if s.stage == .loaderRequired {throw PadRCSPError("Single-bank loader handoff is not supported on native BLE; use USB or vendor OTA")}
                 if s.stage == .verified {
@@ -100,7 +123,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         } catch {endWrite("Stopped: \(error.localizedDescription)")}
     }
     private func endWrite(_ message:String){
-        let callback=completion;completion=nil;writing=false;session=nil;outgoing=[];inFlight=false;stop();status=message;note(message);callback?(message)
+        let callback=completion;completion=nil;writing=false;probingTopology=false;session=nil;outgoing=[];inFlight=false;stop();status=message;note(message);callback?(message)
     }
     private func short(_ uuid: CBUUID) -> String {
         let s = uuid.uuidString.uppercased()
@@ -144,7 +167,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     func connect() {
         guard let id = selection, let p = peripherals[id], let c = central, c.state == .poweredOn, !active else { return }
         timeout?.cancel(); c.stopScan(); scanning = false; chosen = p; active = true
-        resetServices(); identity = ""; log = ""; p.delegate = self
+        resetServices(); identity = ""; crossModel=false; log = ""; p.delegate = self
         note("Selected BLE name: \(peers.first(where: {$0.id == id})?.name ?? p.name ?? "Unnamed")")
         note("Advertised services: \(peers.first(where: {$0.id == id})?.advertised ?? "")")
         status = "Connecting for service discovery only…"; c.connect(p,options:nil)
@@ -296,12 +319,15 @@ struct BluetoothOTAView: View {
                     ValueRow(key:"RCSP OTA GATT candidate",value:probe.rcspAvailable ? "AE00 present" : "Not detected / discovering")
                     Button("Read SINCO Identity") { probe.readIdentity() }.disabled(!probe.canReadIdentity || probe.writing)
                     if !probe.identity.isEmpty { ValueRow(key:"Device identity",value:probe.identity) }
+                    Button("Read OTA Topology (no writes)") { probe.probeTopology() }.disabled(!probe.canProbeTopology)
                 }
             }
             Card(title:"FWSC preflight",symbol:"doc.badge.magnifyingglass") {
                 Button("Choose Firmware for Bluetooth…") { probe.chooseWriteFile();authorized=false }.disabled(probe.writing)
                 Text(probe.packageText).font(.system(size:11,design:.monospaced)).textSelection(.enabled)
-                Text("Only admitted same-family full packages. The device must accept RCSP and report an ordinary dual-bank topology; no authentication bypass or force mode.").foregroundColor(.secondary)
+                Text("Normal updates require the same model. Experimental cross-model is limited to reviewed Donner V008/V010 on Pocket V004; different flash layouts may brick the device. Device eligibility and dual-bank checks remain mandatory.").foregroundColor(.secondary)
+                Toggle("Experimental: allow Donner firmware on Pocket V004",isOn:$probe.crossModel).disabled(probe.writing).onChange(of:probe.crossModel){_ in authorized=false}
+                Text(probe.admissionText).font(.system(size:11)).textSelection(.enabled)
                 Toggle("I have the same unit's backup and accept experimental installation risk.",isOn:$authorized).disabled(probe.writing)
                 Button("Install over Bluetooth…") {confirm=true}.buttonStyle(.borderedProminent).disabled(!probe.canInstall || !authorized || probe.writing)
                 if probe.writing {ProgressView(value:probe.writeProgress)}
@@ -316,6 +342,6 @@ struct BluetoothOTAView: View {
                 probe.startWrite(confirmed:authorized){message in model.busy=false;model.flashing=false;model.status=message;model.log += "\n"+message+"\n";authorized=false}
                 if probe.writing {model.busy=true;model.flashing=true}
             }
-        }message:{Text("Do not disconnect or power off. Only supported dual-bank devices proceed. Reconnect after restart to verify the identity.")}
+        }message:{Text("Do not disconnect or power off. Only supported dual-bank devices proceed. Cross-model may make recovery impossible. Reconnect after restart to verify the identity.")}
     }
 }

@@ -2,7 +2,7 @@
 
 Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
-**Current version: 0.3.16 (experimental USB/Bluetooth writer with MIDI handshake diagnostics).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
+**Current version: 0.3.18 (experimental Bluetooth topology diagnostics and scoped cross-model admission).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
 
 ## Features
 
@@ -20,3 +20,7 @@ The public GitHub Actions workflow builds and tests the native app, retains the 
 ## License
 
 GPL-3.0-only for the updater. Third-party notices and build-time dependencies are retained in the source and application bundle. Firmware is obtained separately by the user. No proprietary device firmware or private research archives are included in this repository.
+
+## Experimental Bluetooth cross-model research
+
+Read SINCO identity, then use **Read OTA Topology (no writes)** and copy the BLE log. This sends only RCSP target info (0x03); no eligibility, loader or transfer command. Explicit cross-model admission is limited to hash-pinned Donner V008/V010 on Pocket V004, and does not change USB policy, device eligibility, or the dual-bank requirement. V100 cross-model, unreviewed packages and unsupported bank profiles remain blocked. Physical recovery and cross-model compatibility are not established. Do not proceed without same-unit recovery. See [compatibility notes](docs/PAD-FIRMWARE-COMPATIBILITY.md).
