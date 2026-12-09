@@ -1,0 +1,15 @@
+**/build/
+**/.build/
+**/__pycache__/
+.DS_Store
+*.fwsc
+*.bin
+*.elf
+*.zip
+*.dmg
+*.icns
+*.otf
+*.ttf
+*.jsonl
+local-fixtures/
+backups/

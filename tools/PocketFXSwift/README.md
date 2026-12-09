@@ -1,0 +1,32 @@
+# Pocket Updater developer notes
+
+Version 0.3.15, build 27. The source layout is retained from the original application so existing build and regression paths remain usable. This is the canonical standalone public project for updater development.
+
+## Build
+
+On a Mac with a Swift 6.1+ toolchain (needed for FM1Helper):
+
+```sh
+cd tools/PocketFXSwift
+bash build.sh
+```
+
+The standard public CI build uses macos-15 and produces a versioned ZIP, SHA-256 and smoke-test screenshot. The app builds from source; no previous local app ZIP is required. `build.sh` obtains pinned public dependencies and verifies package/loader hashes, builds native USB and FM-1 helpers, generates the icon, bundles dependencies and ad hoc signs the result.
+
+The public FOMAJAM fixture is used in regression tests only. For optional pad fixture tests provide independently obtained firmware locally; do not commit it. The historical `Experimental` directory preserves the earlier preview and transfer test code but is not the normal application build.
+
+## Firmware and recovery scope
+
+Existing device profiles, backup requirements, package digest admission, USB MIDI updater and native ROM helpers are retained. The AC636N pad reader uses a recognized private MIDI port and two independently matching 512 KiB reads. It cannot establish full physical ROM recovery or uniquely identify a physical unit from firmware identity alone.
+
+The pad writer uses device-driven RCSP range requests with bounded offsets, response sequences and a separate loader-completion state. Native USB HID framing and actual pad installation remain experimental. Bluetooth supports standard dual-bank updates only; no single-bank loader reconnect is implemented. The code does not imply support for arbitrary models or cross-brand updates. The reconstructed V008 package is not distributed here.
+
+## Dependencies and provenance
+
+The updater is GPL-3.0-only; existing source attribution and third-party license files are retained. Build-time references include Pocket AMP Tools, FM1Kit, M-Flasher, jl-uboot-tool, PyUSB, libusb, Metropolis and public firmware test releases. See the pinned build scripts and their license/notice handling. Bundled RAM helper loaders are distinct from installable device firmware. No private captures, proprietary firmware archives, personal diagnostics, or previous private Git history were imported.
+
+Protocol references: [JieLi AC63 SDK](https://github.com/Jieli-Tech/fw-AC63_BT_SDK), [JieLi OTA implementation](https://github.com/Jieli-Tech/WeChat-Mini-Program-OTA), [open SMC-PAD Pocket](https://github.com/DRCRecoveryData/open-smc-pad-pocket).
+
+## Validation
+
+A successful CI artifact establishes native compilation, package/signature verification and offline tests, not hardware compatibility. Record physical verification separately, without publishing private user backups.
