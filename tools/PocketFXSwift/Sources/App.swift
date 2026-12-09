@@ -658,7 +658,7 @@ struct ContentView: View {
             VStack(alignment:.leading,spacing:12) {
                 Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:49,height:49).padding(.bottom,5)
                 Text("Pocket Updater").font(pocketFont(18,"Medium")).fixedSize(horizontal:false,vertical:true);Text("Firmware & backup").font(pocketFont(11)).foregroundColor(.secondary).padding(.bottom,16)
-                nav("Firmware / USB", "arrow.up.circle",0);nav("Pad USB Write","cable.connector",4);nav("Bluetooth OTA","antenna.radiowaves.left.and.right",3);nav("Backups","externaldrive",2);nav("Diagnostics","waveform.path",1)
+                nav("Firmware / USB", "arrow.up.circle",0);nav("Pad USB Write","cable.connector",4);nav("Bluetooth OTA","antenna.radiowaves.left.and.right",3);nav("Pad Settings","slider.horizontal.3",5);nav("Backups","externaldrive",2);nav("Diagnostics","waveform.path",1)
                 Spacer();Text("Native macOS · \(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.12")").font(pocketFont(10)).foregroundColor(.secondary)
             }.padding(20).frame(width:185).background(Color(nsColor:.windowBackgroundColor))
             Divider()
@@ -670,7 +670,7 @@ struct ContentView: View {
                     };Spacer();Button { model.scan() } label: { Label("Scan",systemImage:"arrow.clockwise") }.disabled(model.busy)
                 }.padding(24)
                 Divider()
-                ScrollView { VStack(alignment:.leading,spacing:18) { if page == 0 { firmware } else if page == 2 { originalBackup } else if page == 3 { BluetoothOTAView(model:model) } else if page == 4 { PadUSBWriteView(model:model) } else { diagnostics } }.padding(24).frame(maxWidth:850) }
+                ScrollView { VStack(alignment:.leading,spacing:18) { if page == 0 { firmware } else if page == 2 { originalBackup } else if page == 3 { BluetoothOTAView(model:model) } else if page == 4 { PadUSBWriteView(model:model) } else if page == 5 { PadSettingsView(model:model) } else { diagnostics } }.padding(24).frame(maxWidth:850) }
                 Divider()
                 VStack(alignment:.leading,spacing:7) {
                     Text(model.status).font(pocketFont(12)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)

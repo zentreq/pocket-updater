@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Mini-pad settings layouts established from CPU-view captures and .spm export.
+// SINCO logical region 5 access is evidenced on full-size SMC-PAD, not yet live
+// validated on either mini. Never write region 0 or use erase/upgrade commands.
+import Foundation
+
+enum PadPresetLayout: String, CaseIterable {
+    case donner = "STARRYPAD MINI 008/010"
+    case pocket = "SMC-PAD Pocket 004"
+    var stride: Int { self == .donner ? 42 : 26 }
+    var profileSize: Int { stride * 112 + 19 }
+    var total: Int { profileSize * 4 }
+    var flashBase: Int { self == .donner ? 0x79000 : 0x7b000 }
+    var fileExtension: String { self == .donner ? "spm" : "bin" }
+    static func forIdentity(_ identity: String) -> Self? {
+        switch identity {
+        case "STARRYPAD MINI_008", "STARRYPAD MINI_010": return .donner
+        case "SMC-PAD Pocket_004": return .pocket
+        default: return nil
+        }
+    }
+    func rgbAddress(profile: Int, record: Int) throws -> Int {
+        guard (0..<4).contains(profile), (0..<112).contains(record) else { throw FXError("Preset or record index outside supported layout") }
+        return profile * profileSize + record * stride + 5
+    }
+}
+struct PadSettingsDocument {
+    let layout: PadPresetLayout
+    private(set) var bytes: [UInt8]
+    var count: Int { bytes.count / layout.profileSize }
+    init(layout: PadPresetLayout, bytes: [UInt8]) throws {
+        guard bytes.count == layout.profileSize || bytes.count == layout.total else { throw FXError("Unexpected mini-pad preset length") }
+        // Only reviewed note-mode records. Unknown/erased/other message modes
+        // are intentionally not writable by this initial editor.
+        for p in 0..<(bytes.count/layout.profileSize) {
+            for i in 0..<112 {
+                let a=p*layout.profileSize+i*layout.stride
+                guard bytes[a]<16, bytes[a+1]==9, bytes[a+2]<128, bytes[a+3]<128, bytes[a+4]<128, bytes[a+8]==255 else {
+                    throw FXError("Unrecognized preset record \(i+1), profile \(p+1); no settings admitted")
+                }
+            }
+        }
+        self.layout=layout;self.bytes=bytes
+    }
+    static func open(_ data: Data) throws -> Self {
+        guard let l=PadPresetLayout.allCases.first(where: {data.count == $0.profileSize || data.count == $0.total}) else { throw FXError("Not a recognized 4723/2931-byte mini-pad profile or four-profile bank") }
+        return try Self(layout:l,bytes:Array(data))
+    }
+    func rgb(profile: Int, record: Int) -> [UInt8] {
+        guard profile<count, let a=try? layout.rgbAddress(profile:profile,record:record) else {return [0,0,0]}
+        return Array(bytes[a..<a+3])
+    }
+    func note(profile: Int, record: Int) -> Int {
+        guard profile<count, let a=try? layout.rgbAddress(profile:profile,record:record) else{return 0}
+        return Int(bytes[a-3])
+    }
+    mutating func setRGB(_ rgb:[UInt8], profile:Int, record:Int) throws {
+        guard rgb.count==3, (0..<count).contains(profile) else {throw FXError("Invalid RGB or profile")}
+        let a=try layout.rgbAddress(profile:profile,record:record)
+        bytes.replaceSubrange(a..<a+3,with:rgb)
+    }
+    func profile(_ p:Int) throws -> Data {
+        guard (0..<count).contains(p) else{throw FXError("Invalid profile")}
+        return Data(bytes[p*layout.profileSize..<(p+1)*layout.profileSize])
+    }
+    mutating func importColors(_ other:Self, profile:Int) throws {
+        guard other.layout == layout, other.count==1, (0..<count).contains(profile) else{throw FXError("Import one profile of the same layout")}
+        for i in 0..<112 {try setRGB(other.rgb(profile:0,record:i),profile:profile,record:i)}
+    }
+    func changes(from original:Self) throws -> [(Int,[UInt8])] {
+        guard layout==original.layout, count==4, original.count==4 else {throw FXError("Live write requires four matching profiles")}
+        var expected=original;var result=[(Int,[UInt8])]()
+        for p in 0..<4 {for i in 0..<112 {
+            let rgb=self.rgb(profile:p,record:i)
+            if rgb != original.rgb(profile:p,record:i) {
+                result.append((try layout.rgbAddress(profile:p,record:i),rgb))
+                try expected.setRGB(rgb,profile:p,record:i)
+            }
+        }}
+        guard bytes==expected.bytes else{throw FXError("Non-RGB bytes changed; refusing live write")}
+        return result
+    }
+}
+
+enum PadSettingsUSB {
+    private static func le(_ n:Int,_ width:Int)->[UInt8] {
+        (0..<width).map {UInt8(truncatingIfNeeded:n >> (8*$0))}
+    }
+    static func readRequest(region:UInt8,address:Int,length:Int) throws -> [UInt8] {
+        guard [UInt8(4),5].contains(region),address>=0,address<=18892,length>0,length<=256,
+              (region==4 ? address==0 && length==12 : address+length<=18892) else {throw FXError("Settings read bounds")}
+        return OTA.frame(0x23,[region]+le(address,4)+le(length,3))
+    }
+    static func readReply(_ f:OTAFrame,region:UInt8,address:Int,length:Int)throws->[UInt8] {
+        guard f.command==0x23,f.payload.count==8+length,f.payload[0]==region,
+              OTA.le(f.payload,1,4)==address,OTA.le(f.payload,5,3)==length else {throw FXError("Settings read reply does not match request")}
+        return Array(f.payload.dropFirst(8))
+    }
+    static func rgbRequest(layout:PadPresetLayout,address:Int,rgb:[UInt8])throws->[UInt8] {
+        guard rgb.count==3,address>=0,address+3<=layout.total else{throw FXError("Settings write bounds")}
+        let off=address % layout.profileSize
+        guard off>=5,(off-5)%layout.stride==0,(off-5)/layout.stride<112 else{throw FXError("Not a reviewed RGB field")}
+        return OTA.frame(0x22,[5]+le(address,4)+le(3,3)+rgb)
+    }
+    private static func read(_ link:DeviceLink,region:UInt8,address:Int,length:Int)throws->[UInt8] {
+        link.clear();try link.send(try readRequest(region:region,address:address,length:length))
+        guard let f=try link.read(1.5) else{throw FXError("Settings region \(region) timed out at \(address); no writes sent by this read")}
+        return try readReply(f,region:region,address:address,length:length)
+    }
+    private static func snapshot(_ link:DeviceLink,_ layout:PadPresetLayout)throws->PadSettingsDocument {
+        _=try read(link,region:4,address:0,length:12)
+        var bytes=[UInt8]()
+        for a in stride(from:0,to:layout.total,by:256) {
+            bytes += try read(link,region:5,address:a,length:min(256,layout.total-a))
+        }
+        return try PadSettingsDocument(layout:layout,bytes:bytes)
+    }
+    private static func compareFlash(_ link:DeviceLink,_ doc:PadSettingsDocument)throws->Bool {
+        var raw=[UInt8]()
+        for a in stride(from:0,to:doc.layout.total,by:256) {
+            link.clear();try link.send(try PadStockRead.request(doc.layout.flashBase+a))
+            guard let f=try link.read(1.5) else{throw FXError("CPU-view settings cross-check timed out")}
+            raw += try PadStockRead.block(f,doc.layout.flashBase+a)
+        }
+        return Array(raw.prefix(doc.layout.total))==doc.bytes
+    }
+    static func readConnected(_ transport:DeviceTransport,_ device:Detected)throws->(PadSettingsDocument,Bool) {
+        guard let layout=PadPresetLayout.forIdentity(device.identity),PadStockRead.eligible(transport.ports(),device) else{throw FXError("Select exactly one identified Donner 008/010 or Pocket 004 private MIDI endpoint")}
+        let link=try transport.open(device.port);defer{link.close()}
+        let updater=Updater(transport,log:{_ in},progress:{_,_ in})
+        guard try updater.identity(link)==device.identity else{throw FXError("Identity changed")}
+        let doc=try snapshot(link,layout)
+        let equal=try compareFlash(link,doc)
+        guard try updater.identity(link)==device.identity else{throw FXError("Identity changed after read")}
+        return (doc,equal)
+    }
+    static func apply(_ transport:DeviceTransport,_ device:Detected,original:PadSettingsDocument,edited:PadSettingsDocument,
+                      progress:(Double)->Void)throws->PadSettingsDocument {
+        guard PadPresetLayout.forIdentity(device.identity)==original.layout,PadStockRead.eligible(transport.ports(),device),
+              transport.ports().allSatisfy({PadStockRead.padName($0.name)}) else{throw FXError("Disconnect other hardware and identify the same pad")}
+        let changes=try edited.changes(from:original)
+        guard !changes.isEmpty else{return original}
+        let link=try transport.open(device.port);defer{link.close()}
+        let updater=Updater(transport,log:{_ in},progress:{_,_ in})
+        guard try updater.identity(link)==device.identity else{throw FXError("Identity changed")}
+        let current=try snapshot(link,original.layout)
+        guard current.bytes==original.bytes,try compareFlash(link,current) else{throw FXError("Logical settings do not exactly match the saved snapshot and CPU-view partition. No writes sent. Initialize settings in the vendor editor and read again.")}
+        // Repeat logical settings load immediately before writes (vendor session pattern).
+        guard try snapshot(link,original.layout).bytes==original.bytes else{throw FXError("Settings changed; no writes sent")}
+        for _ in 0..<10 { _=try read(link,region:4,address:0,length:12);Thread.sleep(forTimeInterval:0.05) }
+        for (i,c) in changes.enumerated() {
+            guard PadStockRead.eligible(transport.ports(),device) else{throw FXError("Connection changed; some colors may already have changed")}
+            _=try read(link,region:4,address:0,length:12)
+            link.clear();try link.send(try rgbRequest(layout:original.layout,address:c.0,rgb:c.1))
+            guard let ack=try link.read(1.5),ack.command==0,ack.payload==[0] else{throw FXError("RGB write not acknowledged; stopped without retry. Read settings before continuing.")}
+            guard try read(link,region:5,address:c.0,length:3)==c.1 else{throw FXError("RGB readback mismatch; stopped without retry")}
+            progress(Double(i+1)/Double(changes.count))
+        }
+        let result=try snapshot(link,original.layout)
+        guard result.bytes==edited.bytes,try compareFlash(link,result),try updater.identity(link)==device.identity else{throw FXError("Final logical/CPU-view readback differs; inspect before further writes")}
+        return result
+    }
+}

@@ -1,0 +1,32 @@
+import Foundation
+func require(_ b:Bool,_ s:String){if !b{fatalError(s)}}
+func reject(_ f:()throws->Void){do{try f();fatalError("Unexpected acceptance")}catch{}}
+for layout in PadPresetLayout.allCases{
+    var data=[UInt8](repeating:0,count:layout.total)
+    for p in 0..<4{for i in 0..<112{
+        let a=p*layout.profileSize+i*layout.stride
+        data[a+1]=9;data[a+2]=UInt8(i+4);data[a+4]=127;data[a+8]=255
+    }}
+    let original=try PadSettingsDocument(layout:layout,bytes:data)
+    var edit=original
+    try edit.setRGB([255,255,255],profile:0,record:32)
+    let diff=try edit.changes(from:original)
+    require(diff.count==1 && diff[0].0==32*layout.stride+5 && diff[0].1==[255,255,255],"RGB location")
+    let wire=try PadSettingsUSB.rgbRequest(layout:layout,address:diff[0].0,rgb:diff[0].1)
+    let decoded=OTA.parse(wire)!
+    require(decoded.command==0x22 && decoded.payload[0]==5 && OTA.le(decoded.payload,1,4)==diff[0].0 && Array(decoded.payload.suffix(3))==[255,255,255],"logical region 5 write")
+    reject{_=try PadSettingsUSB.rgbRequest(layout:layout,address:0,rgb:[1,2,3])}
+    reject{_=try PadSettingsUSB.rgbRequest(layout:layout,address:layout.profileSize-3,rgb:[1,2,3])}
+    reject{_=try PadSettingsUSB.readRequest(region:0,address:0,length:3)}
+    var changed=data;changed[2]=77
+    let bad=try PadSettingsDocument(layout:layout,bytes:changed)
+    reject{_=try bad.changes(from:original)}
+    reject{_=try PadSettingsDocument(layout:layout,bytes:[UInt8](repeating:255,count:layout.total))}
+    let single=try PadSettingsDocument.open(edit.profile(0))
+    require(single.count==1 && single.rgb(profile:0,record:32)==[255,255,255],"export/import")
+    var dst=original;try dst.importColors(single,profile:1)
+    require(dst.rgb(profile:1,record:32)==[255,255,255] && dst.note(profile:1,record:32)==36,"color-only import")
+    require(original.bytes==data,"original preserved")
+}
+require(PadPresetLayout.forIdentity("SMC-PAD Pocket_100")==nil,"unreviewed V100 not admitted")
+print("PASS: mini-pad layout, RGB address/packet, same-layout export/import, refusal of non-RGB writes and unknown format")
