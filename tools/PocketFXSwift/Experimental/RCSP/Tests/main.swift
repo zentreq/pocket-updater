@@ -37,10 +37,12 @@ reject { _=try single.receive(.response(feature,[3,8,0,0,2,9,1])) }
 must(single.stage == .failed,"single-bank write remains blocked")
 // Public SDK sequence: eligibility starts loader data directly, E6=0x80 routes,
  // reconnect must be same peer + mandatory loader, then E3 and final verification.
-func prepareSingle(_ loader: UInt8) throws -> (RCSPInstallSession,[PadRCSPPacket]) {
+func prepareSingle(_ loader: UInt8, mac:[UInt8]? = nil) throws -> (RCSPInstallSession,[PadRCSPPacket]) {
     var a=try RCSPInstallSession(ufw:image,profile:.bleSingleBank)
     let f=try a.begin()
-    let info=try a.receive(.response(f,[3,8,0,loader,2,9,0]))
+    var attrs:[UInt8]=[3,8,0,loader,2,9,0]
+    if let mac=mac {attrs += [8,17,1] + mac}
+    let info=try a.receive(.response(f,attrs))
     must(info.count == 1 && info[0].opcode == 0xe1,"single-bank file info")
     let eligible=try a.receive(.response(info[0],[0,0,0,0,0,0]))
     must(eligible.count == 1 && eligible[0].opcode == 0xe2 && eligible[0].payload == [0],"BLE eligibility")
@@ -74,8 +76,19 @@ let reboot=try sb.reboot()
 must(reboot.opcode == 0xe7,"final reboot")
 var (direct,directRoute)=try prepareSingle(0)
 must(directRoute.count == 1 && directRoute[0].opcode == 0x0b,"existing loader route")
-_=try direct.receive(.response(directRoute[0],[1]))
-must(direct.stage == .awaitingReconnect,"new adv response still requires bound peer")
+reject {_=try direct.receive(.response(directRoute[0],[1]))}
+let mac:[UInt8]=[1,2,3,4,5,6]
+let marker:[UInt8]=[0x41,0x54,0x4f,0x4c,0x4a]
+let adv:[UInt8]=[0x34,0x12]+marker+[0x77]+Array(mac.reversed())
+must(RCSPInstallSession.loaderAddress(adv) == mac,"vendor ATOLJ address reversal")
+must(RCSPInstallSession.loaderAddress(Array(adv.dropLast())) == nil,"truncated address rejected")
+must(RCSPInstallSession.loaderAddress(adv+adv) == nil,"ambiguous marker rejected")
+var (byMac,macRoute)=try prepareSingle(0,mac:mac)
+must(macRoute[0].payload == [0,1],"vendor new-route flag with original MAC")
+_=try byMac.receive(.response(macRoute[0],[1]))
+must(byMac.stage == .awaitingReconnect && byMac.reconnectAddress == mac,"address-bound handoff")
+let macQuery=try byMac.resumeAfterReconnect(samePeer:true)
+reject {_=try byMac.receive(.response(macQuery,[3,8,0,0,2,9,1,8,17,1,6,5,4,3,2,1]))}
 var (premature,_)=try prepareSingle(1)
 _=try premature.receive(req(0,1))
 let pEnd=try premature.receive(req(0,0))

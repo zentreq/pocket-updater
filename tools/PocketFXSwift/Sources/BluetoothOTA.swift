@@ -39,6 +39,9 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     @Published var crossModel = false
     @Published var singleBank = false
     private var originalOTAPeer: UUID?
+    private var boundLoaderPeer: UUID?
+    private var loaderScanning = false
+    private var loaderCandidates = [UUID:CBPeripheral]()
     private var reconnectingLoader = false
     private var reconnectAttempts = 0
     private var reconnectGeneration = 0
@@ -71,7 +74,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         guard confirmed,canInstall,let f=selectedFile,let p=chosen,let n=otaNotify else {finished("BLE preflight incomplete");return}
         do {
             try PadWriteAdmission.check(f.info,sha:f.sha,live:identity,experimentalConfirmed:confirmed,crossModelConfirmed:crossModel)
-            probingTopology=false; note("Host admission: \(identity) -> \(f.info.identity), cross-model=\(crossModel), SHA-256 \(f.sha)"); originalOTAPeer=p.identifier; reconnectingLoader=false; reconnectAttempts=0; reconnectGeneration += 1; session=try RCSPInstallSession(ufw:f.info.ufw,profile:singleBank ? .bleSingleBank : .bleDualBank); decoder=PadRCSPDecoder();outgoing=[];inFlight=false
+            probingTopology=false; note("Host admission: \(identity) -> \(f.info.identity), cross-model=\(crossModel), SHA-256 \(f.sha)"); originalOTAPeer=p.identifier; boundLoaderPeer=nil; loaderScanning=false; loaderCandidates=[:]; reconnectingLoader=false; reconnectAttempts=0; reconnectGeneration += 1; session=try RCSPInstallSession(ufw:f.info.ufw,profile:singleBank ? .bleSingleBank : .bleDualBank); decoder=PadRCSPDecoder();outgoing=[];inFlight=false
             completion=finished;writing=true;writeProgress=0;totalDeadline=ProcessInfo.processInfo.systemUptime+600
             status="Subscribing to RCSP OTA service…";writeTimeout()
             if n.isNotifying { try beginWrite() } else {p.setNotifyValue(true,for:n)}
@@ -93,7 +96,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         guard var s=session else{throw PadRCSPError("No BLE session")}
         let packet: PadRCSPPacket
         if reconnectingLoader {
-            packet=try s.resumeAfterReconnect(samePeer:chosen?.identifier == originalOTAPeer && originalOTAPeer != nil)
+            packet=try s.resumeAfterReconnect(samePeer:chosen?.identifier == boundLoaderPeer && boundLoaderPeer != nil)
             reconnectingLoader=false; reconnectGeneration += 1
             status="Checking reconnected mandatory loader before firmware transfer…"
         } else { packet=try s.begin();status="Reading RCSP bank topology before any update command…" }
@@ -128,9 +131,10 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
                 writeProgress=s.progress;status="BLE RCSP: \(s.stage)";writeTimeout()
                 if s.stage == .awaitingReconnect {
                     guard outgoing.isEmpty,let p=chosen,let c=central,p.identifier == originalOTAPeer else { throw PadRCSPError("Cannot bind loader handoff to original BLE UUID") }
+                    boundLoaderPeer=s.routeResult == 0 ? p.identifier : nil
                     reconnectingLoader=true; reconnectAttempts=0; reconnectGeneration += 1
                     reconnectDeadline=min(totalDeadline,ProcessInfo.processInfo.systemUptime+60)
-                    note("Loader route acknowledged: \(s.routeResult ?? 255). Reconnecting original UUID only.")
+                    note("Loader route acknowledged: \(s.routeResult ?? 255). Binding reconnect by \(s.routeResult == 1 ? "ATOLJ address" : "original UUID").")
                     status="Waiting for original device's loader…"
                     deadline(60){[weak self] in self?.endWrite("Loader reconnect timed out. Keep device powered; use the same firmware with vendor recovery.")}
                     c.cancelPeripheralConnection(p)
@@ -144,10 +148,34 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
             }
         } catch {endWrite("Stopped: \(error.localizedDescription)")}
     }
+    private func scanForLoader() {
+        guard reconnectingLoader,writing,session?.routeResult == 1,session?.reconnectAddress != nil,let c=central,c.state == .poweredOn,
+              ProcessInfo.processInfo.systemUptime < reconnectDeadline else {endWrite("Cannot scan for address-bound loader");return}
+        resetServices(); decoder=PadRCSPDecoder();outgoing=[];inFlight=false
+        loaderCandidates=[:];loaderScanning=true;reconnectGeneration += 1
+        status="Scanning for the original pad's ATOLJ loader advertisement…"
+        c.scanForPeripherals(withServices:nil,options:[CBCentralManagerScanOptionAllowDuplicatesKey:true])
+    }
+    private func matchLoader(_ p:CBPeripheral,_ advertisement:[String:Any]) {
+        guard loaderScanning,let mac=session?.reconnectAddress,let data=advertisement[CBAdvertisementDataManufacturerDataKey] as? Data,
+              RCSPInstallSession.loaderAddress(Array(data)) == mac else {return}
+        let first=loaderCandidates.isEmpty;loaderCandidates[p.identifier]=p
+        guard loaderCandidates.count == 1 else {endWrite("Ambiguous loader address: multiple peers matched; no firmware data sent");return}
+        guard first else{return}
+        let generation=reconnectGeneration
+        DispatchQueue.main.asyncAfter(deadline:.now()+1.0){[weak self] in
+            guard let self=self,self.writing,self.loaderScanning,self.reconnectGeneration == generation,self.loaderCandidates.count == 1,
+                  let candidate=self.loaderCandidates.values.first else{return}
+            self.central?.stopScan();self.loaderScanning=false;self.loaderCandidates=[:]
+            self.chosen?.delegate=nil;self.chosen=candidate;self.boundLoaderPeer=candidate.identifier
+            self.note("Matched loader manufacturer address; bound UUID \(candidate.identifier.uuidString)")
+            self.retryLoaderConnection(candidate)
+        }
+    }
     private func retryLoaderConnection(_ p: CBPeripheral) {
-        guard reconnectingLoader,writing,p.identifier == originalOTAPeer,let c=central,
+        guard reconnectingLoader,writing,p.identifier == boundLoaderPeer,let c=central,
               c.state == .poweredOn, reconnectAttempts < 5,ProcessInfo.processInfo.systemUptime < reconnectDeadline else {
-            endWrite("Same-UUID loader reconnect unavailable. Keep device powered; use vendor recovery with the same firmware.");return
+            endWrite("Bound loader reconnect unavailable. Keep device powered; use vendor recovery with the same firmware.");return
         }
         reconnectAttempts += 1; reconnectGeneration += 1; let generation=reconnectGeneration
         resetServices(); decoder=PadRCSPDecoder(); outgoing=[]; inFlight=false
@@ -159,7 +187,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         }
     }
     private func endWrite(_ message:String){
-        let callback=completion;completion=nil;writing=false;probingTopology=false;reconnectingLoader=false;reconnectGeneration += 1;originalOTAPeer=nil;session=nil;outgoing=[];inFlight=false;stop();status=message;note(message);callback?(message)
+        let callback=completion;completion=nil;writing=false;probingTopology=false;reconnectingLoader=false;reconnectGeneration += 1;originalOTAPeer=nil;boundLoaderPeer=nil;loaderScanning=false;loaderCandidates=[:];session=nil;outgoing=[];inFlight=false;stop();status=message;note(message);callback?(message)
     }
     private func short(_ uuid: CBUUID) -> String {
         let s = uuid.uuidString.uppercased()
@@ -194,6 +222,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         failed(central.state == .unauthorized ? "Bluetooth access denied. Check System Settings → Privacy & Security → Bluetooth." : "Bluetooth unavailable (state \(central.state.rawValue)).")
     }
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String:Any], rssi RSSI: NSNumber) {
+        if loaderScanning {matchLoader(peripheral,advertisementData);return}
         guard scanning, peers.count < 128, peripherals[peripheral.identifier] == nil else { return }
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? "Unnamed device"
         let ids = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []).map(short).joined(separator:", ")
@@ -230,7 +259,10 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     }
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard chosen === peripheral else { return }
-        if reconnectingLoader,writing,session?.stage == .awaitingReconnect {retryLoaderConnection(peripheral);return}
+        if reconnectingLoader,writing,session?.stage == .awaitingReconnect {
+            if session?.routeResult == 1 && boundLoaderPeer == nil {scanForLoader()} else {retryLoaderConnection(peripheral)}
+            return
+        }
         if writing,session?.stage == .rebootRequested {endWrite("Device reported successful verification and disconnected for restart. Rescan the same device and read its new identity; installation not yet independently verified.");return}
         failed(error?.localizedDescription ?? "BLE disconnected")
     }
@@ -260,7 +292,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         if pendingServices.isEmpty {
             rcspAvailable = rcspWrite && rcspNotify
             if reconnectingLoader {
-                guard rcspAvailable,let n=otaNotify,peripheral.identifier == originalOTAPeer else {endWrite("Loader RCSP service unavailable on original peer");return}
+                guard rcspAvailable,let n=otaNotify,peripheral.identifier == boundLoaderPeer else {endWrite("Loader RCSP service unavailable on bound peer");return}
                 note("Rediscovered loader AE00/AE01/AE02; subscribing before fresh target-info query")
                 if n.isNotifying {do {try beginWrite()} catch {endWrite(error.localizedDescription)}} else {peripheral.setNotifyValue(true,for:n)}
                 return
@@ -347,7 +379,7 @@ struct BluetoothOTAView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:18) {
             Card(title:"Bluetooth OTA",symbol:"antenna.radiowaves.left.and.right") {
-                Text("Native RCSP dual-bank and experimental same-UUID single-bank OTA. A changed UUID or unsupported loader/pairing protocol stops the session. USB update is separate.").foregroundColor(.secondary)
+                Text("Native RCSP dual-bank and experimental single-bank OTA. Reconnect by original UUID or exact ATOLJ address. Unsupported loader/pairing protocols stop the session. USB update is separate.").foregroundColor(.secondary)
                 HStack {
                     Button("Scan Bluetooth") { probe.scan() }.disabled(probe.active || probe.scanning || probe.writing)
                     Button("Disconnect / Stop") { probe.disconnect() }.disabled(probe.writing || (!probe.active && !probe.scanning))
@@ -373,7 +405,7 @@ struct BluetoothOTAView: View {
                 Text(probe.packageText).font(.system(size:11,design:.monospaced)).textSelection(.enabled)
                 Text("Normal updates require the same model. Experimental cross-model is limited to reviewed Donner V008/V010 on Pocket V004; different flash layouts may brick the device. Device eligibility and selected topology checks remain mandatory.").foregroundColor(.secondary)
                 Toggle("Experimental: allow Donner firmware on Pocket V004",isOn:$probe.crossModel).disabled(probe.writing).onChange(of:probe.crossModel){_ in authorized=false}
-                Toggle("Experimental single-bank OTA (same UUID only)",isOn:$probe.singleBank).disabled(probe.writing).onChange(of:probe.singleBank){_ in authorized=false}
+                Toggle("Experimental single-bank OTA (UUID / address-bound)",isOn:$probe.singleBank).disabled(probe.writing).onChange(of:probe.singleBank){_ in authorized=false}
                 Text(probe.admissionText).font(.system(size:11)).textSelection(.enabled)
                 Toggle("I have the same unit's backup and accept experimental installation risk.",isOn:$authorized).disabled(probe.writing)
                 Button("Install over Bluetooth…") {confirm=true}.buttonStyle(.borderedProminent).disabled(!probe.canInstall || !authorized || probe.writing)

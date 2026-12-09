@@ -12,6 +12,27 @@ struct RCSPInstallSession {
     private var loaderPhase = false
     private var resumed = false
     private(set) var routeResult: UInt8?
+    private(set) var reconnectAddress: [UInt8]?
+    // Attribute 17 (0x11): BLE-only flag then six address bytes, public SDK.
+    static func address(_ attrs: [UInt8:[UInt8]]) -> [UInt8]? {
+        guard let a=attrs[17], a.count >= 7 else {return nil}
+        let mac=Array(a[1..<7]);guard !mac.allSatisfy({$0 == 0}), !mac.allSatisfy({$0 == 255}) else {return nil}
+        return mac
+    }
+    // SincoOTA 2.0.0 SDK advert parser: ATOLJ marker, skip one byte,
+    // extract six bytes, reverse. Reject truncated or ambiguous matches.
+    static func loaderAddress(_ manufacturer: [UInt8]) -> [UInt8]? {
+        let marker: [UInt8]=[0x41,0x54,0x4f,0x4c,0x4a]
+        guard manufacturer.count >= 12, manufacturer.count <= 256 else {return nil}
+        var hits=[Int]()
+        for i in 0...manufacturer.count-marker.count where manufacturer[i..<i+marker.count].elementsEqual(marker) {hits.append(i)}
+        guard hits.count == 1,let i=hits.first,i+12 <= manufacturer.count else {return nil}
+        return Array(manufacturer[(i+6)..<(i+12)].reversed())
+    }
+    private var targetInfoPayload: [UInt8] {
+        // Request attribute 17 as well as existing version/topology/MTU; native iOS platform=1.
+        profile == .bleSingleBank || profile == .bleProbe ? [0,2,0x23,0x60,1] : [0,0,0x23,0x60,2]
+    }
     private(set) var topologyDescription = ""
     static func describeTopology(_ attrs: [UInt8:[UInt8]]) -> String {
         let hex: ([UInt8]) -> String = { $0.map { String(format:"%02x",$0) }.joined(separator:" ") }
@@ -40,22 +61,22 @@ struct RCSPInstallSession {
         guard stage == .idle else { throw PadRCSPError("Session already started") }
         stage = .features
         // Request only version, SDK, bank topology, OTA status, MTU; not auth credentials.
-        return command(0x03,[0,0,0x23,0x60,2])
+        return command(0x03,targetInfoPayload)
     }
-    // Caller must reconnect the exact original CoreBluetooth UUID. A new transport
-    // must rediscover AE00 and receive a fresh mandatory-loader feature response.
+    // Caller must bind reconnect to original UUID (route 0) or exact original
+    // address from ATOLJ manufacturer data (route 1), then rediscover AE00.
     mutating func resumeAfterReconnect(samePeer: Bool) throws -> PadRCSPPacket {
         guard profile == .bleSingleBank, stage == .awaitingReconnect, samePeer, !resumed else {
             stage = .failed; throw PadRCSPError("Unexpected or different-peer loader reconnect")
         }
         resumed = true; stage = .reconnectFeatures; progress = 0
-        return command(0x03,[0,0,0x23,0x60,2])
+        return command(0x03,targetInfoPayload)
     }
     private mutating func beginTransfer(loader: Bool) throws {
         loaderPhase = loader; transfer = try PadRCSPTransfer(ufw:image,nextSequence:next); stage = .transfer
     }
     private mutating func routeToLoader() -> [PadRCSPPacket] {
-        stage = .route; return [command(0x0b,[0,0])] // BLE, legacy reconnect request (public SDK default)
+        stage = .route; return [command(0x0b,[0,reconnectAddress == nil ? 0 : 1])] // BLE, vendor newer reconnect flag if address known
     }
     static func attributes(_ data: [UInt8]) throws -> [UInt8:[UInt8]] {
         var a = [UInt8:[UInt8]](), i = 0
@@ -106,7 +127,7 @@ struct RCSPInstallSession {
                 guard banks[0] == 0, banks[1] == 0, mandatory == 1 else { throw PadRCSPError("Not USB mandatory loader") }
             case .bleSingleBank:
                 guard banks[0] == 0, banks[1] <= 1, mandatory == 0 else { throw PadRCSPError("Not a normal single-bank application; no eligibility sent") }
-                needsLoader = banks[1] == 1
+                needsLoader = banks[1] == 1; reconnectAddress = Self.address(attrs)
             case .bleProbe: throw PadRCSPError("Unexpected probe state")
             }
             stage = .fileInfo;return [command(0xe1)]
@@ -124,6 +145,7 @@ struct RCSPInstallSession {
             stage = .entering;return [command(0xe3)]
         case .route:
             guard p.payload == [0] || p.payload == [1] else { throw PadRCSPError("Device refused BLE loader route") }
+            guard p.payload[0] == 0 || reconnectAddress != nil else {throw PadRCSPError("Device requested MAC reconnect but original BLE address is unavailable")}
             routeResult = p.payload[0]; stage = .awaitingReconnect; return []
         case .reconnectFeatures:
             let attrs = try Self.attributes(p.payload)
@@ -132,6 +154,7 @@ struct RCSPInstallSession {
                   banks[0] == 0, banks[1] == 0, attrs[9]?.first == 1 else {
                 throw PadRCSPError("Same UUID did not report mandatory single-bank loader; no firmware data sent")
             }
+            if let expected=reconnectAddress,let observed=Self.address(attrs),observed != expected {throw PadRCSPError("Reconnected loader returned a different BLE address")}
             stage = .entering; return [command(0xe3)]
         case .entering:
             guard p.payload == [0] else { throw PadRCSPError("Device refused update mode") }
