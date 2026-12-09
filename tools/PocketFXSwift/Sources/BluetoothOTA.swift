@@ -47,6 +47,10 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     private var reconnectGeneration = 0
     private var reconnectDeadline: Double = 0
     private var probingTopology = false
+    private var pairing: JieliHashPair?
+    private var pairingGeneration = 0
+    private var pairingChallengeSent = false
+    @Published private(set) var pairingStatus = "Not paired"
     var canProbeTopology: Bool { !writing && rcspAvailable && !waitingForIdentity && ["SMC-PAD Pocket", "STARRYPAD MINI"].contains(PadWriteAdmission.family(identity)) }
     var admissionText: String {
         guard let f=selectedFile, !identity.isEmpty else { return "Select firmware and read device identity." }
@@ -77,7 +81,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
             probingTopology=false; note("Host admission: \(identity) -> \(f.info.identity), cross-model=\(crossModel), SHA-256 \(f.sha)"); originalOTAPeer=p.identifier; boundLoaderPeer=nil; loaderScanning=false; loaderCandidates=[:]; reconnectingLoader=false; reconnectAttempts=0; reconnectGeneration += 1; session=try RCSPInstallSession(ufw:f.info.ufw,profile:singleBank ? .bleSingleBank : .bleDualBank); decoder=PadRCSPDecoder();outgoing=[];inFlight=false
             completion=finished;writing=true;writeProgress=0;totalDeadline=ProcessInfo.processInfo.systemUptime+600
             status="Subscribing to RCSP OTA service…";writeTimeout()
-            if n.isNotifying { try beginWrite() } else {p.setNotifyValue(true,for:n)}
+            if n.isNotifying { try beginPairing() } else {p.setNotifyValue(true,for:n)}
         } catch {endWrite("Stopped: \(error.localizedDescription)")}
     }
     func probeTopology() {
@@ -88,12 +92,43 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
             totalDeadline=ProcessInfo.processInfo.systemUptime+30
             note("Read-only RCSP target info probe; no eligibility, update entry or data transfer")
             status="Subscribing for read-only topology probe…";writeTimeout()
-            if n.isNotifying { try beginWrite() } else {p.setNotifyValue(true,for:n)}
+            if n.isNotifying { try beginPairing() } else {p.setNotifyValue(true,for:n)}
         } catch {endWrite("Topology probe stopped: \(error.localizedDescription)")}
     }
     private func writeTimeout() {deadline(25){[weak self] in self?.endWrite(self?.probingTopology == true ? "Read-only RCSP response timed out; no firmware transfer initiated." : "BLE RCSP response timed out. Keep device powered and use its vendor recovery path.")}}
+    private func beginPairing() throws {
+        guard writing,session != nil,pairing == nil,let p=chosen,let n=otaNotify,n.isNotifying,p.state == .connected else {throw PadRCSPError("Pairing preflight incomplete")}
+        pairing=try JieliHashPair.fresh();pairingGeneration += 1;let generation=pairingGeneration
+        pairingChallengeSent=false;pairingStatus="Pairing…";status="Jieli hash-pair: resetting session…"
+        note("Jieli hash-pair reset; fresh challenge follows. No firmware commands yet.")
+        try enqueueRaw([JieliHashPair.resetFrame])
+        deadline(10){[weak self] in self?.endWrite("Jieli hash-pair timed out. No unpaired RCSP fallback. Keep device powered if in loader mode.")}
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.5){[weak self] in
+            guard let self=self,self.writing,self.pairingGeneration == generation,self.chosen === p,let pair=self.pairing else{return}
+            do {
+                self.pairingChallengeSent=true
+                try self.enqueueRaw([pair.challengeFrame])
+                self.note("Jieli hash-pair challenge sent (16 random bytes)")
+                self.status="Jieli hash-pair: awaiting verified response…"
+            } catch {self.endWrite("Pairing stopped: \(error.localizedDescription)")}
+        }
+    }
+    private func receivePairing(_ data:Data) {
+        do {
+            guard var pair=pairing,ProcessInfo.processInfo.systemUptime<totalDeadline else {throw PadRCSPError("Pairing session unavailable")}
+            let replies=try pair.receive(Array(data))
+            guard pairingChallengeSent || pair.phase == .waiting else {throw PadRCSPError("Pairing reply before fresh challenge")}
+            pairing=pair;try enqueueRaw(replies)
+            if pair.phase == .verified {note("Jieli hash-pair peer response verified; awaiting completion")}
+            if pair.phase == .complete {
+                pairing=nil;pairingGeneration += 1;pairingChallengeSent=false
+                pairingStatus="Verified";note("Jieli hash-pair completed on selected peer")
+                try beginWrite()
+            }
+        } catch {endWrite("Jieli hash-pair refused: \(error.localizedDescription). No unpaired RCSP fallback.")}
+    }
     private func beginWrite() throws {
-        guard var s=session else{throw PadRCSPError("No BLE session")}
+        guard pairingStatus == "Verified",pairing == nil,var s=session else{throw PadRCSPError("No paired BLE session")}
         let packet: PadRCSPPacket
         if reconnectingLoader {
             packet=try s.resumeAfterReconnect(samePeer:chosen?.identifier == boundLoaderPeer && boundLoaderPeer != nil)
@@ -103,11 +138,19 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         session=s;try enqueue([packet]);writeTimeout()
     }
     private func enqueue(_ packets:[PadRCSPPacket]) throws {
+        var frames=[[UInt8]]()
+        for packet in packets {
+            note(String(format:"TX RCSP %02X seq=%d payload=%d",packet.opcode,packet.sequence,packet.payload.count))
+            frames.append(try packet.encode())
+        }
+        try enqueueRaw(frames)
+    }
+    private func enqueueRaw(_ frames:[[UInt8]]) throws {
         guard let p=chosen,let c=otaWrite,p.state == .connected else {throw PadRCSPError("BLE connection unavailable")}
         let type:CBCharacteristicWriteType=c.properties.contains(.write) ? .withResponse : .withoutResponse
         let mtu=p.maximumWriteValueLength(for:type)
         guard mtu>0,mtu<=1024 else {throw PadRCSPError("Invalid BLE write MTU")}
-        for packet in packets {note(String(format:"TX RCSP %02X seq=%d payload=%d",packet.opcode,packet.sequence,packet.payload.count));let bytes=try packet.encode();for i in stride(from:0,to:bytes.count,by:mtu){outgoing.append(Data(bytes[i..<min(i+mtu,bytes.count)]))}}
+        for bytes in frames {for i in stride(from:0,to:bytes.count,by:mtu){outgoing.append(Data(bytes[i..<min(i+mtu,bytes.count)]))}}
         guard outgoing.count<=1024 else{throw PadRCSPError("BLE send queue overflow")}
         pump()
     }
@@ -187,7 +230,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         }
     }
     private func endWrite(_ message:String){
-        let callback=completion;completion=nil;writing=false;probingTopology=false;reconnectingLoader=false;reconnectGeneration += 1;originalOTAPeer=nil;boundLoaderPeer=nil;loaderScanning=false;loaderCandidates=[:];session=nil;outgoing=[];inFlight=false;stop();status=message;note(message);callback?(message)
+        let callback=completion;completion=nil;pairing=nil;pairingGeneration += 1;pairingChallengeSent=false;writing=false;probingTopology=false;reconnectingLoader=false;reconnectGeneration += 1;originalOTAPeer=nil;boundLoaderPeer=nil;loaderScanning=false;loaderCandidates=[:];session=nil;outgoing=[];inFlight=false;stop();status=message;note(message);callback?(message)
     }
     private func short(_ uuid: CBUUID) -> String {
         let s = uuid.uuidString.uppercased()
@@ -239,6 +282,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         deadline(15) { [weak self] in self?.failed("Connection/service discovery timed out.") }
     }
     private func resetServices() {
+        pairing=nil;pairingGeneration += 1;pairingChallengeSent=false;pairingStatus="Not paired"
         controlWrite = nil; controlNotify = nil; pendingServices = []; waitingForIdentity = false; identityBytes = []; canReadIdentity = false; rcspAvailable = false; rcspWrite = false; rcspNotify = false; otaWrite=nil; otaNotify=nil
     }
     func stop() {
@@ -294,7 +338,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
             if reconnectingLoader {
                 guard rcspAvailable,let n=otaNotify,peripheral.identifier == boundLoaderPeer else {endWrite("Loader RCSP service unavailable on bound peer");return}
                 note("Rediscovered loader AE00/AE01/AE02; subscribing before fresh target-info query")
-                if n.isNotifying {do {try beginWrite()} catch {endWrite(error.localizedDescription)}} else {peripheral.setNotifyValue(true,for:n)}
+                if n.isNotifying {do {try beginPairing()} catch {endWrite(error.localizedDescription)}} else {peripheral.setNotifyValue(true,for:n)}
                 return
             }
             timeout?.cancel()
@@ -328,7 +372,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         if writing, characteristic === otaNotify {
             if let error=error {endWrite(error.localizedDescription);return}
             guard characteristic.isNotifying else{endWrite("RCSP notification subscription failed");return}
-            do{try beginWrite()}catch{endWrite(error.localizedDescription)};return
+            do{try beginPairing()}catch{endWrite(error.localizedDescription)};return
         }
         guard characteristic === controlNotify, waitingForIdentity else { return }
         if let error = error { failed(error.localizedDescription); return }
@@ -343,7 +387,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard chosen === peripheral else{return}
-        if writing, characteristic === otaNotify {if let e=error {endWrite(e.localizedDescription);return};if let data=characteristic.value{receiveOTA(data)};return}
+        if writing, characteristic === otaNotify {if let e=error {endWrite(e.localizedDescription);return};if let data=characteristic.value{if pairing != nil {receivePairing(data)} else if pairingStatus == "Verified" {receiveOTA(data)} else {endWrite("Unexpected unpaired OTA notification")}};return}
         guard characteristic === controlNotify, waitingForIdentity else { return }
         if let error = error { failed(error.localizedDescription); return }
         guard let d = characteristic.value, d.count <= 256-identityBytes.count else { failed("Identity response exceeds limit"); return }
@@ -379,7 +423,7 @@ struct BluetoothOTAView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:18) {
             Card(title:"Bluetooth OTA",symbol:"antenna.radiowaves.left.and.right") {
-                Text("Native RCSP dual-bank and experimental single-bank OTA. Reconnect by original UUID or exact ATOLJ address. Unsupported loader/pairing protocols stop the session. USB update is separate.").foregroundColor(.secondary)
+                Text("Native RCSP dual-bank and experimental single-bank OTA. Reconnect by original UUID or exact ATOLJ address. Fresh Jieli hash-pair before RCSP on each connection. Pairing failures stop the session. USB update is separate.").foregroundColor(.secondary)
                 HStack {
                     Button("Scan Bluetooth") { probe.scan() }.disabled(probe.active || probe.scanning || probe.writing)
                     Button("Disconnect / Stop") { probe.disconnect() }.disabled(probe.writing || (!probe.active && !probe.scanning))
@@ -395,6 +439,7 @@ struct BluetoothOTAView: View {
                 Text(probe.status).textSelection(.enabled)
                 if probe.active {
                     ValueRow(key:"RCSP OTA GATT candidate",value:probe.rcspAvailable ? "AE00 present" : "Not detected / discovering")
+                    ValueRow(key:"Jieli hash-pair",value:probe.pairingStatus)
                     Button("Read SINCO Identity") { probe.readIdentity() }.disabled(!probe.canReadIdentity || probe.writing)
                     if !probe.identity.isEmpty { ValueRow(key:"Device identity",value:probe.identity) }
                     Button("Read OTA Topology (no writes)") { probe.probeTopology() }.disabled(!probe.canProbeTopology)
