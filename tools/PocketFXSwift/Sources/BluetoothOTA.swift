@@ -2,6 +2,7 @@
 import SwiftUI
 import AppKit
 import CoreBluetooth
+import IOBluetooth
 import CryptoKit
 import UniformTypeIdentifiers
 
@@ -36,6 +37,35 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     @Published private(set) var identity = ""
     @Published private(set) var rcspAvailable = false
     @Published private(set) var packageText = "No package inspected."
+    // macOS has no public BLE unpair API. Only the explicitly selected,
+    // address-resolved controller may be forgotten. Never match by name.
+    private var forgetAddress: String?
+    private var forgetOriginalID: UUID?
+    private var forgetEarliestAdvertisement: Double = 0
+    private var freshOTAPeer: UUID?
+    @Published private(set) var forgetStatus = "Required before OTA connection"
+    private func normalizedAddress(_ value:String?) -> String? {
+        guard let value=value else{return nil}
+        let a=value.lowercased().replacingOccurrences(of:":",with:"").replacingOccurrences(of:"-",with:"")
+        guard a.range(of:"^[0-9a-f]{12}$",options:.regularExpression) != nil,
+              a != "000000000000",a != "ffffffffffff" else{return nil}
+        return a
+    }
+    private func resolvedAddress(_ p:CBPeripheral,_ c:CBCentralManager) -> String? {
+        // Same undocumented selector used by Bleak's optional macOS address resolver.
+        let selector=NSSelectorFromString("retrieveAddressForPeripheral:")
+        guard c.responds(to:selector),let value=c.perform(selector,with:p)?.takeUnretainedValue() as? Data,value.count == 6 else{return nil}
+        return normalizedAddress(value.map{String(format:"%02x",$0)}.joined())
+    }
+    private func pairedAddress(_ address:String) -> Bool {
+        let devices=IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] ?? []
+        return devices.contains{normalizedAddress($0.addressString) == address}
+    }
+    private func systemConnected(_ address:String,_ id:UUID,_ c:CBCentralManager) -> Bool {
+        c.retrieveConnectedPeripherals(withServices:discoveryServices).contains {
+            $0.identifier == id || resolvedAddress($0,c) == address
+        }
+    }
     private var central: CBCentralManager?
     private var peripherals: [UUID:CBPeripheral] = [:]
     private var chosen: CBPeripheral?
@@ -90,6 +120,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     var installBlocker: String? {
         guard !writing else {return "Bluetooth operation in progress."}
         guard active, chosen?.state == .connected, selection == chosen?.identifier else {return "Connect & Validate the selected Bluetooth device."}
+        guard freshOTAPeer == chosen?.identifier else {return "Mandatory forget and fresh rediscovery not completed."}
         guard rcspAvailable, !waitingForIdentity, PadWriteAdmission.normalIdentity(identity) else {return "Live SINCO identity or RCSP service not verified."}
         guard pairingStatus == "Verified", verifiedPeer == chosen?.identifier, otaNotify?.isNotifying == true, let topology=topology else {return "Complete Jieli pairing and topology validation."}
         guard topology != .unsupported else {return "Unsupported bank/loader topology; no update commands sent."}
@@ -340,15 +371,18 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         guard pendingScan, let c = central, c.state == .poweredOn else { return }
         pendingScan = false; scanning = true
         let remembered=(UserDefaults.standard.stringArray(forKey:rememberedKey) ?? []).compactMap{UUID(uuidString:$0)}
-        for p in c.retrievePeripherals(withIdentifiers:remembered) {recordPeer(p,name:p.name ?? "Known device",rssi:127,advertised:"Known / connected")}
-        for p in c.retrieveConnectedPeripherals(withServices:discoveryServices) {recordPeer(p,name:p.name ?? "Connected device",rssi:127,advertised:"Known / connected")}
+        let known=c.retrievePeripherals(withIdentifiers:remembered)
+        let connected=c.retrieveConnectedPeripherals(withServices:discoveryServices)
+        for p in known {recordPeer(p,name:p.name ?? "Known device",rssi:127,advertised:"Known / connected")}
+        for p in connected {recordPeer(p,name:p.name ?? "Connected device",rssi:127,advertised:"Known / connected")}
+        note("Remembered UUIDs: \(known.count); system-connected peers: \(connected.count).")
         status = "Discovering advertising and already connected Bluetooth devices…"
         note("Retrieved \(peers.count) known / system-connected BLE peers before advertisement scan.")
         c.scanForPeripherals(withServices:nil, options:[CBCentralManagerScanOptionAllowDuplicatesKey:false])
         deadline(12) { [weak self] in
             guard let self = self, self.scanning else { return }; self.central?.stopScan(); self.scanning = false
             if let id=self.selection, self.peripherals[id] == nil {self.selection=nil}
-            self.status = "Scan complete. Select your physical device and click Connect & Validate."
+            self.status = "Scan complete. Select your physical device and click Forget, Connect & Validate."
         }
     }
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -361,6 +395,18 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         guard scanning else { return }
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? "Unnamed device"
         let ids = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []).map(short).joined(separator:", ")
+        if let address=forgetAddress,let original=forgetOriginalID {
+            guard ProcessInfo.processInfo.systemUptime >= forgetEarliestAdvertisement,
+                  resolvedAddress(peripheral,central) == address,
+                  peripheral.state == .disconnected,
+                  !pairedAddress(address),
+                  !systemConnected(address,original,central),
+                  !systemConnected(address,peripheral.identifier,central) else{return}
+            note("Fresh advertisement from exact selected Bluetooth address; no matching paired/connected entry observed.")
+            recordPeer(peripheral,name:name,rssi:RSSI.intValue,advertised:ids)
+            forgetAddress=nil;forgetOriginalID=nil;selection=peripheral.identifier
+            connectFresh(peripheral,central);return
+        }
         recordPeer(peripheral,name:name,rssi:RSSI.intValue,advertised:ids)
     }
     private func recordPeer(_ peripheral:CBPeripheral,name:String,rssi:Int,advertised:String) {
@@ -376,19 +422,60 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     }
     func connect() {
         guard let id = selection, let p = peripherals[id], let c = central, c.state == .poweredOn, !active else { return }
-        timeout?.cancel(); c.stopScan(); scanning = false; chosen = p; active = true
-        resetServices(); identity = ""; crossModel=false; singleBank=false; p.delegate = self
+        let peer=peers.first(where:{$0.id == id})
+        guard supportedName(peer?.name ?? p.name ?? "") || peer?.advertised.contains("AE00") == true || peer?.advertised.contains("AE40") == true || peer?.advertised.contains("03B80E5A") == true else {
+            status="Select a supported OTA or Bluetooth MIDI controller; unrelated Bluetooth devices will not be forgotten.";return
+        }
+        guard let address=resolvedAddress(p,c) else {
+            forgetStatus="Unavailable";status="Cannot resolve selected BLE address on this macOS. No device forgotten; OTA blocked.";note(status);return
+        }
+        let formatted=stride(from:0,to:12,by:2).map { i in
+            String(address.dropFirst(i).prefix(2))
+        }.joined(separator:":")
+        guard let device=IOBluetoothDevice(addressString:formatted),
+              normalizedAddress(device.addressString) == address else {
+            forgetStatus="Unavailable";status="Cannot bind system Bluetooth device to selected address. No device forgotten; OTA blocked.";note(status);return
+        }
+        let remove=NSSelectorFromString("remove")
+        guard device.responds(to:remove) else {
+            forgetStatus="Unavailable";status="macOS does not expose the experimental forget operation. OTA blocked.";note(status);return
+        }
+        timeout?.cancel();c.stopScan();scanning=false;resetServices();active=true
+        forgetAddress=address;forgetOriginalID=id;forgetStatus="Forgetting selected controller…"
+        status="Forgetting selected Bluetooth controller before validation…"
+        note("Mandatory OTA forget requested for exactly selected UUID \(id.uuidString); no other device targeted.")
+        c.cancelPeripheralConnection(p)
+        // The private remove selector is also used by blueutil. Its return does
+        // not prove unpairing; require observable release and a fresh advertisement.
+        _ = device.perform(remove)
+        let remembered=(UserDefaults.standard.stringArray(forKey:rememberedKey) ?? []).filter{$0 != id.uuidString}
+        UserDefaults.standard.set(remembered,forKey:rememberedKey)
+        forgetEarliestAdvertisement=ProcessInfo.processInfo.systemUptime+2
+        status="Waiting for selected controller to advertise after forgetting…"
+        scanning=true;c.scanForPeripherals(withServices:nil,options:[CBCentralManagerScanOptionAllowDuplicatesKey:true])
+        deadline(25){[weak self] in
+            guard let self=self,self.forgetAddress != nil else{return}
+            self.failed("Forget preflight could not confirm a released, freshly advertising selected device. Close competing MIDI apps and retry; no firmware commands sent.")
+        }
+    }
+    private func connectFresh(_ p:CBPeripheral,_ c:CBCentralManager) {
+        let id=p.identifier
+        timeout?.cancel();c.stopScan();scanning=false;chosen=p;active=true
+        resetServices();freshOTAPeer=id;forgetStatus="Fresh advertisement / release verified"
+        identity="";crossModel=false;singleBank=false;p.delegate=self
         note("Selected BLE name: \(peers.first(where: {$0.id == id})?.name ?? p.name ?? "Unnamed")")
         note("Advertised services: \(peers.first(where: {$0.id == id})?.advertised ?? "")")
         status = "Connecting & validating selected device…"; c.connect(p,options:nil)
         deadline(15) { [weak self] in self?.failed("Connection/service discovery timed out.") }
     }
     private func resetServices() {
+        freshOTAPeer=nil;forgetStatus="Required before OTA connection"
         pairing=nil;pairingGeneration += 1;pairingChallengeSent=false;pairingStatus="Not paired";topology=nil;topologyText="Not validated";authorized=false
         probeSubscription = .idle;waitingForControlRelease=false;probePairAttempts=0;pairingRxCount=0;pairingTxCount=0;verifiedPeer=nil;nextRCSPSequence=0
         controlWrite = nil; controlNotify = nil; pendingServices = []; waitingForIdentity = false; identityBytes = []; canReadIdentity = false; rcspAvailable = false; rcspWrite = false; rcspNotify = false; otaWrite=nil; otaNotify=nil
     }
     func stop() {
+        forgetAddress=nil;forgetOriginalID=nil;forgetEarliestAdvertisement=0
         pendingScan = false; timeout?.cancel(); timeout = nil; central?.stopScan(); scanning = false
         if let p = chosen { p.delegate = nil; central?.cancelPeripheralConnection(p) }
         chosen = nil; active = false; resetServices(); identity=""
@@ -594,9 +681,11 @@ struct BluetoothOTAView: View {
                         Text("Select your physical controller…").tag(UUID?.none)
                         ForEach(probe.visiblePeers) { peer in Text("\(peer.name) \(peer.rssi == 127 ? "" : "(\(peer.rssi) dBm)") \(peer.advertised)").tag(Optional(peer.id)) }
                     }.disabled(probe.active)
-                    Button("Connect & Validate") { probe.connect() }.disabled(probe.selection == nil || probe.active)
+                    Button("Forget, Connect & Validate") { probe.connect() }.disabled(probe.selection == nil || probe.active)
+                    Text("Mandatory OTA preflight forgets only the selected controller from macOS, then waits for fresh advertising. This removes its existing Bluetooth pairing; reconnect it for MIDI after OTA.").font(.system(size:11)).foregroundColor(.secondary)
                 }
                 Text(probe.status).textSelection(.enabled)
+                ValueRow(key:"Mandatory Bluetooth forget",value:probe.forgetStatus)
                 if probe.active {
                     ValueRow(key:"RCSP OTA GATT candidate",value:probe.rcspAvailable ? "AE00 present" : "Not detected / discovering")
                     ValueRow(key:"Jieli hash-pair",value:probe.pairingStatus)

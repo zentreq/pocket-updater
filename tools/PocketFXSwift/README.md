@@ -1,3 +1,7 @@
+# 0.3.25 — Mandatory Bluetooth forget before OTA (build 37)
+
+Select a controller and click **Forget, Connect & Validate**. Experimental macOS-only address resolution and forget use guarded undocumented selectors (as used in Bleak / blueutil), never name matching, administrator access, global Bluetooth reset or plist edits. Wait for a fresh advertisement with exact address, disconnected CoreBluetooth state, no matching IOBluetooth paired entry and no matching system-connected peer before connecting. These checks are observable evidence of release, not proof of deleted BLE keys. Failure blocks OTA, and the actual OS behavior is not yet hardware-verified. Forget is done once before authentication, never between validation and installation or during loader handoff. Existing explicit write consent and loader gates remain. Local incremental compilation now links IOBluetooth.
+
 # 0.3.24 — Legacy loader route acknowledgement (build 36)
 
 Recognize a matching status-zero RCSP 0B response with no result byte as legacy reconnect (result 0), consistent with the pinned Jieli SDK ResponseResult parser default. Reconnect only to the original peripheral UUID; require fresh pairing and mandatory-loader topology before firmware transfer. Nonzero status, malformed result, different peer or ordinary application topology still fail. Log control response bytes. No automatic resume of interrupted sessions; no hardware completion claim.
