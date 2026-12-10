@@ -184,7 +184,7 @@ struct PadUSBWriteView: View {
     var body: some View {
         Card(title:"Pad USB firmware installation",symbol:"cable.connector") {
             Text("Native experimental USB MIDI → HID writer. No raw erase/write or force-version command. Requires the exact supported HID descriptor, RCSP loader profile and one identified physical pad. May stop in loader mode; hardware recovery is not proven.").foregroundColor(.secondary)
-            Button("Choose Pad Firmware…") {do {if let f=try PadFirmwareFile.choose(){file=f;authorized=false;message="\(f.info.identity) · \(f.experimental ? "experimental V008 template" : "full FWSC")\nSHA-256 \(f.sha)"}}catch{message=error.localizedDescription}}.disabled(model.busy)
+            Button("Choose Pad Firmware…") {do {if let f=try PadFirmwareFile.choose(){file=f;authorized=false;message="\(f.info.identity) · \(f.experimental ? "experimental reconstruction" : "full FWSC")\nSHA-256 \(f.sha)"}}catch{message=error.localizedDescription}}.disabled(model.busy)
             Text(message).textSelection(.enabled)
             Toggle("I have the same unit's backup, disconnected other devices, and accept experimental installation and possible recovery risk.",isOn:$authorized).disabled(model.busy)
             Button("Write Pad via USB…") {confirm=true}.buttonStyle(.borderedProminent).disabled(!admitted)

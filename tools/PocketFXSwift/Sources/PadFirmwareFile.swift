@@ -5,7 +5,7 @@ import AppKit
 import UniformTypeIdentifiers
 struct PadFirmwareFile {
     let url: URL, info: WirelessPackageInfo, sha: String
-    var experimental: Bool { sha == PadWriteAdmission.experimental }
+    var experimental: Bool { sha == PadWriteAdmission.experimental || sha == PadWriteAdmission.pocket004 }
     static func choose() throws -> PadFirmwareFile? {
         let panel = NSOpenPanel();panel.canChooseDirectories=false;panel.allowsMultipleSelection=false
         panel.allowedContentTypes=[UTType(filenameExtension:"fwsc") ?? .data]

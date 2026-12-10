@@ -140,20 +140,60 @@ var (refused,refusedRoute)=try prepareSingle(0)
 reject {_=try refused.receive(.response(refusedRoute[0],[2]))}
 print("PASS: single-bank loader, route, same-peer gate, mandatory topology, final transfer and refusal tests")
 let loader=WirelessPackageInfo.Member(name:"ota.bin",type:100,offset:0,length:1,storedCRCMatches:true)
-func fake(_ id:String)->WirelessPackageInfo {
-    WirelessPackageInfo(identity:id,chip:"AC636N",ufw:[1],members:Array(repeating:loader,count:9),wrapperCount:20)
+func fake(_ id:String, valid:Bool = true, chip:String = "AC636N")->WirelessPackageInfo {
+    WirelessPackageInfo(identity:id,chip:chip,ufw:[1],members:Array(repeating:loader,count:9),wrapperCount:20,allDecodedMembersValid:valid)
 }
 let donor=fake("STARRYPAD MINI_010")
 let donorSHA=PadWriteAdmission.official.first(where:{$0.value == donor.identity})!.key
+let pocket=fake("SMC-PAD Pocket_004")
+let arbitrarySHA=String(repeating:"a",count:64)
 reject {try PadWriteAdmission.check(donor,sha:donorSHA,live:"SMC-PAD Pocket_004",experimentalConfirmed:true)}
 try PadWriteAdmission.check(donor,sha:donorSHA,live:"SMC-PAD Pocket_004",experimentalConfirmed:true,crossModelConfirmed:true)
-reject {try PadWriteAdmission.check(donor,sha:donorSHA,live:"SMC-PAD Pocket_004",experimentalConfirmed:false,crossModelConfirmed:true)}
+try PadWriteAdmission.check(pocket,sha:PadWriteAdmission.pocket004,live:"STARRYPAD MINI_008",experimentalConfirmed:true,crossModelConfirmed:true)
+try PadWriteAdmission.check(pocket,sha:PadWriteAdmission.pocket004,live:"Other Vendor Mini_001",experimentalConfirmed:true,crossModelConfirmed:true)
+try PadWriteAdmission.check(fake("Another Vendor Pad_002"),sha:arbitrarySHA,live:"SMC-PAD Pocket_004",experimentalConfirmed:true,crossModelConfirmed:true)
+try PadWriteAdmission.check(fake("STARRYPAD MINI_008"),sha:PadWriteAdmission.experimental,live:"SMC-PAD Pocket_004",experimentalConfirmed:true,crossModelConfirmed:true)
+reject {try PadWriteAdmission.check(pocket,sha:PadWriteAdmission.pocket004,live:"STARRYPAD MINI_008",experimentalConfirmed:true)}
+reject {try PadWriteAdmission.check(pocket,sha:PadWriteAdmission.pocket004,live:"STARRYPAD MINI_008",experimentalConfirmed:false,crossModelConfirmed:true)}
 reject {try PadWriteAdmission.check(donor,sha:"unknown",live:"SMC-PAD Pocket_004",experimentalConfirmed:true,crossModelConfirmed:true)}
+reject {try PadWriteAdmission.check(fake("Other_001",valid:false),sha:arbitrarySHA,live:"SMC-PAD Pocket_004",experimentalConfirmed:true,crossModelConfirmed:true)}
+reject {try PadWriteAdmission.check(fake("Other_001",chip:"AC999N"),sha:arbitrarySHA,live:"SMC-PAD Pocket_004",experimentalConfirmed:true,crossModelConfirmed:true)}
+reject {try PadWriteAdmission.check(pocket,sha:PadWriteAdmission.pocket004,live:"ota-STARRYPAD MINI_008",experimentalConfirmed:true,crossModelConfirmed:true)}
+for bad in PadWriteAdmission.rejectedResearch {
+    reject {try PadWriteAdmission.check(pocket,sha:bad,live:"STARRYPAD MINI_008",experimentalConfirmed:true,crossModelConfirmed:true)}
+}
 let v100=fake("SMC-PAD Pocket_100")
 let v100SHA=PadWriteAdmission.official.first(where:{$0.value == v100.identity})!.key
-reject {try PadWriteAdmission.check(v100,sha:v100SHA,live:"STARRYPAD MINI_008",experimentalConfirmed:true,crossModelConfirmed:true)}
+try PadWriteAdmission.check(v100,sha:v100SHA,live:"STARRYPAD MINI_008",experimentalConfirmed:true,crossModelConfirmed:true)
+reject {try PadWriteAdmission.check(v100,sha:v100SHA,live:"STARRYPAD MINI_008",experimentalConfirmed:true)}
 try PadWriteAdmission.check(donor,sha:donorSHA,live:"STARRYPAD MINI_008",experimentalConfirmed:false)
-print("PASS: topology-only query, unsupported bank rejection, default model restriction, explicit pinned cross-model admission")
+func putLE(_ a:inout [UInt8],_ off:Int,_ n:Int,_ v:Int) {
+    for i in 0..<n {a[off+i]=UInt8(truncatingIfNeeded:v>>(8*i))}
+}
+func encodedFixture(_ off:Int,_ corrupt:Bool = false,_ wrongKey:Bool = false,_ invalidAllocation:Bool = false) -> [UInt8] {
+    var u=[UInt8](repeating:0,count:off+64)
+    let plain=(0..<35).map {UInt8($0*3)}
+    var e=[UInt8](repeating:0,count:80)
+    putLE(&e,4,2,WirelessPackageInfo.crc(plain[...]))
+    putLE(&e,8,4,off);putLE(&e,12,4,plain.count);putLE(&e,16,4,invalidAllocation ? 32 : 64);putLE(&e,24,4,invalidAllocation ? 32 : 64)
+    u.replaceSubrange(64..<144,with:WirelessPackageInfo.xor(e[...]))
+    var key=0
+    for j in 0..<plain.count {
+        if j%32==0 {key=(0x980f ^ (((wrongKey ? off-32 : off)+j)>>2))&65535}
+        u[off+j]=plain[j]^UInt8(key&255)
+        key=((key<<1)^((key&0x8000)==0 ? 0 : 0x1021))&65535
+    }
+    if corrupt {u[off+2]^=1}
+    return u
+}
+for off in [160,192,224] {
+    let good=encodedFixture(off)
+    must(WirelessPackageInfo.decodedMembersValid(good,good[64..<144],1),"offset-aware ancillary CRC")
+    for bad in [encodedFixture(off,true),encodedFixture(off,false,true),encodedFixture(off,false,false,true)] {
+        must(!WirelessPackageInfo.decodedMembersValid(bad,bad[64..<144],1),"invalid ancillary CRC/allocation refused")
+    }
+}
+print("PASS: bidirectional third-vendor laboratory admission, decoded CRC/allocation validation, consent, known bad package and unsupported chip rejection")
 print("PASS: RCSP codec, split/coalesced notification, pull transfer, duplicate/overlap accounting, loader vs firmware status, invalid frames, out-of-bounds, premature end, rejection")
 if CommandLine.arguments.count > 1 {
     let root=URL(fileURLWithPath:CommandLine.arguments[1],isDirectory:true)

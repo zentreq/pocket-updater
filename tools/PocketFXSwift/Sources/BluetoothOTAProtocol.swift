@@ -22,6 +22,11 @@ struct WirelessPackageInfo {
     let ufw: [UInt8]
     let members: [Member]
     let wrapperCount: Int
+    let allDecodedMembersValid: Bool
+    init(identity:String,chip:String,ufw:[UInt8],members:[Member],wrapperCount:Int,allDecodedMembersValid:Bool = false) {
+        self.identity=identity;self.chip=chip;self.ufw=ufw;self.members=members;self.wrapperCount=wrapperCount
+        self.allDecodedMembersValid=allDecodedMembersValid
+    }
     var hasLoader: Bool { members.contains { $0.type == 100 && $0.name == "ota.bin" && $0.length > 0 && $0.storedCRCMatches } }
     static let maxBytes = 16 * 1024 * 1024
     static func crc(_ bytes: ArraySlice<UInt8>) -> Int {
@@ -49,6 +54,35 @@ struct WirelessPackageInfo {
         }
         guard matches.count == 1, let result = matches.first else { throw WirelessInspectError("No unique, valid FWSC envelope and code-member CRC chain. Raw dumps are not FWSC.") }
         return result
+    }
+    // AC636N ancillary encryption uses absolute UFW offsets in 32-byte blocks.
+    // Validate the logical CRC and full allocated extent of each entry.
+    static func decodedMembersValid(_ ufw:[UInt8],_ table:ArraySlice<UInt8>,_ count:Int) -> Bool {
+        guard count > 0, count <= 64, table.count == count*80 else {return false}
+        let start=table.startIndex
+        var ranges=[Range<Int>]()
+        for i in 0..<count {
+            let e=xor(table[(start+i*80)..<(start+(i+1)*80)])
+            let off=le(e,8,4), size=le(e,12,4), alloc=le(e,16,4), flags=le(e,24,4)
+            guard off >= 64+count*80, off <= ufw.count, off%32 == 0,
+                  size <= alloc, alloc <= ufw.count-off, alloc%32 == 0,
+                  flags == 0 || flags == alloc else {return false}
+            if alloc > 0 {
+                let r=off..<(off+alloc)
+                guard !ranges.contains(where:{$0.overlaps(r)}) else {return false}
+                ranges.append(r)
+            }
+            var c=0, k=0
+            for j in 0..<size {
+                if j%32 == 0 {k=(0x980f ^ ((off+j)>>2)) & 65535}
+                let x=flags == 0 ? ufw[off+j] : ufw[off+j] ^ UInt8(k&255)
+                if flags != 0 {k=((k<<1)^((k&0x8000)==0 ? 0 : 0x1021))&65535}
+                c ^= Int(x)<<8
+                for _ in 0..<8 {c=((c<<1)^((c&0x8000)==0 ? 0 : 0x1021))&65535}
+            }
+            guard c == le(e,4,2) else {return false}
+        }
+        return true
     }
     private static func parseWrapped(_ raw: [UInt8], _ count: Int) throws -> WirelessPackageInfo {
         guard raw.count >= count*48 else { throw WirelessInspectError("Short wrapper") }
@@ -93,7 +127,7 @@ struct WirelessPackageInfo {
             entries.append(Member(name:label,type:t,offset:a,length:s,storedCRCMatches:ok))
         }
         guard entries.filter({$0.type == 0 && $0.name == "flash.bin"}).count == 1 else { throw WirelessInspectError("Missing primary flash") }
-        return WirelessPackageInfo(identity:id,chip:chip,ufw:ufw,members:entries,wrapperCount:count)
+        return WirelessPackageInfo(identity:id,chip:chip,ufw:ufw,members:entries,wrapperCount:count,allDecodedMembersValid:chip == "AC636N" && decodedMembersValid(ufw,table,n))
     }
 }
 

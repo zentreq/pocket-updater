@@ -51,10 +51,10 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     private var pairingGeneration = 0
     private var pairingChallengeSent = false
     @Published private(set) var pairingStatus = "Not paired"
-    var canProbeTopology: Bool { !writing && rcspAvailable && !waitingForIdentity && ["SMC-PAD Pocket", "STARRYPAD MINI"].contains(PadWriteAdmission.family(identity)) }
+    var canProbeTopology: Bool { !writing && rcspAvailable && !waitingForIdentity && PadWriteAdmission.normalIdentity(identity) }
     var admissionText: String {
         guard let f=selectedFile, !identity.isEmpty else { return "Select firmware and read device identity." }
-        do { try PadWriteAdmission.check(f.info,sha:f.sha,live:identity,experimentalConfirmed:true,crossModelConfirmed:crossModel); return "Host policy permits this selection; device eligibility and topology still required." }
+        do { try PadWriteAdmission.check(f.info,sha:f.sha,live:identity,experimentalConfirmed:true,crossModelConfirmed:crossModel); return crossModel ? "Laboratory admission: \(identity) → \(f.info.identity). All decoded member CRCs pass. Physical board/layout compatibility is NOT verified." : "Host policy permits this selection; device eligibility and topology still required." }
         catch { return error.localizedDescription }
     }
     @Published private(set) var selectedFile: PadFirmwareFile?
@@ -71,7 +71,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         return (try? PadWriteAdmission.check(f.info,sha:f.sha,live:identity,experimentalConfirmed:true,crossModelConfirmed:crossModel)) != nil
     }
     func chooseWriteFile() {
-        do { if let f=try PadFirmwareFile.choose(){ selectedFile=f; crossModel=false; singleBank=false; packageText="\(f.info.identity) · \(f.experimental ? "experimental V008 template" : "full FWSC")\nSHA-256 \(f.sha)" } }
+        do { if let f=try PadFirmwareFile.choose(){ selectedFile=f; crossModel=false; singleBank=false; packageText="\(f.info.identity) · \(f.experimental ? "experimental reconstruction" : "full FWSC")\nSHA-256 \(f.sha)\nDecoded member CRCs: \(f.info.allDecodedMembersValid ? "all pass" : "not fully validated")" } }
         catch { packageText=error.localizedDescription }
     }
     func startWrite(confirmed:Bool, finished:@escaping (String)->Void) {
@@ -342,11 +342,10 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
                 return
             }
             timeout?.cancel()
-            // Only offer the known identity query for named Sinco/M-VAVE products;
-            // unrelated devices may still be inspected passively.
+            // Unknown vendor names are allowed on a selected peer with both known GATT profiles.
             let n = (peers.first(where: {$0.id == peripheral.identifier})?.name ?? peripheral.name ?? "").lowercased()
             let known = ["sinco","smc-pad","starrypad","footctrl","chocolate","m-vave","mvave","smk","tank","cube baby","galaxia","elemental","pocket amp","fm-1","ir box","blackbox"].contains(where:{n.contains($0)})
-            canReadIdentity = known && controlWrite != nil && controlNotify != nil
+            canReadIdentity = (known || rcspAvailable) && controlWrite != nil && controlNotify != nil
             note("RCSP candidate AE00/AE01/AE02: \(rcspAvailable ? "present" : "not found")")
             note("SINCO control AE40/AE41/AE42 identity probe available: \(canReadIdentity)")
             status = "GATT discovery complete. Read SINCO identity, then choose a complete firmware package."
@@ -448,11 +447,11 @@ struct BluetoothOTAView: View {
             Card(title:"FWSC preflight",symbol:"doc.badge.magnifyingglass") {
                 Button("Choose Firmware for Bluetooth…") { probe.chooseWriteFile();authorized=false }.disabled(probe.writing)
                 Text(probe.packageText).font(.system(size:11,design:.monospaced)).textSelection(.enabled)
-                Text("Normal updates require the same model. Experimental cross-model is limited to reviewed Donner V008/V010 on Pocket V004; different flash layouts may brick the device. Device eligibility and selected topology checks remain mandatory.").foregroundColor(.secondary)
-                Toggle("Experimental: allow Donner firmware on Pocket V004",isOn:$probe.crossModel).disabled(probe.writing).onChange(of:probe.crossModel){_ in authorized=false}
+                Text("Normal updates require reviewed same-model firmware. Bluetooth laboratory mode allows any vendor/model direction for a valid AC636N FWSC with all decoded CRCs passing. A different board, pin map or flash layout may brick the device. Package chip is not proof of the connected chip. Device eligibility, pairing and topology remain mandatory.").foregroundColor(.secondary)
+                Toggle("Experimental: allow cross-vendor / cross-model firmware",isOn:$probe.crossModel).disabled(probe.writing).onChange(of:probe.crossModel){_ in authorized=false}
                 Toggle("Experimental single-bank OTA (UUID / address-bound)",isOn:$probe.singleBank).disabled(probe.writing).onChange(of:probe.singleBank){_ in authorized=false}
                 Text(probe.admissionText).font(.system(size:11)).textSelection(.enabled)
-                Toggle("I have the same unit's backup and accept experimental installation risk.",isOn:$authorized).disabled(probe.writing)
+                Toggle(probe.crossModel ? "I verified physical hardware compatibility and independent recovery, have this unit’s backup, and accept cross-model installation risk." : "I have the same unit’s backup and accept experimental installation risk.",isOn:$authorized).disabled(probe.writing)
                 Button("Install over Bluetooth…") {confirm=true}.buttonStyle(.borderedProminent).disabled(!probe.canInstall || !authorized || probe.writing)
                 if probe.writing {ProgressView(value:probe.writeProgress)}
                 Button("Open SincoOTA (vendor Bluetooth updater)"){probe.stop();VendorFirmwareHandoff.open(.bluetooth)}.disabled(probe.writing)
@@ -466,6 +465,6 @@ struct BluetoothOTAView: View {
                 probe.startWrite(confirmed:authorized){message in model.busy=false;model.flashing=false;model.status=message;model.log += "\n"+message+"\n";authorized=false}
                 if probe.writing {model.busy=true;model.flashing=true}
             }
-        }message:{Text("Do not disconnect or power off. Single-bank and cross-model updates can make recovery impossible. Only proceed with verified recovery. Reconnect after restart to verify the identity.")}
+        }message:{Text("\(probe.identity) → \(probe.selectedFile?.info.identity ?? "Unknown package")\n\nDo not disconnect or power off. Cross-model updates may make recovery impossible. Proceed only with verified hardware compatibility and independent recovery.")}
     }
 }
