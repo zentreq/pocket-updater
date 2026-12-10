@@ -77,6 +77,17 @@ for (attrs, expected) in topologyCases {
     let replies=try probe.receive(.response(query,attrs))
     must(replies.isEmpty && probe.stage == .topologyRead && probe.applicationTopology == expected,"read-only topology admission")
 }
+// Continue RCSP sequence on the same authenticated link; recheck topology before eligibility.
+var retainedProbe=try RCSPInstallSession(ufw:[],profile:.bleProbe)
+let retainedQuery=try retainedProbe.begin()
+let retainedAttrs:[UInt8]=[3,8,0,1,2,9,0]
+let retainedReplies=try retainedProbe.receive(.response(retainedQuery,retainedAttrs))
+must(retainedReplies.isEmpty && retainedProbe.stage == .topologyRead,"retained read-only probe")
+var retainedInstall=try RCSPInstallSession(ufw:image,profile:.bleSingleBank,initialSequence:retainedProbe.nextCommandSequence)
+let retainedInstallQuery=try retainedInstall.begin()
+must(retainedInstallQuery.opcode == 0x03 && retainedInstallQuery.sequence == retainedQuery.sequence &+ 1,"continued sequence rechecks topology")
+let retainedInstallReplies=try retainedInstall.receive(.response(retainedInstallQuery,retainedAttrs))
+must(retainedInstallReplies.count == 1 && retainedInstallReplies[0].opcode == 0xe1,"eligibility begins only in install session")
 // Topology query must terminate without E1/E2/E3 or firmware transfer.
 for attrs: [UInt8] in [[3,8,1,0,2,9,0],[3,8,0,0,2,9,1],[2,8,7]] {
     var probe=try RCSPInstallSession(ufw:[],profile:.bleProbe)

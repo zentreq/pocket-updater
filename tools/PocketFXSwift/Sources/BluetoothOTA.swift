@@ -42,6 +42,14 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     private var controlWrite: CBCharacteristic?
     private var controlNotify: CBCharacteristic?
     private var waitingForIdentity = false
+    private var waitingForControlRelease = false
+    private enum ProbeSubscription { case idle, disabling, enabling }
+    private var probeSubscription: ProbeSubscription = .idle
+    private var probePairAttempts = 0
+    private var pairingRxCount = 0
+    private var pairingTxCount = 0
+    private var verifiedPeer: UUID?
+    private var nextRCSPSequence: UInt8 = 0
     private var identityBytes = [UInt8]()
     private var timeout: DispatchWorkItem?
     private var pendingScan = false
@@ -83,7 +91,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         guard !writing else {return "Bluetooth operation in progress."}
         guard active, chosen?.state == .connected, selection == chosen?.identifier else {return "Connect & Validate the selected Bluetooth device."}
         guard rcspAvailable, !waitingForIdentity, PadWriteAdmission.normalIdentity(identity) else {return "Live SINCO identity or RCSP service not verified."}
-        guard pairingStatus == "Verified", let topology=topology else {return "Complete Jieli pairing and topology validation."}
+        guard pairingStatus == "Verified", verifiedPeer == chosen?.identifier, otaNotify?.isNotifying == true, let topology=topology else {return "Complete Jieli pairing and topology validation."}
         guard topology != .unsupported else {return "Unsupported bank/loader topology; no update commands sent."}
         guard (topology == .singleBank) == singleBank else {return topology == .singleBank ? "Enable experimental single-bank OTA for this device." : "Disable single-bank OTA for this dual-bank device."}
         guard let f=selectedFile else {return "Choose firmware."}
@@ -102,10 +110,11 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         guard confirmed,canInstall,let f=selectedFile,let p=chosen,let n=otaNotify else {finished("BLE preflight incomplete");return}
         do {
             try PadWriteAdmission.check(f.info,sha:f.sha,live:identity,experimentalConfirmed:confirmed,crossModelConfirmed:crossModel)
-            probingTopology=false; note("Host admission: \(identity) -> \(f.info.identity), cross-model=\(crossModel), SHA-256 \(f.sha)"); originalOTAPeer=p.identifier; boundLoaderPeer=nil; loaderScanning=false; loaderCandidates=[:]; reconnectingLoader=false; reconnectAttempts=0; reconnectGeneration += 1; session=try RCSPInstallSession(ufw:f.info.ufw,profile:singleBank ? .bleSingleBank : .bleDualBank); decoder=PadRCSPDecoder();outgoing=[];inFlight=false
+            probingTopology=false; note("Host admission: \(identity) -> \(f.info.identity), cross-model=\(crossModel), SHA-256 \(f.sha)"); originalOTAPeer=p.identifier; boundLoaderPeer=nil; loaderScanning=false; loaderCandidates=[:]; reconnectingLoader=false; reconnectAttempts=0; reconnectGeneration += 1; session=try RCSPInstallSession(ufw:f.info.ufw,profile:singleBank ? .bleSingleBank : .bleDualBank, initialSequence:nextRCSPSequence); decoder=PadRCSPDecoder();outgoing=[];inFlight=false
             completion=finished;writing=true;writeProgress=0;totalDeadline=ProcessInfo.processInfo.systemUptime+600
-            status="Subscribing to RCSP OTA service…";writeTimeout()
-            if n.isNotifying { try beginPairing() } else {p.setNotifyValue(true,for:n)}
+            guard n.isNotifying, verifiedPeer == p.identifier, p.state == .connected else {throw PadRCSPError("Validated RCSP connection changed; reconnect and validate before installing")}
+            note("Reusing verified Jieli authentication on unchanged connected UUID; no second reset. Rechecking target topology before eligibility.")
+            try beginWrite()
         } catch {endWrite("Stopped: \(error.localizedDescription)")}
     }
     func probeTopology() {
@@ -113,31 +122,56 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         do {
             session=try RCSPInstallSession(ufw:[],profile:.bleProbe); probingTopology=true
             decoder=PadRCSPDecoder();outgoing=[];inFlight=false;writing=true;writeProgress=0
-            totalDeadline=ProcessInfo.processInfo.systemUptime+30
+            totalDeadline=ProcessInfo.processInfo.systemUptime+50;probePairAttempts=1
             note("Read-only RCSP target info probe; no eligibility, update entry or data transfer")
-            status="Subscribing for read-only topology probe…";writeTimeout()
-            if n.isNotifying { try beginPairing() } else {p.setNotifyValue(true,for:n)}
+            startProbeSubscription(p,n)
         } catch {endWrite("Topology probe stopped: \(error.localizedDescription)")}
+    }
+    // Only the non-writing probe may retry a silent pairing attempt.
+    private func startProbeSubscription(_ p:CBPeripheral,_ n:CBCharacteristic) {
+        guard writing,probingTopology,chosen === p,p.state == .connected else {endWrite("Read-only probe connection lost");return}
+        pairing=nil;pairingGeneration += 1;pairingChallengeSent=false;pairingStatus="Pairing…";verifiedPeer=nil
+        pairingRxCount=0;pairingTxCount=0;outgoing=[];inFlight=false
+        status="Refreshing RCSP notifications (attempt \(probePairAttempts)/2)…"
+        note("AE02 notification state before probe: \(n.isNotifying); attempt \(probePairAttempts)/2")
+        deadline(8){[weak self] in self?.endWrite("AE02 notification subscription timed out; no firmware commands sent.")}
+        if n.isNotifying {
+            probeSubscription = .disabling;p.setNotifyValue(false,for:n)
+        } else {
+            probeSubscription = .enabling;p.setNotifyValue(true,for:n)
+        }
+    }
+    private func pairingTimedOut() {
+        note("Pairing timeout: AE01 chunks submitted=\(pairingTxCount), AE02 notifications=\(pairingRxCount), queued=\(outgoing.count), inFlight=\(inFlight)")
+        if probingTopology,probePairAttempts == 1,pairingRxCount == 0,pairing?.phase == .waiting,
+           pairingTxCount > 0,outgoing.isEmpty,!inFlight,let p=chosen,let n=otaNotify,p.state == .connected,
+           ProcessInfo.processInfo.systemUptime+20 < totalDeadline {
+            probePairAttempts=2
+            note("No AE02 response; retrying read-only pairing once on the same connected UUID with fresh challenge and subscription.")
+            startProbeSubscription(p,n);return
+        }
+        endWrite(probingTopology ? "Jieli hash-pair timed out. No eligibility or firmware transfer attempted. No unpaired fallback." : "Jieli hash-pair timed out. No unpaired RCSP fallback. Keep device powered if in loader mode.")
     }
     private func writeTimeout() {deadline(25){[weak self] in self?.endWrite(self?.probingTopology == true ? "Read-only RCSP response timed out; no firmware transfer initiated." : "BLE RCSP response timed out. Keep device powered and use its vendor recovery path.")}}
     private func beginPairing() throws {
         guard writing,session != nil,pairing == nil,let p=chosen,let n=otaNotify,n.isNotifying,p.state == .connected else {throw PadRCSPError("Pairing preflight incomplete")}
         pairing=try JieliHashPair.fresh();pairingGeneration += 1;let generation=pairingGeneration
-        pairingChallengeSent=false;pairingStatus="Pairing…";status="Jieli hash-pair: resetting session…"
+        pairingChallengeSent=false;pairingRxCount=0;pairingTxCount=0;verifiedPeer=nil;pairingStatus="Pairing…";status="Jieli hash-pair: resetting session…"
         note("Jieli hash-pair reset; fresh challenge follows. No firmware commands yet.")
         try enqueueRaw([JieliHashPair.resetFrame])
-        deadline(10){[weak self] in self?.endWrite("Jieli hash-pair timed out. No unpaired RCSP fallback. Keep device powered if in loader mode.")}
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.5){[weak self] in
+        deadline(10){[weak self] in self?.pairingTimedOut()}
+        DispatchQueue.main.asyncAfter(deadline:.now()+(probingTopology ? 1.0 : 0.5)){[weak self] in
             guard let self=self,self.writing,self.pairingGeneration == generation,self.chosen === p,let pair=self.pairing else{return}
             do {
                 self.pairingChallengeSent=true
                 try self.enqueueRaw([pair.challengeFrame])
-                self.note("Jieli hash-pair challenge sent (16 random bytes)")
+                self.note("Jieli hash-pair challenge queued (16 random bytes); pending BLE chunks=\(self.outgoing.count)")
                 self.status="Jieli hash-pair: awaiting verified response…"
             } catch {self.endWrite("Pairing stopped: \(error.localizedDescription)")}
         }
     }
     private func receivePairing(_ data:Data) {
+        pairingRxCount += 1;note("AE02 pairing notification: \(data.count) bytes")
         do {
             guard var pair=pairing,ProcessInfo.processInfo.systemUptime<totalDeadline else {throw PadRCSPError("Pairing session unavailable")}
             let replies=try pair.receive(Array(data))
@@ -146,13 +180,13 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
             if pair.phase == .verified {note("Jieli hash-pair peer response verified; awaiting completion")}
             if pair.phase == .complete {
                 pairing=nil;pairingGeneration += 1;pairingChallengeSent=false
-                pairingStatus="Verified";note("Jieli hash-pair completed on selected peer")
+                pairingStatus="Verified";verifiedPeer=chosen?.identifier;note("Jieli hash-pair completed on selected peer")
                 try beginWrite()
             }
         } catch {endWrite("Jieli hash-pair refused: \(error.localizedDescription). No unpaired RCSP fallback.")}
     }
     private func beginWrite() throws {
-        guard pairingStatus == "Verified",pairing == nil,var s=session else{throw PadRCSPError("No paired BLE session")}
+        guard pairingStatus == "Verified",pairing == nil,let p=chosen,p.state == .connected,verifiedPeer == p.identifier,otaNotify?.isNotifying == true,var s=session else{throw PadRCSPError("No paired BLE session")}
         let packet: PadRCSPPacket
         if reconnectingLoader {
             packet=try s.resumeAfterReconnect(samePeer:chosen?.identifier == boundLoaderPeer && boundLoaderPeer != nil)
@@ -180,8 +214,19 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     }
     private func pump(){
         guard writing,let p=chosen,let c=otaWrite,p.state == .connected else{return}
-        if c.properties.contains(.write){if !inFlight && !outgoing.isEmpty {inFlight=true;p.writeValue(outgoing.removeFirst(),for:c,type:.withResponse)}}
-        else {while !outgoing.isEmpty && p.canSendWriteWithoutResponse {p.writeValue(outgoing.removeFirst(),for:c,type:.withoutResponse)}}
+        if c.properties.contains(.write){
+            if !inFlight && !outgoing.isEmpty {
+                inFlight=true;let d=outgoing.removeFirst()
+                if pairing != nil {pairingTxCount += 1;note("AE01 pairing chunk submitted: \(d.count) bytes (with response)")}
+                p.writeValue(d,for:c,type:.withResponse)
+            }
+        } else {
+            while !outgoing.isEmpty && p.canSendWriteWithoutResponse {
+                let d=outgoing.removeFirst()
+                if pairing != nil {pairingTxCount += 1;note("AE01 pairing chunk submitted: \(d.count) bytes (without response)")}
+                p.writeValue(d,for:c,type:.withoutResponse)
+            }
+        }
     }
     func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral){if chosen === peripheral{pump()}}
     private func receiveOTA(_ data:Data) {
@@ -257,7 +302,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     }
     private func finishTopology(_ s:RCSPInstallSession) {
         timeout?.cancel();timeout=nil;session=nil;outgoing=[];inFlight=false;decoder=PadRCSPDecoder()
-        topology=s.applicationTopology;topologyText=s.topologyDescription
+        topology=s.applicationTopology;topologyText=s.topologyDescription;nextRCSPSequence=s.nextCommandSequence
         probingTopology=false;writing=false
         status="Validation complete. Read-only topology: \(s.topologyDescription). No update command sent."
         note(status)
@@ -337,6 +382,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     }
     private func resetServices() {
         pairing=nil;pairingGeneration += 1;pairingChallengeSent=false;pairingStatus="Not paired";topology=nil;topologyText="Not validated";authorized=false
+        probeSubscription = .idle;waitingForControlRelease=false;probePairAttempts=0;pairingRxCount=0;pairingTxCount=0;verifiedPeer=nil;nextRCSPSequence=0
         controlWrite = nil; controlNotify = nil; pendingServices = []; waitingForIdentity = false; identityBytes = []; canReadIdentity = false; rcspAvailable = false; rcspWrite = false; rcspNotify = false; otaWrite=nil; otaNotify=nil
     }
     func stop() {
@@ -363,6 +409,12 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         }
         if writing,session?.stage == .rebootRequested {endWrite("Device reported successful verification and disconnected for restart. Rescan the same device and read its new identity; installation not yet independently verified.");return}
         failed(error?.localizedDescription ?? "BLE disconnected")
+    }
+    func peripheral(_ peripheral:CBPeripheral,didModifyServices invalidatedServices:[CBService]) {
+        guard chosen === peripheral else{return}
+        if invalidatedServices.contains(where:{[ "AE00","AE40" ].contains(short($0.uuid))}) {
+            failed("Selected peer changed SINCO/RCSP services; validation invalidated.")
+        }
     }
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard chosen === peripheral else { return }
@@ -423,8 +475,40 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         guard chosen === peripheral else{return}
+        if characteristic === controlNotify, waitingForControlRelease {
+            if let e=error {failed("SINCO notification release failed: \(e.localizedDescription)");return}
+            guard !characteristic.isNotifying else {failed("SINCO notification release not confirmed");return}
+            waitingForControlRelease=false;timeout?.cancel()
+            note("AE42 SINCO notification release confirmed")
+            guard canProbeTopology else {failed("Normal SINCO identity or RCSP topology probe unavailable.");return}
+            probeTopology();return
+        }
+        if !writing,characteristic === otaNotify,verifiedPeer != nil {
+            if error != nil || !characteristic.isNotifying {failed("Validated RCSP subscription lost; reconnect and validate.")}
+            return
+        }
         if writing, characteristic === otaNotify {
             if let error=error {endWrite(error.localizedDescription);return}
+            if probingTopology {
+                switch probeSubscription {
+                case .disabling:
+                    guard !characteristic.isNotifying else {endWrite("AE02 notification disable not confirmed");return}
+                    note("AE02 disabled; requesting fresh subscription")
+                    probeSubscription = .enabling;peripheral.setNotifyValue(true,for:characteristic);return
+                case .enabling:
+                    guard characteristic.isNotifying else {endWrite("AE02 notification enable not confirmed");return}
+                    probeSubscription = .idle;note("AE02 notification subscription confirmed; settling before pairing")
+                    let generation=pairingGeneration
+                    DispatchQueue.main.asyncAfter(deadline:.now()+0.75){[weak self] in
+                        guard let self=self,self.writing,self.probingTopology,self.pairingGeneration == generation,self.chosen === peripheral else{return}
+                        do {try self.beginPairing()} catch {self.endWrite(error.localizedDescription)}
+                    }
+                    return
+                case .idle:
+                    if !characteristic.isNotifying {endWrite("AE02 notifications lost during read-only probe")}
+                    return
+                }
+            }
             guard characteristic.isNotifying else{endWrite("RCSP notification subscription failed");return}
             do{try beginPairing()}catch{endWrite(error.localizedDescription)};return
         }
@@ -441,7 +525,17 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard chosen === peripheral else{return}
-        if writing, characteristic === otaNotify {if let e=error {endWrite(e.localizedDescription);return};if let data=characteristic.value{if pairing != nil {receivePairing(data)} else if pairingStatus == "Verified" {receiveOTA(data)} else {endWrite("Unexpected unpaired OTA notification")}};return}
+        if writing, characteristic === otaNotify {
+            if let e=error {endWrite(e.localizedDescription);return}
+            if let data=characteristic.value {
+                if probingTopology,pairing == nil,pairingStatus != "Verified" {
+                    note("AE02 notification before fresh pairing: \(data.count) bytes; not accepted as authentication")
+                } else if pairing != nil {receivePairing(data)}
+                else if pairingStatus == "Verified" {receiveOTA(data)}
+                else {endWrite("Unexpected unpaired OTA notification")}
+            }
+            return
+        }
         guard characteristic === controlNotify, waitingForIdentity else { return }
         if let error = error { failed(error.localizedDescription); return }
         guard let d = characteristic.value, d.count <= 256-identityBytes.count else { failed("Identity response exceeds limit"); return }
@@ -450,9 +544,16 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
             if let id = try WirelessIdentityProbe.parse(identityBytes) {
                 timeout?.cancel(); waitingForIdentity = false; identity = id; canReadIdentity = true
                 note("Verified SINCO identity: \(id)"); status = postRestartIdentity == id && postRestartPeer == peripheral.identifier ? "Expected restart identity observed; flash bytes not independently compared." : "Identity read successfully; choose an admitted FWSC."
-                peripheral.setNotifyValue(false,for:characteristic)
-                guard canProbeTopology else {failed("Normal SINCO identity or RCSP topology probe unavailable.");return}
-                probeTopology()
+                if characteristic.isNotifying {
+                    waitingForControlRelease=true
+                    status="Finishing SINCO identity notification subscription…"
+                    note("Requesting AE42 notification release before RCSP")
+                    deadline(6){[weak self] in self?.failed("SINCO notification release timed out; no RCSP commands sent.")}
+                    peripheral.setNotifyValue(false,for:characteristic)
+                } else {
+                    guard canProbeTopology else {failed("Normal SINCO identity or RCSP topology probe unavailable.");return}
+                    probeTopology()
+                }
             }
         } catch { failed(error.localizedDescription) }
     }

@@ -58,9 +58,10 @@ struct RCSPInstallSession {
     private var pending: PadRCSPPacket?
     private var transfer: PadRCSPTransfer?
     private var next: UInt8 = 0
-    init(ufw: [UInt8], profile: Profile = .bleDualBank) throws {
+    var nextCommandSequence: UInt8 { next }
+    init(ufw: [UInt8], profile: Profile = .bleDualBank, initialSequence: UInt8 = 0) throws {
         guard (profile == .bleProbe || !ufw.isEmpty), ufw.count <= 16*1024*1024 else { throw PadRCSPError("Invalid image extent") }
-        image = ufw; self.profile = profile
+        image = ufw; self.profile = profile; next = initialSequence
     }
     private mutating func command(_ op: UInt8,_ data: [UInt8] = []) -> PadRCSPPacket {
         let packet = PadRCSPPacket.cmd(op,next,data);next &+= 1;pending = packet;return packet
