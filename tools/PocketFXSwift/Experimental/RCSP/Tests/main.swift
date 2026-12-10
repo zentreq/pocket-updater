@@ -121,6 +121,19 @@ must(block == [.response(req(8,16),Array(image[8..<24]))],"loader bytes exact")
 let lEnd=try sb.receive(req(0,0))
 let route=try sb.receive(.response(lEnd[1],[128]))
 must(route.count == 1 && route[0].opcode == 0x0b && route[0].payload == [0,0],"BLE route after loader")
+// Hardware 0.3.23: E6=0x80 followed by matching status-zero 0B with no result byte.
+var legacy=sb
+let legacyAck=try legacy.receive(.response(route[0],[]))
+must(legacyAck.isEmpty && legacy.stage == .awaitingReconnect && legacy.routeResult == 0,"legacy status-only route uses original UUID")
+var legacyForeign=legacy
+reject {_=try legacyForeign.resumeAfterReconnect(samePeer:false)}
+let legacyQuery=try legacy.resumeAfterReconnect(samePeer:true)
+reject {_=try legacy.receive(.response(legacyQuery,[3,8,0,1,2,9,0]))}
+var invalidRoute=sb
+reject {_=try invalidRoute.receive(.response(route[0],[0,0]))}
+var nonzeroRoute=sb
+let badRoute=PadRCSPPacket(command:false,responseRequired:false,opcode:route[0].opcode,sequence:route[0].sequence,status:1,payload:[])
+reject {_=try nonzeroRoute.receive(badRoute)}
 let ack=try sb.receive(.response(route[0],[0]))
 must(ack.isEmpty && sb.stage == .awaitingReconnect,"wait for reconnect; no data")
 var foreign=sb

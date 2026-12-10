@@ -237,6 +237,9 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
                 if s.stage == .rebootRequested {continue}
                 note(String(format:"RX RCSP %02X seq=%d status=%d payload=%d",packet.opcode,packet.sequence,Int(packet.status ?? 255),packet.payload.count))
                 if s.stage == .features || s.stage == .reconnectFeatures { note("Target info raw: " + packet.payload.map { String(format:"%02x",$0) }.joined(separator:" ")) }
+                if !packet.command && [UInt8(0xe1),0xe2,0xe3,0xe6,0x0b].contains(packet.opcode) {
+                    note(String(format:"RCSP %02X result bytes: %@",packet.opcode,packet.payload.isEmpty ? "(empty)" : packet.payload.map { String(format:"%02x",$0) }.joined(separator:" ")))
+                }
                 let replies=try s.receive(packet);session=s
                 if s.stage == .topologyRead {
                     finishTopology(s);return

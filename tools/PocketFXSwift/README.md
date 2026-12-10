@@ -1,3 +1,7 @@
+# 0.3.24 — Legacy loader route acknowledgement (build 36)
+
+Recognize a matching status-zero RCSP 0B response with no result byte as legacy reconnect (result 0), consistent with the pinned Jieli SDK ResponseResult parser default. Reconnect only to the original peripheral UUID; require fresh pairing and mandatory-loader topology before firmware transfer. Nonzero status, malformed result, different peer or ordinary application topology still fail. Log control response bytes. No automatic resume of interrupted sessions; no hardware completion claim.
+
 # 0.3.23 — Retain verified Bluetooth session (build 35)
 
 Physical 0.3.22 test: system-connected STARRYPAD MINI discovery, GATT and SINCO identity succeeded; pairing timed out. On advertisement discovery, authentication and target topology succeeded, but installation triggered a second pairing reset and timed out. No eligibility or transfer occurred. Reuse verified authentication only on the same still-connected UUID and live AE02 subscription, continue RCSP sequence, and recheck topology before device-side eligibility. Disconnect, service invalidation or loader reconnect invalidates authentication; loader requires fresh pairing. Serialize AE42 unsubscribe and AE02 subscription; retry wholly silent read-only pairing once on the same peer with fresh challenge. No retry on invalid response or during writing; no unauthenticated fallback. Hardware verification remains pending.

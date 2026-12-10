@@ -154,9 +154,14 @@ struct RCSPInstallSession {
             }
             stage = .entering;return [command(0xe3)]
         case .route:
-            guard p.payload == [0] || p.payload == [1] else { throw PadRCSPError("Device refused BLE loader route") }
-            guard p.payload[0] == 0 || reconnectAddress != nil else {throw PadRCSPError("Device requested MAC reconnect but original BLE address is unavailable")}
-            routeResult = p.payload[0]; stage = .awaitingReconnect; return []
+            // Public Jieli RCSP 2.2.0 CmdChangeCommunicationWay uses ResponseResult,
+            // initialized to zero and overridden only when a result byte is present.
+            // A successful status-only legacy response therefore requests UUID reconnect.
+            // The common guard above still requires matching opcode/SN and status zero.
+            guard p.payload.isEmpty || p.payload == [0] || p.payload == [1] else { throw PadRCSPError("Unexpected BLE loader route result") }
+            let result = p.payload.first ?? 0
+            guard result == 0 || reconnectAddress != nil else {throw PadRCSPError("Device requested MAC reconnect but original BLE address is unavailable")}
+            routeResult = result; stage = .awaitingReconnect; return []
         case .reconnectFeatures:
             let attrs = try Self.attributes(p.payload)
             topologyDescription = Self.describeTopology(attrs)

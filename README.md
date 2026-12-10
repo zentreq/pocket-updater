@@ -2,7 +2,7 @@
 
 Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
-**Current version: 0.3.23 (persistent authenticated Bluetooth session).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
+**Current version: 0.3.24 (legacy loader route compatibility).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
 
 ## Features
 
@@ -22,6 +22,8 @@ The public GitHub Actions workflow builds and tests the native app, retains the 
 GPL-3.0-only for the updater. Third-party notices and build-time dependencies are retained in the source and application bundle. Firmware is obtained separately by the user. No proprietary device firmware or private research archives are included in this repository.
 
 ## Experimental Bluetooth cross-model research
+
+0.3.24 accepts legacy status-only successful RCSP 0B route replies in line with the pinned Jieli SDK. Original UUID, fresh authentication and mandatory loader topology are required before continuing. Hardware loader reconnect remains unverified.
 
 0.3.23 retains verified hash-pair authentication on the unchanged live connection between preflight and installation, rechecking topology before eligibility; every new connection including loader handoff still requires fresh pairing. The read-only probe serializes SINCO/RCSP notification subscriptions and retries a wholly silent peer once. No unauthenticated fallback. Hardware validation pending.
 
