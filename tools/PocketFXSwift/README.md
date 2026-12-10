@@ -1,3 +1,7 @@
+# 0.3.29 — Compact mandatory loader response (build 41)
+
+Official Pocket V100 cross-model hardware attempt in 0.3.28 reached bound loader reconnect and fresh HashPair, then returned only SDK type 2, mandatory flag 1 and original EDR in reverse byte order. Accept this exact compact legacy profile only after a bound authenticated single-bank handoff, with original EDR equality in either observed byte order. Explicit contradictory bank topology, missing EDR, wrong SDK and nonmandatory state remain rejected. Initial admission unchanged. E3 success and full transfer not yet hardware verified. V100 is not a validated same-model package for Donner.
+
 # 0.3.28 — Legacy EDR loader binding (build 40)
 
 0.3.27 hardware test: automatic forget, authentication, E2=00, E6=80, route 0 and disconnect succeeded; 3,419 advertisement callbacks, zero bound candidates or connection attempts. The pinned public Jieli OTA SDK also recognizes legacy manufacturer advertisements using the original EDR address. Request RCSP attribute 2 alongside attribute 17; retain the authenticated address and match exact D6 05 manufacturer EDR field. No name-only match, no weaker authentication, no write before mandatory loader topology. Bounded vendor/identity diagnostics. Actual loader advertisement and EDR support remain unverified.

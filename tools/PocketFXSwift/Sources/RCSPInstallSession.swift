@@ -184,12 +184,28 @@ struct RCSPInstallSession {
         case .reconnectFeatures:
             let attrs = try Self.attributes(p.payload)
             topologyDescription = Self.describeTopology(attrs)
-            guard profile == .bleSingleBank, resumed, let banks=attrs[8], banks.count >= 2,
-                  banks[0] == 0, banks[1] == 0, attrs[9]?.first == 1 else {
-                throw PadRCSPError("Same UUID did not report mandatory single-bank loader; no firmware data sent")
+            guard profile == .bleSingleBank,resumed,attrs[9]?.first == 1 else {
+                throw PadRCSPError("Bound peer did not report mandatory update; no firmware data sent")
             }
+            // Jieli OTA 2.2.0 onDeviceInit resumes on mandatoryUpgradeFlag.
+            // Hardware 0.3.28: SDK 2 loader reports only 06=02, 09=01,
+            // and six-byte EDR attribute 02 in reverse application byte order.
+            // Admit this narrow compact response only after an already bound,
+            // freshly authenticated single-bank handoff; never infer bank mode
+            // from a missing attribute on initial application admission.
+            let explicitBanks=attrs[8]
+            let full=explicitBanks.map{$0.count >= 2 && $0[0] == 0 && $0[1] == 0} ?? false
+            let observedEDR=Self.edrAddress(attrs)
+            let compact:Bool
+            if routeResult == 0,explicitBanks == nil,attrs[6] == [2],attrs[9] == [1],
+               Set(attrs.keys) == Set([UInt8(2),6,9]),attrs[2]?.count == 6,
+               let expected=reconnectEDRAddress,let observed=observedEDR {
+                compact = observed == expected || observed == Array(expected.reversed())
+            } else {compact=false}
+            guard full || compact else {throw PadRCSPError("Bound peer did not report supported mandatory loader profile; no firmware data sent")}
             if let expected=reconnectAddress,let observed=Self.address(attrs),observed != expected {throw PadRCSPError("Reconnected loader returned a different BLE address")}
-            if let expected=reconnectEDRAddress,let observed=Self.edrAddress(attrs),observed != expected {throw PadRCSPError("Reconnected loader returned a different EDR address")}
+            if !compact,let expected=reconnectEDRAddress,let observed=observedEDR,observed != expected {throw PadRCSPError("Reconnected loader returned a different EDR address")}
+            if compact {topologyDescription="Mandatory compact SDK 2 loader; original EDR verified (including observed byte-order variant)"}
             stage = .entering; return [command(0xe3)]
         case .entering:
             guard p.payload == [0] else { throw PadRCSPError("Device refused update mode") }

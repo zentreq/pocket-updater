@@ -48,14 +48,14 @@ jobs:
           import pathlib, plistlib
           app = pathlib.Path("build/Pocket Updater.app")
           info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
-          assert info["CFBundleShortVersionString"] == "0.3.28"
-          assert info["CFBundleVersion"] == "40"
+          assert info["CFBundleShortVersionString"] == "0.3.29"
+          assert info["CFBundleVersion"] == "41"
           assert info["CFBundleIconFile"] == "AppIcon"
           assert (app / "Contents/Resources/AppIcon.icns").stat().st_size > 0
           for name in ["PocketFX", "PocketFXBackup", "PocketFM1Backup", "PocketFM1Restore"]:
               assert (app / "Contents/MacOS" / name).is_file()
           PY
-          zip="build/Pocket-Updater-0.3.28-Experimental-$(uname -m).zip"
+          zip="build/Pocket-Updater-0.3.29-Experimental-$(uname -m).zip"
           ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
           shasum -a 256 "$zip" > "$zip.sha256"
           unzip -tq "$zip"
@@ -64,7 +64,7 @@ jobs:
           python3 - <<'PY'
           import os, pathlib, subprocess
           env = dict(os.environ)
-          env["POCKETFX_UI_SNAPSHOT"] = str(pathlib.Path("build/Pocket-Updater-0.3.28.png").resolve())
+          env["POCKETFX_UI_SNAPSHOT"] = str(pathlib.Path("build/Pocket-Updater-0.3.29.png").resolve())
           env["POCKETFX_UI_FIRMWARE_FIXTURE"] = str(pathlib.Path("build/fixtures/fomajam-bt-0.1.12.fwsc").resolve())
           env["POCKETFX_UI_FIRMWARE_SHA"] = "sha256:8821af5045646b35e671ae328d8e94dfa6f4ffa885c8e392a03532de47e32852"
           subprocess.run(["build/Pocket Updater.app/Contents/MacOS/PocketFX", "--smoke-test"], env=env, timeout=30, check=True)
@@ -73,10 +73,10 @@ jobs:
       - name: Upload compiled macOS app
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Pocket-Updater-0.3.28-Experimental
+          name: Pocket-Updater-0.3.29-Experimental
           path: |
-            tools/PocketFXSwift/build/Pocket-Updater-0.3.28-Experimental-*.zip
-            tools/PocketFXSwift/build/Pocket-Updater-0.3.28-Experimental-*.zip.sha256
-            tools/PocketFXSwift/build/Pocket-Updater-0.3.28.png
+            tools/PocketFXSwift/build/Pocket-Updater-0.3.29-Experimental-*.zip
+            tools/PocketFXSwift/build/Pocket-Updater-0.3.29-Experimental-*.zip.sha256
+            tools/PocketFXSwift/build/Pocket-Updater-0.3.29.png
           if-no-files-found: error
           retention-days: 14

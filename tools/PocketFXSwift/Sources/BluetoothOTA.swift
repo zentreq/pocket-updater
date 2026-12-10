@@ -291,7 +291,9 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
                 if !packet.command && [UInt8(0xe1),0xe2,0xe3,0xe6,0x0b].contains(packet.opcode) {
                     note(String(format:"RCSP %02X result bytes: %@",packet.opcode,packet.payload.isEmpty ? "(empty)" : packet.payload.map { String(format:"%02x",$0) }.joined(separator:" ")))
                 }
+                let wasLoaderFeatures=s.stage == .reconnectFeatures
                 let replies=try s.receive(packet);session=s
+                if wasLoaderFeatures && s.stage == .entering {note("Validated bound loader: \(s.topologyDescription)")}
                 if s.stage == .topologyRead {
                     finishTopology(s);return
                 }
