@@ -106,6 +106,9 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     private var originalOTAAddress: String?
     private var loaderScanRefresh = 0
     private var loaderAdvertisementCount = 0
+    private var loaderDiagnosticPeers = Set<UUID>()
+    private var loaderVendorCount = 0
+    private var loaderRejectedBindings = 0
     private var loaderAttemptConnected = false
     private var boundLoaderPeer: UUID?
     private var loaderScanning = false
@@ -298,7 +301,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
                     guard outgoing.isEmpty,let p=chosen,let c=central,p.identifier == originalOTAPeer else { throw PadRCSPError("Cannot bind loader handoff to original BLE UUID") }
                     boundLoaderPeer=nil
                     reconnectingLoader=true;reconnectAttempts=0;reconnectGeneration += 1
-                    loaderScanRefresh=0;loaderAdvertisementCount=0;loaderAttemptConnected=false
+                    loaderScanRefresh=0;loaderAdvertisementCount=0;loaderAttemptConnected=false;loaderDiagnosticPeers=[];loaderVendorCount=0;loaderRejectedBindings=0
                     reconnectDeadline=min(totalDeadline,ProcessInfo.processInfo.systemUptime+85)
                     note("Loader route acknowledged: \(s.routeResult ?? 255). Waiting for fresh advertisement bound by \(s.routeResult == 1 ? "ATOLJ address" : "original UUID or exact pre-update address").")
                     status="Waiting for original device's loader…"
@@ -335,7 +338,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         loaderCandidates=[:];loaderScanning=true;reconnectGeneration += 1
         let generation=reconnectGeneration
         status="Scanning for original device's loader…"
-        note("Loader scan: route=\(route), original UUID=\(original.uuidString), pre-update address resolved=\(originalOTAAddress != nil)")
+        note("Loader scan: route=\(route), original UUID=\(original.uuidString), pre-update address resolved=\(originalOTAAddress != nil), RCSP EDR address available=\(session?.reconnectEDRAddress != nil), RCSP BLE address available=\(session?.reconnectAddress != nil)")
         c.stopScan();c.scanForPeripherals(withServices:nil,options:[CBCentralManagerScanOptionAllowDuplicatesKey:true])
         refreshLoaderScan(generation)
     }
@@ -344,7 +347,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
             guard let self=self,self.writing,self.reconnectingLoader,self.loaderScanning,self.reconnectGeneration == generation,let c=self.central,
                   ProcessInfo.processInfo.systemUptime < self.reconnectDeadline else{return}
             self.loaderScanRefresh += 1
-            self.note("Loader scan refresh \(self.loaderScanRefresh); advertisements=\(self.loaderAdvertisementCount), bound candidates=\(self.loaderCandidates.count)")
+            self.note("Loader scan refresh \(self.loaderScanRefresh); advertisements=\(self.loaderAdvertisementCount), bound candidates=\(self.loaderCandidates.count), vendor callbacks=\(self.loaderVendorCount), rejected bound callbacks=\(self.loaderRejectedBindings)")
             c.stopScan();c.scanForPeripherals(withServices:nil,options:[CBCentralManagerScanOptionAllowDuplicatesKey:true])
             self.refreshLoaderScan(generation)
         }
@@ -355,14 +358,24 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         let observed=resolvedAddress(p,c)
         let uuidMatch=p.identifier == original
         let addressMatch=originalOTAAddress != nil && observed == originalOTAAddress
-        let manufacturer=(advertisement[CBAdvertisementDataManufacturerDataKey] as? Data).flatMap{RCSPInstallSession.loaderAddress(Array($0))}
+        let bytes=(advertisement[CBAdvertisementDataManufacturerDataKey] as? Data).map{Array($0)} ?? []
+        let manufacturer=RCSPInstallSession.loaderAddress(bytes)
         let markerMatch=session?.reconnectAddress != nil && manufacturer == session?.reconnectAddress
-        guard route == 1 ? markerMatch : (addressMatch || (uuidMatch && (observed == nil || originalOTAAddress == nil))) else{return}
-        guard p.state == .disconnected else{return}
+        let legacyEDR=RCSPInstallSession.legacyLoaderEDR(bytes)
+        let edrMatch=session?.reconnectEDRAddress != nil && legacyEDR == session?.reconnectEDRAddress
+        let vendor=bytes.prefix(2).elementsEqual([UInt8(0xd6),0x05])
+        let ids=(advertisement[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []).map(short)
+        if vendor {loaderVendorCount += 1}
+        let bound=route == 1 ? markerMatch : (edrMatch || addressMatch || (uuidMatch && (observed == nil || originalOTAAddress == nil)))
+        if !bound && (uuidMatch || addressMatch || edrMatch || markerMatch) {loaderRejectedBindings += 1}
+        if (vendor || uuidMatch || addressMatch || markerMatch || ids.contains("AE00")),loaderDiagnosticPeers.count < 24,loaderDiagnosticPeers.insert(p.identifier).inserted {
+            note("Loader observation: vendor=\(vendor), services=\(ids.joined(separator:",")), manufacturer bytes=\(bytes.count), legacy EDR present=\(legacyEDR != nil), ATOLJ present=\(manufacturer != nil), UUID match=\(uuidMatch), address match=\(addressMatch), EDR match=\(edrMatch), ATOLJ match=\(markerMatch), state=\(p.state.rawValue), accepted binding=\(bound)")
+        }
+        guard bound,p.state == .disconnected else{return}
         let first=loaderCandidates.isEmpty;loaderCandidates[p.identifier]=p
         guard loaderCandidates.count == 1 else {endWrite("Ambiguous loader binding: multiple peers matched; no firmware data sent");return}
         guard first else{return}
-        note("Bound loader advertisement: UUID match=\(uuidMatch), exact address match=\(addressMatch), ATOLJ match=\(markerMatch)")
+        note("Bound loader advertisement: UUID match=\(uuidMatch), exact address match=\(addressMatch), EDR match=\(edrMatch), ATOLJ match=\(markerMatch)")
         let generation=reconnectGeneration
         DispatchQueue.main.asyncAfter(deadline:.now()+1.0){[weak self] in
             guard let self=self,self.writing,self.loaderScanning,self.reconnectGeneration == generation,self.loaderCandidates.count == 1,

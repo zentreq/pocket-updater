@@ -13,10 +13,28 @@ struct RCSPInstallSession {
     private var resumed = false
     private(set) var routeResult: UInt8?
     private(set) var reconnectAddress: [UInt8]?
+    private(set) var reconnectEDRAddress: [UInt8]?
     // Attribute 17 (0x11): BLE-only flag then six address bytes, public SDK.
     static func address(_ attrs: [UInt8:[UInt8]]) -> [UInt8]? {
         guard let a=attrs[17], a.count >= 7 else {return nil}
         let mac=Array(a[1..<7]);guard !mac.allSatisfy({$0 == 0}), !mac.allSatisfy({$0 == 255}) else {return nil}
+        return mac
+    }
+    // Jieli RCSP target-info attribute 2: six EDR address bytes, then optional flags.
+    static func edrAddress(_ attrs:[UInt8:[UInt8]]) -> [UInt8]? {
+        guard let a=attrs[2],a.count >= 6 else{return nil}
+        let mac=Array(a.prefix(6))
+        guard !mac.allSatisfy({$0 == 0}),!mac.allSatisfy({$0 == 255}) else{return nil}
+        return mac
+    }
+    // Public Jieli OTA 2.2.0 legacy matching: D6 05 company identifier
+    // starts seven bytes before the original EDR address. CoreBluetooth
+    // manufacturer data excludes the AD length/type but includes company ID.
+    static func legacyLoaderEDR(_ manufacturer:[UInt8]) -> [UInt8]? {
+        guard manufacturer.count >= 13,manufacturer.count <= 256,
+              manufacturer.prefix(2).elementsEqual([UInt8(0xd6),0x05]) else{return nil}
+        let mac=Array(manufacturer[7..<13])
+        guard !mac.allSatisfy({$0 == 0}),!mac.allSatisfy({$0 == 255}) else{return nil}
         return mac
     }
     // SincoOTA 2.0.0 SDK advert parser: ATOLJ marker, skip one byte,
@@ -30,8 +48,9 @@ struct RCSPInstallSession {
         return Array(manufacturer[(i+6)..<(i+12)].reversed())
     }
     private var targetInfoPayload: [UInt8] {
-        // Request attribute 17 as well as existing version/topology/MTU; native iOS platform=1.
-        profile == .bleSingleBank || profile == .bleProbe ? [0,2,0x23,0x60,1] : [0,0,0x23,0x60,2]
+        // Request attributes 2 (EDR) and 17 (BLE) for identity-bound handoff.
+        // Leave USB and dual-bank masks unchanged.
+        profile == .bleSingleBank || profile == .bleProbe ? [0,2,0x23,0x64,1] : [0,0,0x23,0x60,2]
     }
     enum ApplicationTopology: Equatable { case dualBank, singleBank, unsupported }
     private(set) var applicationTopology: ApplicationTopology = .unsupported
@@ -137,7 +156,7 @@ struct RCSPInstallSession {
                 guard banks[0] == 0, banks[1] == 0, mandatory == 1 else { throw PadRCSPError("Not USB mandatory loader") }
             case .bleSingleBank:
                 guard banks[0] == 0, banks[1] <= 1, mandatory == 0 else { throw PadRCSPError("Not a normal single-bank application; no eligibility sent") }
-                needsLoader = banks[1] == 1; reconnectAddress = Self.address(attrs)
+                needsLoader = banks[1] == 1; reconnectAddress = Self.address(attrs);reconnectEDRAddress=Self.edrAddress(attrs)
             case .bleProbe: throw PadRCSPError("Unexpected probe state")
             }
             stage = .fileInfo;return [command(0xe1)]
@@ -170,6 +189,7 @@ struct RCSPInstallSession {
                 throw PadRCSPError("Same UUID did not report mandatory single-bank loader; no firmware data sent")
             }
             if let expected=reconnectAddress,let observed=Self.address(attrs),observed != expected {throw PadRCSPError("Reconnected loader returned a different BLE address")}
+            if let expected=reconnectEDRAddress,let observed=Self.edrAddress(attrs),observed != expected {throw PadRCSPError("Reconnected loader returned a different EDR address")}
             stage = .entering; return [command(0xe3)]
         case .entering:
             guard p.payload == [0] else { throw PadRCSPError("Device refused update mode") }

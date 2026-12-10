@@ -1,3 +1,7 @@
+# 0.3.28 — Legacy EDR loader binding (build 40)
+
+0.3.27 hardware test: automatic forget, authentication, E2=00, E6=80, route 0 and disconnect succeeded; 3,419 advertisement callbacks, zero bound candidates or connection attempts. The pinned public Jieli OTA SDK also recognizes legacy manufacturer advertisements using the original EDR address. Request RCSP attribute 2 alongside attribute 17; retain the authenticated address and match exact D6 05 manufacturer EDR field. No name-only match, no weaker authentication, no write before mandatory loader topology. Bounded vendor/identity diagnostics. Actual loader advertisement and EDR support remain unverified.
+
 # 0.3.27 — Bound loader rediscovery (build 39)
 
 Hardware 0.3.25: automatic forget succeeded on second attempt; E2=00, E6=80, 0B status zero empty payload accepted; first loader reconnect timed out. Scan for a fresh advertisement after route acknowledgement instead of connecting only to stale peripheral object. Legacy route requires original UUID without conflicting address or exact pre-update address; newer route still requires ATOLJ address. Offline fallback, bounded attempts, scan refresh and diagnostic logging; no name-only matching, no forget during loader handoff, no eligibility or main firmware data until fresh authentication and mandatory loader topology. Hardware validation pending.

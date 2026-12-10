@@ -156,6 +156,22 @@ var (direct,directRoute)=try prepareSingle(0)
 must(directRoute.count == 1 && directRoute[0].opcode == 0x0b,"existing loader route")
 reject {_=try direct.receive(.response(directRoute[0],[1]))}
 let mac:[UInt8]=[1,2,3,4,5,6]
+must(RCSPInstallSession.edrAddress([2:mac+[1,0]]) == mac,"EDR target attribute")
+must(RCSPInstallSession.edrAddress([2:[0,0,0,0,0,0]]) == nil,"placeholder EDR rejected")
+let legacyManufacturer:[UInt8]=[0xd6,0x05,0,0,0,0,0]+mac
+must(RCSPInstallSession.legacyLoaderEDR(legacyManufacturer) == mac,"legacy vendor EDR advertisement")
+must(RCSPInstallSession.legacyLoaderEDR(Array(legacyManufacturer.dropLast())) == nil,"truncated legacy EDR rejected")
+must(RCSPInstallSession.legacyLoaderEDR([0,0]+Array(legacyManufacturer.dropFirst(2))) == nil,"wrong company rejected")
+var edrSession=try RCSPInstallSession(ufw:image,profile:.bleSingleBank)
+let edrQuery=try edrSession.begin()
+must(edrQuery.payload == [0,2,0x23,0x64,1],"request original EDR and BLE addresses")
+let edrInfo=try edrSession.receive(.response(edrQuery,[3,8,0,0,2,9,0,7,2]+mac))
+must(edrSession.reconnectEDRAddress == mac,"retain original EDR from authenticated device")
+let edrEligible=try edrSession.receive(.response(edrInfo[0],[0,0,0,0,0,0]))
+let edrRoute=try edrSession.receive(.response(edrEligible[0],[0]))
+_=try edrSession.receive(.response(edrRoute[0],[]))
+let edrReconnect=try edrSession.resumeAfterReconnect(samePeer:true)
+reject {_=try edrSession.receive(.response(edrReconnect,[3,8,0,0,2,9,1,7,2]+Array(mac.reversed())))}
 let marker:[UInt8]=[0x41,0x54,0x4f,0x4c,0x4a]
 let adv:[UInt8]=[0x34,0x12]+marker+[0x77]+Array(mac.reversed())
 must(RCSPInstallSession.loaderAddress(adv) == mac,"vendor ATOLJ address reversal")
