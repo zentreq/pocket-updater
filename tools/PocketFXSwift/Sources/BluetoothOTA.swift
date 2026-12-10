@@ -103,6 +103,10 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     @Published var crossModel = false { didSet { if crossModel != oldValue { authorized=false } } }
     @Published var singleBank = false { didSet { if singleBank != oldValue { authorized=false } } }
     private var originalOTAPeer: UUID?
+    private var originalOTAAddress: String?
+    private var loaderScanRefresh = 0
+    private var loaderAdvertisementCount = 0
+    private var loaderAttemptConnected = false
     private var boundLoaderPeer: UUID?
     private var loaderScanning = false
     private var loaderCandidates = [UUID:CBPeripheral]()
@@ -154,7 +158,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         guard confirmed,canInstall,let f=selectedFile,let p=chosen,let n=otaNotify else {finished("BLE preflight incomplete");return}
         do {
             try PadWriteAdmission.check(f.info,sha:f.sha,live:identity,experimentalConfirmed:confirmed,crossModelConfirmed:crossModel)
-            probingTopology=false; note("Host admission: \(identity) -> \(f.info.identity), cross-model=\(crossModel), SHA-256 \(f.sha)"); originalOTAPeer=p.identifier; boundLoaderPeer=nil; loaderScanning=false; loaderCandidates=[:]; reconnectingLoader=false; reconnectAttempts=0; reconnectGeneration += 1; session=try RCSPInstallSession(ufw:f.info.ufw,profile:singleBank ? .bleSingleBank : .bleDualBank, initialSequence:nextRCSPSequence); decoder=PadRCSPDecoder();outgoing=[];inFlight=false
+            probingTopology=false; note("Host admission: \(identity) -> \(f.info.identity), cross-model=\(crossModel), SHA-256 \(f.sha)"); originalOTAPeer=p.identifier; originalOTAAddress=central.flatMap{resolvedAddress(p,$0)}; boundLoaderPeer=nil; loaderScanning=false; loaderCandidates=[:]; reconnectingLoader=false; reconnectAttempts=0; reconnectGeneration += 1; session=try RCSPInstallSession(ufw:f.info.ufw,profile:singleBank ? .bleSingleBank : .bleDualBank, initialSequence:nextRCSPSequence); decoder=PadRCSPDecoder();outgoing=[];inFlight=false
             completion=finished;writing=true;writeProgress=0;totalDeadline=ProcessInfo.processInfo.systemUptime+600
             guard n.isNotifying, verifiedPeer == p.identifier, p.state == .connected else {throw PadRCSPError("Validated RCSP connection changed; reconnect and validate before installing")}
             note("Reusing verified Jieli authentication on unchanged connected UUID; no second reset. Rechecking target topology before eligibility.")
@@ -292,13 +296,25 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
                 writeProgress=s.progress;status="BLE RCSP: \(s.stage)";writeTimeout()
                 if s.stage == .awaitingReconnect {
                     guard outgoing.isEmpty,let p=chosen,let c=central,p.identifier == originalOTAPeer else { throw PadRCSPError("Cannot bind loader handoff to original BLE UUID") }
-                    boundLoaderPeer=s.routeResult == 0 ? p.identifier : nil
-                    reconnectingLoader=true; reconnectAttempts=0; reconnectGeneration += 1
-                    reconnectDeadline=min(totalDeadline,ProcessInfo.processInfo.systemUptime+60)
-                    note("Loader route acknowledged: \(s.routeResult ?? 255). Binding reconnect by \(s.routeResult == 1 ? "ATOLJ address" : "original UUID").")
+                    boundLoaderPeer=nil
+                    reconnectingLoader=true;reconnectAttempts=0;reconnectGeneration += 1
+                    loaderScanRefresh=0;loaderAdvertisementCount=0;loaderAttemptConnected=false
+                    reconnectDeadline=min(totalDeadline,ProcessInfo.processInfo.systemUptime+85)
+                    note("Loader route acknowledged: \(s.routeResult ?? 255). Waiting for fresh advertisement bound by \(s.routeResult == 1 ? "ATOLJ address" : "original UUID or exact pre-update address").")
                     status="Waiting for original device's loader…"
-                    deadline(60){[weak self] in self?.endWrite("Loader reconnect timed out. Keep device powered; use the same firmware with vendor recovery.")}
+                    deadline(85){[weak self] in
+                        guard let self=self else{return}
+                        self.endWrite("Loader reconnect timed out (advertisements=\(self.loaderAdvertisementCount), attempts=\(self.reconnectAttempts)). Keep device powered; use the same firmware with vendor recovery.")
+                    }
+                    let generation=reconnectGeneration
                     c.cancelPeripheralConnection(p)
+                    // SDK has an offline-wait fallback; don't depend on a callback
+                    // from a shared CoreBluetooth connection.
+                    DispatchQueue.main.asyncAfter(deadline:.now()+6){[weak self] in
+                        guard let self=self,self.writing,self.reconnectingLoader,self.reconnectGeneration == generation else{return}
+                        self.note("Loader offline wait expired; starting bound discovery (old peripheral state=\(p.state.rawValue)).")
+                        self.scanForLoader()
+                    }
                     return
                 }
                 if s.stage == .loaderRequired {throw PadRCSPError("Unexpected loader handoff on this profile")}
@@ -310,41 +326,68 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         } catch {endWrite("Stopped: \(error.localizedDescription)")}
     }
     private func scanForLoader() {
-        guard reconnectingLoader,writing,session?.routeResult == 1,session?.reconnectAddress != nil,let c=central,c.state == .poweredOn,
-              ProcessInfo.processInfo.systemUptime < reconnectDeadline else {endWrite("Cannot scan for address-bound loader");return}
-        resetServices(); decoder=PadRCSPDecoder();outgoing=[];inFlight=false
+        guard reconnectingLoader,writing,let route=session?.routeResult,let original=originalOTAPeer,let c=central,c.state == .poweredOn,
+              route == 0 || (route == 1 && session?.reconnectAddress != nil),
+              ProcessInfo.processInfo.systemUptime < reconnectDeadline else {endWrite("Cannot scan for bound loader");return}
+        if let old=chosen {old.delegate=nil;if old.state != .disconnected {c.cancelPeripheralConnection(old)}}
+        chosen=nil;boundLoaderPeer=nil;loaderAttemptConnected=false
+        resetServices();decoder=PadRCSPDecoder();outgoing=[];inFlight=false
         loaderCandidates=[:];loaderScanning=true;reconnectGeneration += 1
-        status="Scanning for the original pad's ATOLJ loader advertisement…"
-        c.scanForPeripherals(withServices:nil,options:[CBCentralManagerScanOptionAllowDuplicatesKey:true])
+        let generation=reconnectGeneration
+        status="Scanning for original device's loader…"
+        note("Loader scan: route=\(route), original UUID=\(original.uuidString), pre-update address resolved=\(originalOTAAddress != nil)")
+        c.stopScan();c.scanForPeripherals(withServices:nil,options:[CBCentralManagerScanOptionAllowDuplicatesKey:true])
+        refreshLoaderScan(generation)
+    }
+    private func refreshLoaderScan(_ generation:Int) {
+        DispatchQueue.main.asyncAfter(deadline:.now()+8){[weak self] in
+            guard let self=self,self.writing,self.reconnectingLoader,self.loaderScanning,self.reconnectGeneration == generation,let c=self.central,
+                  ProcessInfo.processInfo.systemUptime < self.reconnectDeadline else{return}
+            self.loaderScanRefresh += 1
+            self.note("Loader scan refresh \(self.loaderScanRefresh); advertisements=\(self.loaderAdvertisementCount), bound candidates=\(self.loaderCandidates.count)")
+            c.stopScan();c.scanForPeripherals(withServices:nil,options:[CBCentralManagerScanOptionAllowDuplicatesKey:true])
+            self.refreshLoaderScan(generation)
+        }
     }
     private func matchLoader(_ p:CBPeripheral,_ advertisement:[String:Any]) {
-        guard loaderScanning,let mac=session?.reconnectAddress,let data=advertisement[CBAdvertisementDataManufacturerDataKey] as? Data,
-              RCSPInstallSession.loaderAddress(Array(data)) == mac else {return}
+        guard loaderScanning,let route=session?.routeResult,let original=originalOTAPeer,let c=central else{return}
+        loaderAdvertisementCount += 1
+        let observed=resolvedAddress(p,c)
+        let uuidMatch=p.identifier == original
+        let addressMatch=originalOTAAddress != nil && observed == originalOTAAddress
+        let manufacturer=(advertisement[CBAdvertisementDataManufacturerDataKey] as? Data).flatMap{RCSPInstallSession.loaderAddress(Array($0))}
+        let markerMatch=session?.reconnectAddress != nil && manufacturer == session?.reconnectAddress
+        guard route == 1 ? markerMatch : (addressMatch || (uuidMatch && (observed == nil || originalOTAAddress == nil))) else{return}
+        guard p.state == .disconnected else{return}
         let first=loaderCandidates.isEmpty;loaderCandidates[p.identifier]=p
-        guard loaderCandidates.count == 1 else {endWrite("Ambiguous loader address: multiple peers matched; no firmware data sent");return}
+        guard loaderCandidates.count == 1 else {endWrite("Ambiguous loader binding: multiple peers matched; no firmware data sent");return}
         guard first else{return}
+        note("Bound loader advertisement: UUID match=\(uuidMatch), exact address match=\(addressMatch), ATOLJ match=\(markerMatch)")
         let generation=reconnectGeneration
         DispatchQueue.main.asyncAfter(deadline:.now()+1.0){[weak self] in
             guard let self=self,self.writing,self.loaderScanning,self.reconnectGeneration == generation,self.loaderCandidates.count == 1,
                   let candidate=self.loaderCandidates.values.first else{return}
             self.central?.stopScan();self.loaderScanning=false;self.loaderCandidates=[:]
-            self.chosen?.delegate=nil;self.chosen=candidate;self.boundLoaderPeer=candidate.identifier
-            self.note("Matched loader manufacturer address; bound UUID \(candidate.identifier.uuidString)")
+            self.chosen=candidate;self.boundLoaderPeer=candidate.identifier
+            self.note("Matched fresh loader advertisement; bound UUID \(candidate.identifier.uuidString)")
             self.retryLoaderConnection(candidate)
         }
     }
     private func retryLoaderConnection(_ p: CBPeripheral) {
         guard reconnectingLoader,writing,p.identifier == boundLoaderPeer,let c=central,
-              c.state == .poweredOn, reconnectAttempts < 5,ProcessInfo.processInfo.systemUptime < reconnectDeadline else {
+              c.state == .poweredOn,reconnectAttempts < 5,ProcessInfo.processInfo.systemUptime < reconnectDeadline else {
             endWrite("Bound loader reconnect unavailable. Keep device powered; use vendor recovery with the same firmware.");return
         }
-        reconnectAttempts += 1; reconnectGeneration += 1; let generation=reconnectGeneration
-        resetServices(); decoder=PadRCSPDecoder(); outgoing=[]; inFlight=false
+        reconnectAttempts += 1;reconnectGeneration += 1;let generation=reconnectGeneration
+        loaderAttemptConnected=false
+        resetServices();decoder=PadRCSPDecoder();outgoing=[];inFlight=false
         note("Loader reconnect attempt \(reconnectAttempts) to \(p.identifier.uuidString)")
-        DispatchQueue.main.asyncAfter(deadline:.now()+1.5){[weak self] in
-            guard let self=self,self.writing,self.reconnectingLoader,self.reconnectGeneration == generation,
-                  self.chosen === p,p.state == .disconnected else{return}
-            p.delegate=self; c.connect(p,options:nil)
+        guard p.state == .disconnected else{scanForLoader();return}
+        p.delegate=self;c.connect(p,options:nil)
+        DispatchQueue.main.asyncAfter(deadline:.now()+10){[weak self] in
+            guard let self=self,self.writing,self.reconnectingLoader,self.reconnectGeneration == generation,self.chosen === p,!self.loaderAttemptConnected else{return}
+            self.note("Loader connection attempt expired; cancel and rescan.")
+            self.scanForLoader()
         }
     }
     private func finishTopology(_ s:RCSPInstallSession) {
@@ -360,7 +403,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         }
     }
     private func endWrite(_ message:String){
-        let callback=completion;completion=nil;pairing=nil;pairingGeneration += 1;pairingChallengeSent=false;writing=false;probingTopology=false;reconnectingLoader=false;reconnectGeneration += 1;originalOTAPeer=nil;boundLoaderPeer=nil;loaderScanning=false;loaderCandidates=[:];session=nil;outgoing=[];inFlight=false;stop();status=message;note(message);callback?(message)
+        let callback=completion;completion=nil;pairing=nil;pairingGeneration += 1;pairingChallengeSent=false;writing=false;probingTopology=false;reconnectingLoader=false;reconnectGeneration += 1;originalOTAPeer=nil;originalOTAAddress=nil;boundLoaderPeer=nil;loaderScanning=false;loaderCandidates=[:];session=nil;outgoing=[];inFlight=false;stop();status=message;note(message);callback?(message)
     }
     private func short(_ uuid: CBUUID) -> String {
         let s = uuid.uuidString.uppercased()
@@ -549,18 +592,22 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     func disconnect() { guard !writing else{return};stop(); status = "Disconnected." }
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard chosen === peripheral else { return }
+        if reconnectingLoader {
+            loaderAttemptConnected=true
+            note("Bound loader connected; discovering GATT services.")
+        }
         status = "Discovering GATT services…"; peripheral.discoverServices(nil)
     }
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         guard chosen === peripheral else { return }
-        if reconnectingLoader {note(error?.localizedDescription ?? "Loader connection failed");retryLoaderConnection(peripheral);return}
+        if reconnectingLoader {note(error?.localizedDescription ?? "Loader connection failed");scanForLoader();return}
         failed(error?.localizedDescription ?? "BLE connection failed")
     }
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard chosen === peripheral else { return }
         if reconnectingLoader,writing,session?.stage == .awaitingReconnect {
-            if session?.routeResult == 1 && boundLoaderPeer == nil {scanForLoader()} else {retryLoaderConnection(peripheral)}
-            return
+            note("Loader handoff disconnect observed.")
+            scanForLoader();return
         }
         if writing,session?.stage == .rebootRequested {endWrite("Device reported successful verification and disconnected for restart. Rescan the same device and read its new identity; installation not yet independently verified.");return}
         failed(error?.localizedDescription ?? "BLE disconnected")

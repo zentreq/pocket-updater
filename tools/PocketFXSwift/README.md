@@ -1,3 +1,7 @@
+# 0.3.27 — Bound loader rediscovery (build 39)
+
+Hardware 0.3.25: automatic forget succeeded on second attempt; E2=00, E6=80, 0B status zero empty payload accepted; first loader reconnect timed out. Scan for a fresh advertisement after route acknowledgement instead of connecting only to stale peripheral object. Legacy route requires original UUID without conflicting address or exact pre-update address; newer route still requires ATOLJ address. Offline fallback, bounded attempts, scan refresh and diagnostic logging; no name-only matching, no forget during loader handoff, no eligibility or main firmware data until fresh authentication and mandatory loader topology. Hardware validation pending.
+
 # 0.3.26 — Observable forget rediscovery (build 38)
 
 Keep mandatory selected-device forget. Start scanning after OS settle instead of dropping early advertisements; retain fresh UUID-or-exact-address-bound candidates and poll release separately, refresh scan twice, and log pairing/system-connection state, advertisement counts, matching criteria and last blocking gate. A changed address with the same original UUID requires release checks for both addresses. Never use name-only matching or proceed without fresh advertisement and release checks. Hardware validation pending; no claim that unpair actually succeeded on every macOS version.
