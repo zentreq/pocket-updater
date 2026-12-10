@@ -1,5 +1,7 @@
 # Pocket Updater
 
+[![Pocket Updater macOS](https://github.com/zentreq/pocket-updater/actions/workflows/macos.yml/badge.svg)](https://github.com/zentreq/pocket-updater/actions/workflows/macos.yml)
+
 Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
 **Current version: 0.3.25 (mandatory selected-device Bluetooth forget).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
