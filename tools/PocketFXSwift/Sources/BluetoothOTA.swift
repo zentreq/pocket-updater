@@ -41,7 +41,20 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     // address-resolved controller may be forgotten. Never match by name.
     private var forgetAddress: String?
     private var forgetOriginalID: UUID?
-    private var forgetEarliestAdvertisement: Double = 0
+    private var forgetGeneration = 0
+    private var forgetStarted: Double = 0
+    private var forgetScanRestarts = 0
+    private var forgetAdvertisements = 0
+    private var forgetUUIDMatches = 0
+    private var forgetAddressMatches = 0
+    private var forgetUnresolved = 0
+    private var forgetLastGate = "No matching advertisement"
+    private struct ForgetCandidate {
+        let peripheral: CBPeripheral
+        let address: String?
+        let seen: Double
+    }
+    private var forgetCandidates = [UUID:ForgetCandidate]()
     private var freshOTAPeer: UUID?
     @Published private(set) var forgetStatus = "Required before OTA connection"
     private func normalizedAddress(_ value:String?) -> String? {
@@ -396,18 +409,56 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? "Unnamed device"
         let ids = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []).map(short).joined(separator:", ")
         if let address=forgetAddress,let original=forgetOriginalID {
-            guard ProcessInfo.processInfo.systemUptime >= forgetEarliestAdvertisement,
-                  resolvedAddress(peripheral,central) == address,
-                  peripheral.state == .disconnected,
-                  !pairedAddress(address),
-                  !systemConnected(address,original,central),
-                  !systemConnected(address,peripheral.identifier,central) else{return}
-            note("Fresh advertisement from exact selected Bluetooth address; no matching paired/connected entry observed.")
+            forgetAdvertisements += 1
+            let observed=resolvedAddress(peripheral,central)
+            let sameID=peripheral.identifier == original
+            let sameAddress=observed == address
+            if observed == nil {forgetUnresolved += 1}
+            if sameID {forgetUUIDMatches += 1}
+            if sameAddress {forgetAddressMatches += 1}
+            // A stable CoreBluetooth UUID OR exact address is a binding, never
+            // a device-name match. If both addresses resolve and disagree,
+            // require the UUID and release checks for both addresses.
+            guard sameID || sameAddress else{return}
+            if forgetCandidates[peripheral.identifier] == nil {
+                note("Post-forget advertisement match: UUID=\(sameID), address=\(sameAddress), address resolved=\(observed != nil), state=\(peripheral.state.rawValue)")
+            }
+            forgetCandidates[peripheral.identifier]=ForgetCandidate(peripheral:peripheral,address:observed,seen:ProcessInfo.processInfo.systemUptime)
             recordPeer(peripheral,name:name,rssi:RSSI.intValue,advertised:ids)
-            forgetAddress=nil;forgetOriginalID=nil;selection=peripheral.identifier
-            connectFresh(peripheral,central);return
+            checkForgetCandidates(central);return
         }
         recordPeer(peripheral,name:name,rssi:RSSI.intValue,advertised:ids)
+    }
+    private func checkForgetCandidates(_ c:CBCentralManager) {
+        guard let address=forgetAddress,let original=forgetOriginalID else{return}
+        let now=ProcessInfo.processInfo.systemUptime
+        for candidate in forgetCandidates.values.sorted(by:{$0.seen > $1.seen}) {
+            let p=candidate.peripheral
+            guard now-candidate.seen <= 12 else {forgetLastGate="Matching advertisement is stale";continue}
+            let addresses=Set([address,candidate.address ?? address])
+            let paired=addresses.contains{pairedAddress($0)}
+            let connected=addresses.contains{systemConnected($0,original,c) || systemConnected($0,p.identifier,c)}
+            let gate="Matching advertisement: disconnected=\(p.state == .disconnected), paired entry=\(paired), system-connected=\(connected)"
+            if gate != forgetLastGate {note(gate);forgetLastGate=gate}
+            guard p.state == .disconnected,!paired,!connected else{continue}
+            note("Fresh advertisement bound to original UUID or exact address; no matching paired/connected entry observed.")
+            forgetAddress=nil;forgetOriginalID=nil;forgetCandidates=[:];forgetGeneration += 1
+            selection=p.identifier;connectFresh(p,c);return
+        }
+    }
+    private func pollForget(_ generation:Int) {
+        guard generation == forgetGeneration,let c=central,forgetAddress != nil,scanning else{return}
+        checkForgetCandidates(c)
+        guard generation == forgetGeneration,forgetAddress != nil else{return}
+        let elapsed=ProcessInfo.processInfo.systemUptime-forgetStarted
+        // Some macOS controllers coalesce advertisements even with duplicates
+        // enabled. Start a new scan rather than require another callback.
+        if forgetScanRestarts < 2 && elapsed >= Double((forgetScanRestarts+1)*8) {
+            forgetScanRestarts += 1
+            note("Refreshing advertisement scan (\(forgetScanRestarts)/2); observed \(forgetAdvertisements), UUID matches \(forgetUUIDMatches), address matches \(forgetAddressMatches).")
+            c.stopScan();c.scanForPeripherals(withServices:nil,options:[CBCentralManagerScanOptionAllowDuplicatesKey:true])
+        }
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.75){[weak self] in self?.pollForget(generation)}
     }
     private func recordPeer(_ peripheral:CBPeripheral,name:String,rssi:Int,advertised:String) {
         let id=peripheral.identifier
@@ -444,18 +495,32 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         forgetAddress=address;forgetOriginalID=id;forgetStatus="Forgetting selected controller…"
         status="Forgetting selected Bluetooth controller before validation…"
         note("Mandatory OTA forget requested for exactly selected UUID \(id.uuidString); no other device targeted.")
+        note("Before forget: paired entry=\(pairedAddress(address)), system-connected=\(systemConnected(address,id,c)), peripheral state=\(p.state.rawValue).")
         c.cancelPeripheralConnection(p)
         // The private remove selector is also used by blueutil. Its return does
         // not prove unpairing; require observable release and a fresh advertisement.
         _ = device.perform(remove)
         let remembered=(UserDefaults.standard.stringArray(forKey:rememberedKey) ?? []).filter{$0 != id.uuidString}
         UserDefaults.standard.set(remembered,forKey:rememberedKey)
-        forgetEarliestAdvertisement=ProcessInfo.processInfo.systemUptime+2
+        forgetGeneration += 1;let generation=forgetGeneration
+        forgetCandidates=[:];forgetAdvertisements=0;forgetUUIDMatches=0;forgetAddressMatches=0;forgetUnresolved=0;forgetScanRestarts=0;forgetLastGate="No matching advertisement"
         status="Waiting for selected controller to advertise after forgetting…"
-        scanning=true;c.scanForPeripherals(withServices:nil,options:[CBCentralManagerScanOptionAllowDuplicatesKey:true])
-        deadline(25){[weak self] in
-            guard let self=self,self.forgetAddress != nil else{return}
-            self.failed("Forget preflight could not confirm a released, freshly advertising selected device. Close competing MIDI apps and retry; no firmware commands sent.")
+        // Let the OS settle before starting a new scan; don't discard the
+        // first advertisement from that scan or rely on duplicate callbacks.
+        DispatchQueue.main.asyncAfter(deadline:.now()+1.0){[weak self] in
+            guard let self=self,self.forgetGeneration == generation,self.forgetAddress != nil,c.state == .poweredOn else{return}
+            self.forgetStarted=ProcessInfo.processInfo.systemUptime
+            self.note("After forget request: paired entry=\(self.pairedAddress(address)), system-connected=\(self.systemConnected(address,id,c)).")
+            self.scanning=true;c.scanForPeripherals(withServices:nil,options:[CBCentralManagerScanOptionAllowDuplicatesKey:true])
+            self.pollForget(generation)
+        }
+        deadline(30){[weak self] in
+            guard let self=self,self.forgetGeneration == generation,self.forgetAddress != nil else{return}
+            self.note("Forget timeout: advertisements=\(self.forgetAdvertisements), UUID matches=\(self.forgetUUIDMatches), address matches=\(self.forgetAddressMatches), unresolved addresses=\(self.forgetUnresolved); last gate: \(self.forgetLastGate)")
+            self.note("At timeout: original paired entry=\(self.pairedAddress(address)), original system-connected=\(self.systemConnected(address,id,c)).")
+            let reason=self.forgetLastGate
+            self.failed("Forget preflight incomplete: \(reason). No firmware commands sent. Scan again; if the controller does not advertise, check its normal operation.")
+            self.forgetStatus="Incomplete: \(reason)"
         }
     }
     private func connectFresh(_ p:CBPeripheral,_ c:CBCentralManager) {
@@ -475,7 +540,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         controlWrite = nil; controlNotify = nil; pendingServices = []; waitingForIdentity = false; identityBytes = []; canReadIdentity = false; rcspAvailable = false; rcspWrite = false; rcspNotify = false; otaWrite=nil; otaNotify=nil
     }
     func stop() {
-        forgetAddress=nil;forgetOriginalID=nil;forgetEarliestAdvertisement=0
+        forgetAddress=nil;forgetOriginalID=nil;forgetCandidates=[:];forgetGeneration += 1
         pendingScan = false; timeout?.cancel(); timeout = nil; central?.stopScan(); scanning = false
         if let p = chosen { p.delegate = nil; central?.cancelPeripheralConnection(p) }
         chosen = nil; active = false; resetServices(); identity=""

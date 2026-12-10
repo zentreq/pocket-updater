@@ -1,3 +1,7 @@
+# 0.3.26 — Observable forget rediscovery (build 38)
+
+Keep mandatory selected-device forget. Start scanning after OS settle instead of dropping early advertisements; retain fresh UUID-or-exact-address-bound candidates and poll release separately, refresh scan twice, and log pairing/system-connection state, advertisement counts, matching criteria and last blocking gate. A changed address with the same original UUID requires release checks for both addresses. Never use name-only matching or proceed without fresh advertisement and release checks. Hardware validation pending; no claim that unpair actually succeeded on every macOS version.
+
 # 0.3.25 — Mandatory Bluetooth forget before OTA (build 37)
 
 Select a controller and click **Forget, Connect & Validate**. Experimental macOS-only address resolution and forget use guarded undocumented selectors (as used in Bleak / blueutil), never name matching, administrator access, global Bluetooth reset or plist edits. Wait for a fresh advertisement with exact address, disconnected CoreBluetooth state, no matching IOBluetooth paired entry and no matching system-connected peer before connecting. These checks are observable evidence of release, not proof of deleted BLE keys. Failure blocks OTA, and the actual OS behavior is not yet hardware-verified. Forget is done once before authentication, never between validation and installation or during loader handoff. Existing explicit write consent and loader gates remain. Local incremental compilation now links IOBluetooth.

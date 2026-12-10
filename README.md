@@ -4,7 +4,7 @@
 
 Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
-**Current version: 0.3.25 (mandatory selected-device Bluetooth forget).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
+**Current version: 0.3.26 (Bluetooth forget rediscovery).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
 
 ## Features
 
@@ -24,6 +24,8 @@ The public GitHub Actions workflow builds and tests the native app, retains the 
 GPL-3.0-only for the updater. Third-party notices and build-time dependencies are retained in the source and application bundle. Firmware is obtained separately by the user. No proprietary device firmware or private research archives are included in this repository.
 
 ## Experimental Bluetooth cross-model research
+
+0.3.26 retains fresh UUID-or-exact-address-bound advertisements after the mandatory forget request, polls release separately, refreshes the scan and reports the exact observed blocking gate. Hardware validation pending.
 
 0.3.25 adds **Forget, Connect & Validate**: guarded experimental macOS unpair of only the explicitly selected exact-address controller, followed by fresh rediscovery and release checks. No global Bluetooth reset, root privileges or private preference edits. Unsupported OS behavior or an ambiguous address blocks OTA. This is not a public macOS API and has not been hardware-verified. Forget is never performed during a write or loader reconnect.
 
