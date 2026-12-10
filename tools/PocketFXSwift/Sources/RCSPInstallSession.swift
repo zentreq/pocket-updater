@@ -33,6 +33,14 @@ struct RCSPInstallSession {
         // Request attribute 17 as well as existing version/topology/MTU; native iOS platform=1.
         profile == .bleSingleBank || profile == .bleProbe ? [0,2,0x23,0x60,1] : [0,0,0x23,0x60,2]
     }
+    enum ApplicationTopology: Equatable { case dualBank, singleBank, unsupported }
+    private(set) var applicationTopology: ApplicationTopology = .unsupported
+    static func classifyApplicationTopology(_ attrs: [UInt8:[UInt8]]) -> ApplicationTopology {
+        guard let banks=attrs[8], banks.count >= 2, attrs[9]?.first == 0 else { return .unsupported }
+        if banks[0] == 1 && banks[1] == 0 { return .dualBank }
+        if banks[0] == 0 && banks[1] <= 1 { return .singleBank }
+        return .unsupported
+    }
     private(set) var topologyDescription = ""
     static func describeTopology(_ attrs: [UInt8:[UInt8]]) -> String {
         let hex: ([UInt8]) -> String = { $0.map { String(format:"%02x",$0) }.joined(separator:" ") }
@@ -116,6 +124,7 @@ struct RCSPInstallSession {
         case .features:
             let attrs = try Self.attributes(p.payload)
             topologyDescription = Self.describeTopology(attrs)
+            applicationTopology = Self.classifyApplicationTopology(attrs)
             if profile == .bleProbe { stage = .topologyRead; return [] }
             guard let banks = attrs[8], banks.count >= 2, let mandatory = attrs[9]?.first else {
                 throw PadRCSPError("Missing RCSP bank/loader profile")

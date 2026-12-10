@@ -1,3 +1,7 @@
+# 0.3.22 — One-click Bluetooth validation (build 34)
+
+Select a physical BLE device and click **Connect & Validate** once. Discovery includes system-connected, previously verified and advertising peers. GATT, SINCO identity, Jieli hash-pair and read-only RCSP target info run automatically. A successful probe retains the authenticated connection and topology across sidebar navigation; selecting a firmware runs host admission automatically. Unsupported topology, missing consent or incompatible packages remain blocked. Device-side E1/E2 eligibility is intentionally deferred until explicit install confirmation because acceptance can start the single-bank loader stage. Actual disconnect clears live validation and consent; reconnect and validate before flashing. No physical OTA test yet.
+
 # Pocket Updater developer notes
 
 Version 0.3.15, build 27. The source layout is retained from the original application so existing build and regression paths remain usable. This is the canonical standalone public project for updater development.

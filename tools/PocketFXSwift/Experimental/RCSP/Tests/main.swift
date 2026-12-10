@@ -66,6 +66,17 @@ var t2=try PadRCSPTransfer(ufw:image)
 _=try t2.receive(req(0,4096));let last=try t2.receive(req(0,0));_=try t2.receive(.response(last[1],[0]));must(t2.phase == .firmwareVerified,"device verified status")
 for bad in [req(4095,2),req(1,0),req(0,4097),req(0,0),.cmd(0xe7,1)] { var x=try PadRCSPTransfer(ufw:image);reject { _=try x.receive(bad) };must(x.phase == .failed,"failure latched") }
 var x=try PadRCSPTransfer(ufw:image);_=try x.receive(req(0,1));let status=try x.receive(req(0,0));reject { _=try x.receive(.response(status[1],[3])) }
+// The same topology classification drives UI admission and the preflight probe.
+let topologyCases: [([UInt8], RCSPInstallSession.ApplicationTopology)] = [
+    ([3,8,1,0,2,9,0],.dualBank),([3,8,0,1,2,9,0],.singleBank),([3,8,0,0,2,9,0],.singleBank),
+    ([3,8,0,0,2,9,1],.unsupported),([2,8,7],.unsupported),([3,8,0,1],.unsupported)
+]
+for (attrs, expected) in topologyCases {
+    var probe=try RCSPInstallSession(ufw:[],profile:.bleProbe)
+    let query=try probe.begin()
+    let replies=try probe.receive(.response(query,attrs))
+    must(replies.isEmpty && probe.stage == .topologyRead && probe.applicationTopology == expected,"read-only topology admission")
+}
 // Topology query must terminate without E1/E2/E3 or firmware transfer.
 for attrs: [UInt8] in [[3,8,1,0,2,9,0],[3,8,0,0,2,9,1],[2,8,7]] {
     var probe=try RCSPInstallSession(ufw:[],profile:.bleProbe)

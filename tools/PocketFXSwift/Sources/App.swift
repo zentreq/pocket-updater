@@ -652,6 +652,7 @@ struct ValueRow: View { let key: String;let value: String
 }
 struct ContentView: View {
     @ObservedObject var model: Model
+    @StateObject private var bluetooth = BluetoothOTAProbe()
     @State private var page=0
     var body: some View {
         HStack(spacing:0) {
@@ -665,15 +666,15 @@ struct ContentView: View {
             VStack(alignment:.leading,spacing:0) {
                 HStack {
                     VStack(alignment:.leading,spacing:5) {
-                        Text(model.detected.map { OTA.family($0.identity) } ?? "Firmware management").font(pocketFont(24,"Medium"))
-                        Text(model.detected.map { "Firmware \(OTA.version($0.identity))" } ?? "USB MIDI firmware updater").font(pocketFont(12)).foregroundColor(.secondary)
-                    };Spacer();Button { model.scan() } label: { Label("Scan",systemImage:"arrow.clockwise") }.disabled(model.busy)
+                        Text(page == 3 ? (bluetooth.identity.isEmpty ? "Bluetooth OTA" : bluetooth.identity) : (model.detected.map { OTA.family($0.identity) } ?? "Firmware management")).font(pocketFont(24,"Medium"))
+                        Text(page == 3 ? "Bluetooth device · independent of USB" : (model.detected.map { "Firmware \(OTA.version($0.identity))" } ?? "USB MIDI firmware updater")).font(pocketFont(12)).foregroundColor(.secondary)
+                    };Spacer();Button { if page == 3 {bluetooth.scan()} else {model.scan()} } label: { Label("Scan",systemImage:"arrow.clockwise") }.disabled(model.busy || (page == 3 && (bluetooth.active || bluetooth.scanning || bluetooth.writing)))
                 }.padding(24)
                 Divider()
-                ScrollView { VStack(alignment:.leading,spacing:18) { if page == 0 { firmware } else if page == 2 { originalBackup } else if page == 3 { BluetoothOTAView(model:model) } else if page == 4 { PadUSBWriteView(model:model) } else if page == 5 { PadSettingsView(model:model) } else { diagnostics } }.padding(24).frame(maxWidth:850) }
+                ScrollView { VStack(alignment:.leading,spacing:18) { if page == 0 { firmware } else if page == 2 { originalBackup } else if page == 3 { BluetoothOTAView(model:model,probe:bluetooth) } else if page == 4 { PadUSBWriteView(model:model) } else if page == 5 { PadSettingsView(model:model) } else { diagnostics } }.padding(24).frame(maxWidth:850) }
                 Divider()
                 VStack(alignment:.leading,spacing:7) {
-                    Text(model.status).font(pocketFont(12)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                    Text(page == 3 ? bluetooth.status : model.status).font(pocketFont(12)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                     if model.busy { if let f=model.fraction { ProgressView(value:f) } else { ProgressView().progressViewStyle(.linear) } }
                 }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
             }
@@ -704,7 +705,7 @@ struct ContentView: View {
             .padding(.horizontal,10).frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
             .background(RoundedRectangle(cornerRadius:7).fill(Color.primary.opacity(page==index ? 0.09 : 0)))
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(label).disabled(model.flashing)
+        }.buttonStyle(.plain).accessibilityLabel(label).disabled(model.flashing || bluetooth.firmwareWriting)
     }
     private var firmware: some View {
         VStack(alignment:.leading,spacing:18) {

@@ -2,7 +2,7 @@
 
 Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
-**Current version: 0.3.21 (vendor-neutral experimental Bluetooth laboratory mode).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
+**Current version: 0.3.22 (one-click Bluetooth validation).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
 
 ## Features
 
@@ -23,9 +23,9 @@ GPL-3.0-only for the updater. Third-party notices and build-time dependencies ar
 
 ## Experimental Bluetooth cross-model research
 
-Read SINCO identity, then use **Read OTA Topology (no writes)** and copy the BLE log. This performs hash-pair and RCSP target info (0x03); no eligibility, loader or transfer command. Explicit Bluetooth laboratory admission is vendor-neutral and bidirectional for AC636N FWSC files with validated decoded member CRCs and allocated extents. Normal same-model/USB policy, device eligibility, pairing and selected topology requirements are unchanged. Other chip families, known bad research packages and unsupported bank profiles remain blocked. Official V100 can pass host admission in laboratory mode, but its different flash layout is a major compatibility risk; admission is not hardware approval. Physical recovery and cross-model compatibility are not established. Do not proceed without same-unit recovery. See [compatibility notes](docs/PAD-FIRMWARE-COMPATIBILITY.md).
+Select your physical Bluetooth device and click **Connect & Validate**, then copy the BLE log. Discovery also retrieves system-connected and previously verified peripherals. Successful validation persists across sidebar navigation; firmware selection automatically checks host admission. This performs hash-pair and RCSP target info (0x03); no eligibility, loader or transfer command. Explicit Bluetooth laboratory admission is vendor-neutral and bidirectional for AC636N FWSC files with validated decoded member CRCs and allocated extents. Normal same-model/USB policy, device eligibility, pairing and selected topology requirements are unchanged. Other chip families, known bad research packages and unsupported bank profiles remain blocked. Official V100 can pass host admission in laboratory mode, but its different flash layout is a major compatibility risk; admission is not hardware approval. Physical recovery and cross-model compatibility are not established. Do not proceed without same-unit recovery. See [compatibility notes](docs/PAD-FIRMWARE-COMPATIBILITY.md).
 
-For 0.3.19, read topology first. A separate experimental single-bank toggle selects the two-stage RCSP path. It uses the original CoreBluetooth UUID or an exact address match from the loader manufacturer advertisement, followed by fresh mandatory-loader topology; pairing failure or unrecognized framing stops the session. Not yet hardware-tested. Do not start a single-bank update until independent recovery is established.
+Topology is read automatically before installation. A separate experimental single-bank toggle selects the two-stage RCSP path. It uses the original CoreBluetooth UUID or an exact address match from the loader manufacturer advertisement, followed by fresh mandatory-loader topology; pairing failure or unrecognized framing stops the session. Not yet hardware-tested. Do not start a single-bank update until independent recovery is established.
 
 ### Native hash-pair
 

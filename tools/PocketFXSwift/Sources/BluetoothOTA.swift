@@ -14,7 +14,20 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         let advertised: String
     }
     @Published private(set) var peers: [Peer] = []
-    @Published var selection: UUID?
+    @Published var selection: UUID? { didSet { if selection != oldValue { authorized=false } } }
+    @Published var showAll = false
+    @Published var authorized = false
+    @Published private(set) var topology: RCSPInstallSession.ApplicationTopology?
+    @Published private(set) var topologyText = "Not validated"
+    private let discoveryServices = [CBUUID(string:"AE00"), CBUUID(string:"AE40"), CBUUID(string:"03B80E5A-EDE8-4B33-A751-6CE34EC4C700")]
+    private let rememberedKey = "PocketUpdater.verifiedBLEPeers"
+    private func supportedName(_ name:String) -> Bool {
+        let n=name.lowercased()
+        return ["sinco","smc-pad","starrypad","footctrl","chocolate","m-vave","mvave","smk","tank","cube baby","galaxia","elemental","pocket amp","fm-1","ir box","blackbox"].contains(where:{n.contains($0)})
+    }
+    var visiblePeers: [Peer] {
+        peers.filter { peer in showAll || peer.id == selection || supportedName(peer.name) || peer.advertised.contains("AE00") || peer.advertised.contains("AE40") || peer.advertised.contains("03B80E5A") || peer.advertised.contains("Known / connected") }
+    }
     @Published private(set) var status = "Click Scan Bluetooth. Standard dual-bank firmware writer available for admitted packages."
     @Published private(set) var log = ""
     @Published private(set) var active = false
@@ -36,8 +49,8 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     private var rcspWrite = false, rcspNotify = false
     private var otaWrite: CBCharacteristic?, otaNotify: CBCharacteristic?
     @Published private(set) var writing = false
-    @Published var crossModel = false
-    @Published var singleBank = false
+    @Published var crossModel = false { didSet { if crossModel != oldValue { authorized=false } } }
+    @Published var singleBank = false { didSet { if singleBank != oldValue { authorized=false } } }
     private var originalOTAPeer: UUID?
     private var boundLoaderPeer: UUID?
     private var loaderScanning = false
@@ -66,13 +79,24 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     private var totalDeadline: Double=0
     private var postRestartIdentity: String?
     private var postRestartPeer: UUID?
-    var canInstall: Bool {
-        guard !writing,rcspAvailable,!waitingForIdentity,let f=selectedFile,!identity.isEmpty else{return false}
-        return (try? PadWriteAdmission.check(f.info,sha:f.sha,live:identity,experimentalConfirmed:true,crossModelConfirmed:crossModel)) != nil
+    var installBlocker: String? {
+        guard !writing else {return "Bluetooth operation in progress."}
+        guard active, chosen?.state == .connected, selection == chosen?.identifier else {return "Connect & Validate the selected Bluetooth device."}
+        guard rcspAvailable, !waitingForIdentity, PadWriteAdmission.normalIdentity(identity) else {return "Live SINCO identity or RCSP service not verified."}
+        guard pairingStatus == "Verified", let topology=topology else {return "Complete Jieli pairing and topology validation."}
+        guard topology != .unsupported else {return "Unsupported bank/loader topology; no update commands sent."}
+        guard (topology == .singleBank) == singleBank else {return topology == .singleBank ? "Enable experimental single-bank OTA for this device." : "Disable single-bank OTA for this dual-bank device."}
+        guard let f=selectedFile else {return "Choose firmware."}
+        do {try PadWriteAdmission.check(f.info,sha:f.sha,live:identity,experimentalConfirmed:true,crossModelConfirmed:crossModel)}
+        catch {return error.localizedDescription}
+        return nil
     }
+    var canInstall: Bool { installBlocker == nil }
+    var firmwareWriting: Bool { writing && !probingTopology }
+    func open() { if central == nil || (!active && !scanning && peers.isEmpty) {scan()} }
     func chooseWriteFile() {
-        do { if let f=try PadFirmwareFile.choose(){ selectedFile=f; crossModel=false; singleBank=false; packageText="\(f.info.identity) · \(f.experimental ? "experimental reconstruction" : "full FWSC")\nSHA-256 \(f.sha)\nDecoded member CRCs: \(f.info.allDecodedMembersValid ? "all pass" : "not fully validated")" } }
-        catch { packageText=error.localizedDescription }
+        do { if let f=try PadFirmwareFile.choose(){ authorized=false; selectedFile=f; crossModel=false; singleBank=false; packageText="\(f.info.identity) · \(f.experimental ? "experimental reconstruction" : "full FWSC")\nSHA-256 \(f.sha)\nDecoded member CRCs: \(f.info.allDecodedMembersValid ? "all pass" : "not fully validated")" } }
+        catch { selectedFile=nil; authorized=false; packageText=error.localizedDescription }
     }
     func startWrite(confirmed:Bool, finished:@escaping (String)->Void) {
         guard confirmed,canInstall,let f=selectedFile,let p=chosen,let n=otaNotify else {finished("BLE preflight incomplete");return}
@@ -169,7 +193,9 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
                 note(String(format:"RX RCSP %02X seq=%d status=%d payload=%d",packet.opcode,packet.sequence,Int(packet.status ?? 255),packet.payload.count))
                 if s.stage == .features || s.stage == .reconnectFeatures { note("Target info raw: " + packet.payload.map { String(format:"%02x",$0) }.joined(separator:" ")) }
                 let replies=try s.receive(packet);session=s
-                if s.stage == .topologyRead { endWrite("Read-only topology: \(s.topologyDescription). No update command sent.");return }
+                if s.stage == .topologyRead {
+                    finishTopology(s);return
+                }
                 try enqueue(replies)
                 writeProgress=s.progress;status="BLE RCSP: \(s.stage)";writeTimeout()
                 if s.stage == .awaitingReconnect {
@@ -229,6 +255,18 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
             p.delegate=self; c.connect(p,options:nil)
         }
     }
+    private func finishTopology(_ s:RCSPInstallSession) {
+        timeout?.cancel();timeout=nil;session=nil;outgoing=[];inFlight=false;decoder=PadRCSPDecoder()
+        topology=s.applicationTopology;topologyText=s.topologyDescription
+        probingTopology=false;writing=false
+        status="Validation complete. Read-only topology: \(s.topologyDescription). No update command sent."
+        note(status)
+        if let id=chosen?.identifier {
+            var ids=UserDefaults.standard.stringArray(forKey:rememberedKey) ?? []
+            ids.removeAll{$0 == id.uuidString};ids.insert(id.uuidString,at:0)
+            UserDefaults.standard.set(Array(ids.prefix(16)),forKey:rememberedKey)
+        }
+    }
     private func endWrite(_ message:String){
         let callback=completion;completion=nil;pairing=nil;pairingGeneration += 1;pairingChallengeSent=false;writing=false;probingTopology=false;reconnectingLoader=false;reconnectGeneration += 1;originalOTAPeer=nil;boundLoaderPeer=nil;loaderScanning=false;loaderCandidates=[:];session=nil;outgoing=[];inFlight=false;stop();status=message;note(message);callback?(message)
     }
@@ -244,7 +282,8 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         DispatchQueue.main.asyncAfter(deadline:.now()+seconds,execute:w)
     }
     func scan() {
-        stop(); peers = []; peripherals = [:]; selection = nil; log = ""; identity = ""; pendingScan = true
+        guard !active, !writing, !scanning else {return}
+        peers=[];peripherals=[:];pendingScan=true
         if central == nil { central = CBCentralManager(delegate:self,queue:.main) }
         if central?.state == .poweredOn { beginScan() }
         else { status = "Waiting for Bluetooth permission / powered-on adapter…" }
@@ -252,11 +291,16 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     private func beginScan() {
         guard pendingScan, let c = central, c.state == .poweredOn else { return }
         pendingScan = false; scanning = true
-        status = "Scanning all BLE advertisements for 12 seconds…"
+        let remembered=(UserDefaults.standard.stringArray(forKey:rememberedKey) ?? []).compactMap{UUID(uuidString:$0)}
+        for p in c.retrievePeripherals(withIdentifiers:remembered) {recordPeer(p,name:p.name ?? "Known device",rssi:127,advertised:"Known / connected")}
+        for p in c.retrieveConnectedPeripherals(withServices:discoveryServices) {recordPeer(p,name:p.name ?? "Connected device",rssi:127,advertised:"Known / connected")}
+        status = "Discovering advertising and already connected Bluetooth devices…"
+        note("Retrieved \(peers.count) known / system-connected BLE peers before advertisement scan.")
         c.scanForPeripherals(withServices:nil, options:[CBCentralManagerScanOptionAllowDuplicatesKey:false])
         deadline(12) { [weak self] in
             guard let self = self, self.scanning else { return }; self.central?.stopScan(); self.scanning = false
-            self.status = "Scan complete: \(self.peers.count) BLE devices. Select your powered-on device."
+            if let id=self.selection, self.peripherals[id] == nil {self.selection=nil}
+            self.status = "Scan complete. Select your physical device and click Connect & Validate."
         }
     }
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -266,29 +310,39 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     }
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String:Any], rssi RSSI: NSNumber) {
         if loaderScanning {matchLoader(peripheral,advertisementData);return}
-        guard scanning, peers.count < 128, peripherals[peripheral.identifier] == nil else { return }
+        guard scanning else { return }
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? "Unnamed device"
         let ids = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []).map(short).joined(separator:", ")
-        peripherals[peripheral.identifier] = peripheral
-        peers.append(Peer(id:peripheral.identifier,name:name,rssi:RSSI.intValue,advertised:ids))
+        recordPeer(peripheral,name:name,rssi:RSSI.intValue,advertised:ids)
+    }
+    private func recordPeer(_ peripheral:CBPeripheral,name:String,rssi:Int,advertised:String) {
+        let id=peripheral.identifier
+        if let i=peers.firstIndex(where:{$0.id == id}) {
+            let old=peers[i]
+            peers[i]=Peer(id:id,name:name == "Unnamed device" ? old.name : name,rssi:rssi,advertised:advertised.isEmpty ? old.advertised : advertised)
+        } else {
+            guard peers.count < 128 else {return}
+            peers.append(Peer(id:id,name:name,rssi:rssi,advertised:advertised))
+        }
+        peripherals[id]=peripheral
     }
     func connect() {
         guard let id = selection, let p = peripherals[id], let c = central, c.state == .poweredOn, !active else { return }
         timeout?.cancel(); c.stopScan(); scanning = false; chosen = p; active = true
-        resetServices(); identity = ""; crossModel=false; singleBank=false; log = ""; p.delegate = self
+        resetServices(); identity = ""; crossModel=false; singleBank=false; p.delegate = self
         note("Selected BLE name: \(peers.first(where: {$0.id == id})?.name ?? p.name ?? "Unnamed")")
         note("Advertised services: \(peers.first(where: {$0.id == id})?.advertised ?? "")")
-        status = "Connecting for service discovery only…"; c.connect(p,options:nil)
+        status = "Connecting & validating selected device…"; c.connect(p,options:nil)
         deadline(15) { [weak self] in self?.failed("Connection/service discovery timed out.") }
     }
     private func resetServices() {
-        pairing=nil;pairingGeneration += 1;pairingChallengeSent=false;pairingStatus="Not paired"
+        pairing=nil;pairingGeneration += 1;pairingChallengeSent=false;pairingStatus="Not paired";topology=nil;topologyText="Not validated";authorized=false
         controlWrite = nil; controlNotify = nil; pendingServices = []; waitingForIdentity = false; identityBytes = []; canReadIdentity = false; rcspAvailable = false; rcspWrite = false; rcspNotify = false; otaWrite=nil; otaNotify=nil
     }
     func stop() {
         pendingScan = false; timeout?.cancel(); timeout = nil; central?.stopScan(); scanning = false
         if let p = chosen { p.delegate = nil; central?.cancelPeripheralConnection(p) }
-        chosen = nil; active = false; resetServices()
+        chosen = nil; active = false; resetServices(); identity=""
     }
     private func failed(_ message: String) { if writing {endWrite(message);return};note(message); stop(); status = message }
     func disconnect() { guard !writing else{return};stop(); status = "Disconnected." }
@@ -348,7 +402,8 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
             canReadIdentity = (known || rcspAvailable) && controlWrite != nil && controlNotify != nil
             note("RCSP candidate AE00/AE01/AE02: \(rcspAvailable ? "present" : "not found")")
             note("SINCO control AE40/AE41/AE42 identity probe available: \(canReadIdentity)")
-            status = "GATT discovery complete. Read SINCO identity, then choose a complete firmware package."
+            guard canReadIdentity,rcspAvailable else {failed("Selected device does not expose both supported SINCO and RCSP services.");return}
+            readIdentity()
         }
     }
     func readIdentity() {
@@ -396,6 +451,8 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
                 timeout?.cancel(); waitingForIdentity = false; identity = id; canReadIdentity = true
                 note("Verified SINCO identity: \(id)"); status = postRestartIdentity == id && postRestartPeer == peripheral.identifier ? "Expected restart identity observed; flash bytes not independently compared." : "Identity read successfully; choose an admitted FWSC."
                 peripheral.setNotifyValue(false,for:characteristic)
+                guard canProbeTopology else {failed("Normal SINCO identity or RCSP topology probe unavailable.");return}
+                probeTopology()
             }
         } catch { failed(error.localizedDescription) }
     }
@@ -416,8 +473,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
 
 struct BluetoothOTAView: View {
     @ObservedObject var model: Model
-    @StateObject private var probe = BluetoothOTAProbe()
-    @State private var authorized=false
+    @ObservedObject var probe: BluetoothOTAProbe
     @State private var confirm=false
     var body: some View {
         VStack(alignment:.leading,spacing:18) {
@@ -428,41 +484,42 @@ struct BluetoothOTAView: View {
                     Button("Disconnect / Stop") { probe.disconnect() }.disabled(probe.writing || (!probe.active && !probe.scanning))
                     Button("Copy BLE Log") { probe.copy() }
                 }
-                if !probe.peers.isEmpty {
+                Toggle("Show all Bluetooth devices",isOn:$probe.showAll).disabled(probe.active)
+                if !probe.visiblePeers.isEmpty {
                     Picker("BLE device",selection:$probe.selection) {
                         Text("Select your physical controller…").tag(UUID?.none)
-                        ForEach(probe.peers) { peer in Text("\(peer.name) (\(peer.rssi) dBm) \(peer.advertised)").tag(Optional(peer.id)) }
+                        ForEach(probe.visiblePeers) { peer in Text("\(peer.name) \(peer.rssi == 127 ? "" : "(\(peer.rssi) dBm)") \(peer.advertised)").tag(Optional(peer.id)) }
                     }.disabled(probe.active)
-                    Button("Connect & Discover Services") { probe.connect() }.disabled(probe.selection == nil || probe.active)
+                    Button("Connect & Validate") { probe.connect() }.disabled(probe.selection == nil || probe.active)
                 }
                 Text(probe.status).textSelection(.enabled)
                 if probe.active {
                     ValueRow(key:"RCSP OTA GATT candidate",value:probe.rcspAvailable ? "AE00 present" : "Not detected / discovering")
                     ValueRow(key:"Jieli hash-pair",value:probe.pairingStatus)
-                    Button("Read SINCO Identity") { probe.readIdentity() }.disabled(!probe.canReadIdentity || probe.writing)
                     if !probe.identity.isEmpty { ValueRow(key:"Device identity",value:probe.identity) }
-                    Button("Read OTA Topology (no writes)") { probe.probeTopology() }.disabled(!probe.canProbeTopology)
+                    ValueRow(key:"Topology",value:probe.topologyText)
                 }
             }
             Card(title:"FWSC preflight",symbol:"doc.badge.magnifyingglass") {
-                Button("Choose Firmware for Bluetooth…") { probe.chooseWriteFile();authorized=false }.disabled(probe.writing)
+                Button("Choose Firmware for Bluetooth…") { probe.chooseWriteFile() }.disabled(probe.writing)
                 Text(probe.packageText).font(.system(size:11,design:.monospaced)).textSelection(.enabled)
                 Text("Normal updates require reviewed same-model firmware. Bluetooth laboratory mode allows any vendor/model direction for a valid AC636N FWSC with all decoded CRCs passing. A different board, pin map or flash layout may brick the device. Package chip is not proof of the connected chip. Device eligibility, pairing and topology remain mandatory.").foregroundColor(.secondary)
-                Toggle("Experimental: allow cross-vendor / cross-model firmware",isOn:$probe.crossModel).disabled(probe.writing).onChange(of:probe.crossModel){_ in authorized=false}
-                Toggle("Experimental single-bank OTA (UUID / address-bound)",isOn:$probe.singleBank).disabled(probe.writing).onChange(of:probe.singleBank){_ in authorized=false}
+                Toggle("Experimental: allow cross-vendor / cross-model firmware",isOn:$probe.crossModel).disabled(probe.writing)
+                Toggle("Experimental single-bank OTA (UUID / address-bound)",isOn:$probe.singleBank).disabled(probe.writing)
                 Text(probe.admissionText).font(.system(size:11)).textSelection(.enabled)
-                Toggle(probe.crossModel ? "I verified physical hardware compatibility and independent recovery, have this unit’s backup, and accept cross-model installation risk." : "I have the same unit’s backup and accept experimental installation risk.",isOn:$authorized).disabled(probe.writing)
-                Button("Install over Bluetooth…") {confirm=true}.buttonStyle(.borderedProminent).disabled(!probe.canInstall || !authorized || probe.writing)
+                Toggle(probe.crossModel ? "I verified physical hardware compatibility and independent recovery, have this unit’s backup, and accept cross-model installation risk." : "I have the same unit’s backup and accept experimental installation risk.",isOn:$probe.authorized).disabled(probe.writing)
+                Text(probe.installBlocker ?? (probe.authorized ? "Ready for explicit installation confirmation. Device-side eligibility is checked after confirmation." : "Confirm same-unit recovery and installation risk.")).font(.system(size:11)).textSelection(.enabled)
+                Button("Install over Bluetooth…") {confirm=true}.buttonStyle(.borderedProminent).disabled(!probe.canInstall || !probe.authorized || probe.writing)
                 if probe.writing {ProgressView(value:probe.writeProgress)}
                 Button("Open SincoOTA (vendor Bluetooth updater)"){probe.stop();VendorFirmwareHandoff.open(.bluetooth)}.disabled(probe.writing)
             }
             Card(title:"Bluetooth diagnostics",symbol:"waveform.path") { Text(probe.log.isEmpty ? "No selected-device diagnostics yet." : probe.log).font(.system(size:11,design:.monospaced)).textSelection(.enabled) }
-        }.disabled(model.busy && !probe.writing).onDisappear { if !probe.writing {probe.stop()} }.onChange(of:model.busy) { busy in if busy && !probe.writing {probe.stop()} }
+        }.disabled(model.busy && !probe.firmwareWriting).onAppear { if !model.busy {probe.open()} }.onChange(of:model.busy) {busy in if !busy {probe.open()} }
         .alert("Start experimental Bluetooth update?",isPresented:$confirm){
             Button("Cancel",role:.cancel){}
             Button("Install firmware",role:.destructive){
-                guard !model.busy,authorized,probe.canInstall else{return}
-                probe.startWrite(confirmed:authorized){message in model.busy=false;model.flashing=false;model.status=message;model.log += "\n"+message+"\n";authorized=false}
+                guard !model.busy,probe.authorized,probe.canInstall else{return}
+                probe.startWrite(confirmed:probe.authorized){message in model.busy=false;model.flashing=false;model.status=message;model.log += "\n"+message+"\n";probe.authorized=false}
                 if probe.writing {model.busy=true;model.flashing=true}
             }
         }message:{Text("\(probe.identity) → \(probe.selectedFile?.info.identity ?? "Unknown package")\n\nDo not disconnect or power off. Cross-model updates may make recovery impossible. Proceed only with verified hardware compatibility and independent recovery.")}
