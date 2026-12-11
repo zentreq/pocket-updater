@@ -26,6 +26,13 @@ for layout in PadPresetLayout.allCases{
     require(single.count==1 && single.rgb(profile:0,record:32)==[255,255,255],"export/import")
     var dst=original;try dst.importColors(single,profile:1)
     require(dst.rgb(profile:1,record:32)==[255,255,255] && dst.note(profile:1,record:32)==36,"color-only import")
+    var all=original
+    try all.setProfileRGB([255,255,255],profile:2)
+    require(try all.changes(from:original).count==112,"all RGB fields in selected profile only")
+    for p in 0..<4 {for i in 0..<112 {
+        require(all.rgb(profile:p,record:i)==(p==2 ? [255,255,255] : [0,0,0]),"profile isolation")
+    }}
+    require(PadPresetLayout.pocket.fileExtension=="spp","Pocket export extension")
     require(original.bytes==data,"original preserved")
 }
 require(PadPresetLayout.forIdentity("SMC-PAD Pocket_100")==nil,"unreviewed V100 not admitted")

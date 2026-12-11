@@ -10,7 +10,7 @@ struct PadSettingsView: View {
     @State private var verified=false
     @State private var profile=0
     @State private var group=2
-    @State private var message="Read one connected mini pad or open a saved preset."
+    @State private var message="Read one supported connected mini pad or open a saved .spp / .spm preset."
     @State private var confirm=false
     private var canApply:Bool {
         guard !model.busy, verified,let a=original,let b=document,origin==model.detected,
@@ -19,7 +19,10 @@ struct PadSettingsView: View {
     }
     var body:some View {
         Card(title:"Mini-pad settings",symbol:"slider.horizontal.3") {
-            Text("Experimental USB settings editor for Donner V008/V010 and Pocket V004. RGB changes only; other fields are preserved. No firmware erase or update command.").foregroundColor(.secondary)
+            Text("Edit .spp (Pocket) or .spm (Donner) preset files offline. Pocket V100 exports are supported for RGB editing; live USB writes remain restricted to reviewed older firmware layouts. No firmware erase or update command.").foregroundColor(.secondary)
+            if model.detected?.identity == "SMC-PAD Pocket_100" {
+                Text("V100: open a saved preset to edit its colours. Live LED and performance Bluetooth settings require a verified V100 configuration protocol; no settings commands are sent.").font(.caption).foregroundColor(.secondary)
+            }
             HStack {
                 Button("Read connected pad"){readDevice()}.disabled(model.busy || model.detected.flatMap{PadPresetLayout.forIdentity($0.identity)} == nil)
                 Button("Open preset…"){openPreset(false)}.disabled(model.busy)
@@ -42,6 +45,7 @@ struct PadSettingsView: View {
                 }
                 HStack {
                     Button("All 16 white"){setGroup([255,255,255])}
+                    Button("All 112 white"){setWholeProfile([255,255,255])}
                     Button("Import RGB…"){openPreset(true)}
                     Button("Export profile…"){exportProfile()}
                 }
@@ -67,6 +71,13 @@ struct PadSettingsView: View {
         guard var d=document else{return}
         for i in 0..<16{try? d.setRGB(rgb,profile:profile,record:group*16+i)}
         document=d
+    }
+    private func setWholeProfile(_ rgb:[UInt8]) {
+        guard var d=document else{return}
+        do {
+            try d.setProfileRGB(rgb,profile:profile);document=d
+            message="Edited all 112 RGB records in profile \(profile+1). Other bytes preserved; no device write."
+        } catch {message=error.localizedDescription}
     }
     private func openPreset(_ colorsOnly:Bool) {
         let p=NSOpenPanel();p.canChooseDirectories=false;p.allowsMultipleSelection=false

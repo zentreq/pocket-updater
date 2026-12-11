@@ -1,3 +1,7 @@
+# 0.3.35 — Native offline Pocket preset editing (build 47)
+
+Supports reviewed 2931-byte Pocket V004/V100 exported preset files for offline RGB editing, native .spp export and all-112-record white shortcut. Preserves non-RGB bytes and keeps the existing live-write whitelist unchanged. V100 LED/dual-Bluetooth live settings are a separate research milestone pending captured configuration frames. No firmware or Bluetooth OTA changes.
+
 # 0.3.34 — Post-update readback and phase telemetry (build 46)
 
 0.3.33 hardware baseline: full single-bank cross-model OTA from STARRYPAD MINI_008 to SMC-PAD Pocket_100, E6=00, E7=00000000, reboot and two live V100 identity replies. Post-update AE02 subscription disconnected before challenge twice. 0.3.34 keeps the wire transfer and admission unchanged. Adds independent identity-only connection, historical identity and readback status, bounded automatic post-reboot scan and identity-only query on a unique UUID/address-bound peer, explicit physical selection if binding changed, experimental immediate V100 HashPair reset after AE02 subscription, phase-specific estimated progress from E8 and unique requested bytes, rate/elapsed/ETA, monotonic timestamp and compact E5 logs (optional verbose with offsets). No automatic Keychain/database deletion. CI and hardware pending.

@@ -4,7 +4,7 @@
 
 Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
-**Current version: 0.3.34 (post-update readback and phase telemetry).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
+**Current version: 0.3.35 (post-update readback and phase telemetry).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
 
 ## Features
 
@@ -56,3 +56,7 @@ Topology is read automatically before installation. A separate experimental sing
 ### Native hash-pair
 
 0.3.20 performs the Jieli SDK default challenge-response before the topology probe and each installation connection, including the reconnected single-bank loader. Fresh OS randomness, verified response and peer completion are required. No authentication-failure fallback. The algorithm is independently expressed in Swift and checked against public SDK vectors. This legacy public-default protocol is not unique-unit cryptographic attestation; existing identity/package/loader checks remain required. Actual hardware acceptance is unverified.
+
+
+### 0.3.35
+Native offline Pocket .spp RGB editing and all-record white shortcut. Live V100 configuration commands are not enabled. Existing OTA and live settings write gates are unchanged.

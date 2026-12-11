@@ -6,12 +6,12 @@ import Foundation
 
 enum PadPresetLayout: String, CaseIterable {
     case donner = "STARRYPAD MINI 008/010"
-    case pocket = "SMC-PAD Pocket 004"
+    case pocket = "SMC-PAD Pocket (V004 / V100 preset files)"
     var stride: Int { self == .donner ? 42 : 26 }
     var profileSize: Int { stride * 112 + 19 }
     var total: Int { profileSize * 4 }
     var flashBase: Int { self == .donner ? 0x79000 : 0x7b000 }
-    var fileExtension: String { self == .donner ? "spm" : "bin" }
+    var fileExtension: String { self == .donner ? "spm" : "spp" }
     static func forIdentity(_ identity: String) -> Self? {
         switch identity {
         case "STARRYPAD MINI_008", "STARRYPAD MINI_010": return .donner
@@ -58,6 +58,10 @@ struct PadSettingsDocument {
         guard rgb.count==3, (0..<count).contains(profile) else {throw FXError("Invalid RGB or profile")}
         let a=try layout.rgbAddress(profile:profile,record:record)
         bytes.replaceSubrange(a..<a+3,with:rgb)
+    }
+    mutating func setProfileRGB(_ rgb:[UInt8], profile:Int) throws {
+        guard rgb.count==3,(0..<count).contains(profile) else {throw FXError("Invalid RGB or profile")}
+        for i in 0..<112 {try setRGB(rgb,profile:profile,record:i)}
     }
     func profile(_ p:Int) throws -> Data {
         guard (0..<count).contains(p) else{throw FXError("Invalid profile")}
