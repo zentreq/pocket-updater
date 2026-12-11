@@ -95,7 +95,7 @@ struct BLELabView:View {
     }
     private var researchCard:some View {
         Card(title:"V100 management research",symbol:"slider.horizontal.3") {
-                Text("Live LED settings, Bluetooth roles and PY1–PY4 scripts remain unavailable until the management request/response format is established. Use Pad Settings to inspect exported .spp files offline. Export separate endpoint snapshots to compare them here.").foregroundColor(.secondary)
+                Text("Use Pad Settings for the experimental V100 USB RGB trial. Script Lab inspects local compiled .spy candidates and decoded management captures. Wireless LED writes, role changes and device script deployment remain unavailable pending verified transactions.").foregroundColor(.secondary)
             }
     }
     private func peerLabel(_ peer:BluetoothOTAProbe.Peer)->String {

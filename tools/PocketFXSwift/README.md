@@ -1,3 +1,7 @@
+# 0.3.39 — Script Lab and management capture inspection (build 51)
+
+Four local staging slots, bounded SPY1 candidate inspection (size and assumed offset-zero magic only), SHA-256/full-file CRC32 fingerprints and header hex. Import local decoder JSON, inspect connection/direction/attribute/command groups, payload markers and byte differences. No script execution, device slot read, upload or role writes. No change to OTA or 0.3.38 experimental RGB admission. Build 50 runner was cancelled before steps; build 49 SwiftUI type-check fix retained. Hardware and macOS CI pending.
+
 # 0.3.38 — Experimental V100 USB RGB transactions (build 50)
 
 Fix 0.3.37 Bluetooth Lab SwiftUI type-check failure by splitting the view. V100 read admission uses reviewed preset file layout and CPU-view partition location. Experimental initial RGB apply requires matching logical/CPU-view settings, a same-unit vendor SPP exactly matching the edited preset, one changed RGB field, backup and explicit confirmation. Full logical/CPU readback unlocks further RGB edits only for the same in-memory snapshot and selected port. V100 compatibility untested. No role/script command values inferred from strings. No OTA changes.
