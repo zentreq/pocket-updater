@@ -7,6 +7,18 @@ struct RCSPInstallSession {
     enum Stage: Equatable { case idle, features, topologyRead, fileInfo, eligibility, entering, transfer, route, awaitingReconnect, reconnectFeatures, verified, rebootRequested, rebootAcknowledged, loaderRequired, failed }
     private(set) var stage: Stage = .idle
     private(set) var progress: Double = 0
+    // Telemetry only; no change to transfer admission, packet handling or bounds.
+    var transferPhaseName: String {loaderPhase ? "Loader" : "Firmware"}
+    var transferRequestedBytes: Int {transfer?.requestedBytes ?? 0}
+    var transferUniqueBytes: Int {transfer?.uniqueBytes ?? 0}
+    var transferReportedTotal: Int? {transfer?.reportedTotal}
+    var transferReportedCurrent: Int? {transfer?.reportedCurrent}
+    var estimatedPhaseProgress: Double? {
+        guard let t=transfer,let total=t.reportedTotal,total>0 else{return nil}
+        // E8 is device-reported phase size, not whole UFW size. Pull requests
+        // include metadata, overlap and retries, so this is an estimate only.
+        return min(0.99,Double(max(t.uniqueBytes,t.reportedCurrent ?? 0))/Double(total))
+    }
     enum Profile { case bleDualBank, usbHIDLoader, bleProbe, bleSingleBank }
     private var needsLoader = false
     private var loaderPhase = false

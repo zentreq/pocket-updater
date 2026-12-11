@@ -4,7 +4,7 @@
 
 Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
-**Current version: 0.3.33 (vendor-trace-driven Bluetooth OTA).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
+**Current version: 0.3.34 (post-update readback and phase telemetry).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
 
 ## Features
 
@@ -24,6 +24,8 @@ The public GitHub Actions workflow builds and tests the native app, retains the 
 GPL-3.0-only for the updater. Third-party notices and build-time dependencies are retained in the source and application bundle. Firmware is obtained separately by the user. No proprietary device firmware or private research archives are included in this repository.
 
 ## Experimental Bluetooth cross-model research
+
+0.3.33 completed a hardware-tested cross-model OTA from STARRYPAD MINI_008 to SMC-PAD Pocket_100, including live identity readback after reboot. 0.3.34 adds independent identity readback, automatic bound post-reboot rediscovery, experimental immediate V100 authentication timing and phase telemetry. No automatic privileged bond repair. Hardware and CI verification of 0.3.34 pending.
 
 0.3.33 follows the observed SincoOTA wire sequence: preserve healthy bonds, targeted forget recovery on stale-bond errors, full BLE target info, `0B 00 01`, device-initiated disconnect, direct original UUID loader reconnection, four-byte zero E3/E7 acknowledgements. Existing authentication, bound loader validation, package admission, and recovery consent remain mandatory. Hardware validation pending.
 
