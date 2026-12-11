@@ -1,3 +1,7 @@
+# 0.3.31 — Forget only known Bluetooth devices (build 43)
+
+New advertising controllers without a remembered UUID/address, paired record or system connection skip forget. Known controllers require a targeted forget attempt; a retained internal paired-list record after bounded retry is a warning, not proof of failed BLE communication. Fresh bound advertisement, disconnected state, system connection release, SINCO identity, HashPair, topology, explicit risk consent and device eligibility remain mandatory. No forget during an active OTA or loader handoff. Hardware and CI verification pending.
+
 # 0.3.30 — Live peer picker and persistent paired-record recovery (build 42)
 
 Remembered-only peers hidden by default; exact-address duplicates collapsed, live advertisements preferred, separate same-name controllers retained. Explicit selection of a live or system-connected device is mandatory. Forget requests use the exact paired-list object if present, with one bounded retry after system connection release. If macOS still reports a paired entry, block OTA and offer direct Bluetooth Settings fallback. No claim of guaranteed automatic BLE unpair through private APIs. Includes 0.3.29 compact loader fix. Hardware verification pending.
