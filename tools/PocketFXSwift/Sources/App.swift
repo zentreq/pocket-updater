@@ -654,28 +654,30 @@ struct ContentView: View {
     @ObservedObject var model: Model
     @StateObject private var bluetooth = BluetoothOTAProbe()
     @StateObject private var scriptLab = ScriptLabWorkspace()
+    @StateObject private var hardwareProbe = HardwareProbe()
+    private var probeAvailable:Bool {!model.busy && bluetooth.canStartLab}
     @State private var page=0
     var body: some View {
         HStack(spacing:0) {
             VStack(alignment:.leading,spacing:12) {
                 Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:49,height:49).padding(.bottom,5)
                 Text("Pocket Updater").font(pocketFont(18,"Medium")).fixedSize(horizontal:false,vertical:true);Text("Firmware & backup").font(pocketFont(11)).foregroundColor(.secondary).padding(.bottom,16)
-                nav("Firmware / USB", "arrow.up.circle",0);nav("Pad USB Write","cable.connector",4);nav("Bluetooth OTA","antenna.radiowaves.left.and.right",3);nav("Bluetooth Lab","waveform.path.ecg",6);nav("Pad Settings","slider.horizontal.3",5);nav("Script Lab","doc.text",7);nav("Backups","externaldrive",2);nav("Diagnostics","waveform.path",1)
+                nav("Firmware / USB", "arrow.up.circle",0);nav("Pad USB Write","cable.connector",4);nav("Bluetooth OTA","antenna.radiowaves.left.and.right",3);nav("Bluetooth Lab","waveform.path.ecg",6);nav("Pad Settings","slider.horizontal.3",5);nav("Script Lab","doc.text",7);nav("Hardware Probe","waveform.path.ecg",8);nav("Backups","externaldrive",2);nav("Diagnostics","waveform.path",1)
                 Spacer();Text("Native macOS · \(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.12")").font(pocketFont(10)).foregroundColor(.secondary)
             }.padding(20).frame(width:185).background(Color(nsColor:.windowBackgroundColor))
             Divider()
             VStack(alignment:.leading,spacing:0) {
                 HStack {
                     VStack(alignment:.leading,spacing:5) {
-                        Text(page == 7 ? "Script Lab" : page == 6 ? "Bluetooth Lab" : (page == 3 ? (bluetooth.identity.isEmpty ? "Bluetooth OTA" : bluetooth.identity) : (model.detected.map { OTA.family($0.identity) } ?? "Firmware management"))).font(pocketFont(24,"Medium"))
-                        Text(page == 7 ? "Offline script and management capture inspection" : page == 6 ? "Read-only management protocol research" : (page == 3 ? "Bluetooth device · independent of USB" : (model.detected.map { "Firmware \(OTA.version($0.identity))" } ?? "USB MIDI firmware updater"))).font(pocketFont(12)).foregroundColor(.secondary)
-                    };Spacer();Button { if page == 6 {bluetooth.scanLab()} else if page == 3 {bluetooth.scan()} else {model.scan()} } label: { Label("Scan",systemImage:"arrow.clockwise") }.disabled(model.busy || (page == 6 && !bluetooth.canStartLab) || (page == 3 && (bluetooth.active || bluetooth.scanning || bluetooth.writing)))
+                        Text(page == 8 ? "Hardware Probe" : page == 7 ? "Script Lab" : page == 6 ? "Bluetooth Lab" : (page == 3 ? (bluetooth.identity.isEmpty ? "Bluetooth OTA" : bluetooth.identity) : (model.detected.map { OTA.family($0.identity) } ?? "Firmware management"))).font(pocketFont(24,"Medium"))
+                        Text(page == 8 ? "MIDI monitoring and LED feedback measurement" : page == 7 ? "Offline script and management capture inspection" : page == 6 ? "Read-only management protocol research" : (page == 3 ? "Bluetooth device · independent of USB" : (model.detected.map { "Firmware \(OTA.version($0.identity))" } ?? "USB MIDI firmware updater"))).font(pocketFont(12)).foregroundColor(.secondary)
+                    };Spacer();Button { if page == 8 {hardwareProbe.refresh()} else if page == 6 {bluetooth.scanLab()} else if page == 3 {bluetooth.scan()} else {model.scan()} } label: { Label("Scan",systemImage:"arrow.clockwise") }.disabled(model.busy || (page == 8 && !probeAvailable) || (page == 6 && !bluetooth.canStartLab) || (page == 3 && (bluetooth.active || bluetooth.scanning || bluetooth.writing)))
                 }.padding(24)
                 Divider()
-                ScrollView { VStack(alignment:.leading,spacing:18) { if page == 0 { firmware } else if page == 2 { originalBackup } else if page == 3 { BluetoothOTAView(model:model,probe:bluetooth) } else if page == 4 { PadUSBWriteView(model:model) } else if page == 5 { PadSettingsView(model:model) } else if page == 6 { BLELabView(model:model,probe:bluetooth) } else if page == 7 { ScriptLabView(workspace:scriptLab) } else { diagnostics } }.padding(24).frame(maxWidth:850) }
+                ScrollView { VStack(alignment:.leading,spacing:18) { if page == 0 { firmware } else if page == 2 { originalBackup } else if page == 3 { BluetoothOTAView(model:model,probe:bluetooth) } else if page == 4 { PadUSBWriteView(model:model) } else if page == 5 { PadSettingsView(model:model) } else if page == 6 { BLELabView(model:model,probe:bluetooth) } else if page == 7 { ScriptLabView(workspace:scriptLab) } else if page == 8 { HardwareProbeView(probe:hardwareProbe,available:probeAvailable) } else { diagnostics } }.padding(24).frame(maxWidth:850) }
                 Divider()
                 VStack(alignment:.leading,spacing:7) {
-                    Text(page == 3 || page == 6 ? bluetooth.status : model.status).font(pocketFont(12)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                    Text(page == 8 ? hardwareProbe.status : (page == 3 || page == 6 ? bluetooth.status : model.status)).font(pocketFont(12)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                     if model.busy { if let f=model.fraction { ProgressView(value:f) } else { ProgressView().progressViewStyle(.linear) } }
                 }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
             }
@@ -685,6 +687,7 @@ struct ContentView: View {
                 model.openFirmware(URL(fileURLWithPath:path),expectedSHA:ProcessInfo.processInfo.environment["POCKETFX_UI_FIRMWARE_SHA"] ?? "")
             }
         }
+            .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in hardwareProbe.stop()}
             .alert("Update Firmware?",isPresented:$model.confirm) {
                 Button("Cancel",role:.cancel) {};Button("Update",role:.destructive) { model.update() }
             } message: {
@@ -697,7 +700,7 @@ struct ContentView: View {
 
     }
     private func nav(_ label:String,_ icon:String,_ index:Int)->some View {
-        Button {page=index} label: {
+        Button {if page == 8 && index != 8 {hardwareProbe.stop()};page=index} label: {
             HStack(spacing:9) {
                 Image(systemName:icon).font(.system(size:18,weight:.light))
                 Text(label).font(pocketFont(13,page==index ? "SemiBold":"Regular"))

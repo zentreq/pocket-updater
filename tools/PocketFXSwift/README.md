@@ -1,3 +1,7 @@
+# 0.3.41 — Native MIDI Hardware Probe (build 53)
+
+Independent CoreMIDI endpoint inventory, selected-source monitor (notes, pressure, CC, pitch, clock/transport, SysEx length only), strike velocity statistics, individually armed pad-note feedback pulses, manual palette tests and observations, targeted note-on-zero cleanup, local JSON export. No SysEx sends, firmware/management/config writes, MIDI forwarding or broad note sweeps. Output restricted to identifiable non-private pad hardware entities. 0.3.40 passed CI; 0.3.41 compilation/hardware pending.
+
 # 0.3.40 — Captured V100 management transactions (build 52)
 
 Bluetooth Lab reads SPYD INFO, four slot records, BHCF HOST, BHPR peer. Explicit Auto/Central writes and original-program command use capture-derived framing, strict target and readback checks. Peripheral write, nonblank target name, wireless RGB writes, script upload/run are not enabled. Existing OTA admission unchanged. Tests and hardware validation pending.
