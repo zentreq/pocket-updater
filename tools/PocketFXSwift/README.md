@@ -1,3 +1,7 @@
+# 0.3.32 — Restore original Bluetooth forget operation (build 44)
+
+Restore the 0.3.25 address-created IOBluetoothDevice remove call, single attempt, immediate duplicate-enabled scan and two-second settle gate for known controllers. Require exact original BLE address, disconnected state, absent paired record and no matching system connection before validation. Remove the retained-record bypass and paired-list-object retry. New devices still skip forget; live picker, later loader fixes and all write gates retained. This is a rollback experiment, not evidence that macOS will clear an existing BLE bond. No bulk deletion by device name. Hardware verification pending.
+
 # 0.3.31 — Forget only known Bluetooth devices (build 43)
 
 New advertising controllers without a remembered UUID/address, paired record or system connection skip forget. Known controllers require a targeted forget attempt; a retained internal paired-list record after bounded retry is a warning, not proof of failed BLE communication. Fresh bound advertisement, disconnected state, system connection release, SINCO identity, HashPair, topology, explicit risk consent and device eligibility remain mandatory. No forget during an active OTA or loader handoff. Hardware and CI verification pending.
