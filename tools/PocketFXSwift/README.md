@@ -1,3 +1,7 @@
+# 0.3.37 — Bluetooth Lab (build 49)
+
+Read-only research mode using the existing central, mutually exclusive with OTA: duplicate-enabled advertisement scan, exact UUID selection, GATT discovery, optional explicit reviewed SINCO identity query (0x11), bounded selected-endpoint JSON snapshot export/import and structural comparison. No AE02 subscription, HashPair, firmware or configuration writes in Lab. Live V100 settings still require vendor management frames; offline .spp editor unchanged. CI/hardware pending.
+
 # 0.3.36 — Bulk LED colour and local animation lab (build 48)
 
 Select any colour for displayed 16 records, the selected 112-record preset, or all loaded presets. Export single .spp/.spm or raw four-preset bank. Six local looping 4×4 animation previews, selectable colour/tempo, export of host-only RGB frame JSON. Existing hardware write gates unchanged; V100 live control not enabled. Management BLE and SPY1 scripting research requirements are tracked privately.

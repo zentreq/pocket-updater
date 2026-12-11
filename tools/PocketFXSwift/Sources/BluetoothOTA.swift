@@ -15,6 +15,52 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         let advertised: String
     }
     @Published private(set) var peers: [Peer] = []
+    @Published private(set) var labMode=false
+    @Published private(set) var labReady=false
+    @Published private(set) var labSnapshots:[UUID:BLELabSnapshot]=[:]
+    private var labPending:[ObjectIdentifier:Int]=[:]
+    private var labStart:Double=0
+    var canStartLab:Bool {!active && !writing && !scanning && !pendingScan && !restartAutoScanPending}
+    var labSelected:BLELabSnapshot? {selection.flatMap{labSnapshots[$0]}}
+    var labPeers:[Peer] {peers.filter{labSnapshots[$0.id] != nil}.sorted{$0.rssi==$1.rssi ? $0.id.uuidString<$1.id.uuidString : ($0.rssi==127 ? false : ($1.rssi==127 ? true : $0.rssi>$1.rssi))}}
+    func scanLab(){guard canStartLab else{return};scan(research:true)}
+    private func labEvent(_ kind:String,_ detail:String) {
+        guard labMode,let id=chosen?.identifier ?? selection,var snap=labSnapshots[id] else{return}
+        snap.event(kind,detail,elapsed:ProcessInfo.processInfo.systemUptime-labStart);labSnapshots[id]=snap
+    }
+    private static func labHex(_ d:Data)->String {d.prefix(512).map{String(format:"%02x",$0)}.joined()}
+    private func captureLabAdvertisement(_ p:CBPeripheral,name:String,data:[String:Any],rssi:Int) {
+        let id=p.identifier
+        guard labSnapshots[id] != nil || labSnapshots.count<128 else{return}
+        var snap=labSnapshots[id] ?? BLELabSnapshot(uuid:id.uuidString,name:String(name.prefix(256)),capturedAt:Date())
+        if name != "Unnamed device"{snap.name=String(name.prefix(256))}
+        snap.recordRSSI(rssi)
+        func ids(_ key:String)->[String] {Array(Set((data[key] as? [CBUUID] ?? []).prefix(128).map(short))).sorted()}
+        if data[CBAdvertisementDataServiceUUIDsKey] != nil {snap.advertisedServices=ids(CBAdvertisementDataServiceUUIDsKey)}
+        if data[CBAdvertisementDataOverflowServiceUUIDsKey] != nil {snap.overflowServices=ids(CBAdvertisementDataOverflowServiceUUIDsKey)}
+        if data[CBAdvertisementDataSolicitedServiceUUIDsKey] != nil {snap.solicitedServices=ids(CBAdvertisementDataSolicitedServiceUUIDsKey)}
+        if let m=data[CBAdvertisementDataManufacturerDataKey] as? Data {snap.manufacturerHex=Self.labHex(m)}
+        if let m=data[CBAdvertisementDataServiceDataKey] as? [CBUUID:Data] {
+            var fields=[String:String]();for (k,v) in m.prefix(128){fields[short(k)]=Self.labHex(v)};snap.serviceData=fields
+        }
+        if let n=data[CBAdvertisementDataIsConnectable] as? NSNumber {snap.connectable=n.boolValue}
+        if let n=data[CBAdvertisementDataTxPowerLevelKey] as? NSNumber {snap.txPower=n.intValue}
+        labSnapshots[id]=snap
+    }
+    func connectLab() {
+        guard labMode,!active,!writing,!pendingScan,!restartAutoScanPending,let id=selection,
+              var snap=labSnapshots[id],snap.advertisementCount>0 || snap.systemConnected,
+              let p=peripherals[id],let c=central,c.state == .poweredOn,
+              p.state == .disconnected || p.state == .connected else{return}
+        labReady=false;labPending=[:];offerForgetRecovery=false;forgetNeedsSettings=false;identityOnly=true
+        snap.services=[];snap.discoveryComplete=false;snap.identity=nil;snap.events=[];snap.droppedEvents=0;labSnapshots[id]=snap
+        connectFresh(p,c,requiredForget:false,pairedRecordRetained:false)
+        labEvent("connect","Selected UUID; no forget, no automatic identity query, no RCSP")
+    }
+    var canReadLabIdentity:Bool {
+        labMode && labReady && active && !writing && canReadIdentity && !waitingForIdentity && !waitingForControlRelease && chosen?.state == .connected && identity.isEmpty
+    }
+    func readLabIdentity(){guard canReadLabIdentity else{return};readIdentity()}
     @Published var selection: UUID? { didSet { if selection != oldValue { authorized=false } } }
     @Published var showAll = false
     @Published var authorized = false
@@ -177,7 +223,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     private var pairingGeneration = 0
     private var pairingChallengeSent = false
     @Published private(set) var pairingStatus = "Not paired"
-    var canProbeTopology: Bool { !writing && rcspAvailable && !waitingForIdentity && !waitingForControlRelease && chosen?.state == .connected && PadWriteAdmission.normalIdentity(identity) }
+    var canProbeTopology: Bool { !labMode && !writing && rcspAvailable && !waitingForIdentity && !waitingForControlRelease && chosen?.state == .connected && PadWriteAdmission.normalIdentity(identity) }
     var admissionText: String {
         guard let f=selectedFile, !identity.isEmpty else { return "Select firmware and read device identity." }
         do { try PadWriteAdmission.check(f.info,sha:f.sha,live:identity,experimentalConfirmed:true,crossModelConfirmed:crossModel); return crossModel ? "Laboratory admission: \(identity) → \(f.info.identity). All decoded member CRCs pass. Physical board/layout compatibility is NOT verified." : "Host policy permits this selection; device eligibility and topology still required." }
@@ -193,6 +239,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     private var postRestartIdentity: String?
     private var postRestartPeer: UUID?
     var installBlocker: String? {
+        guard !labMode else{return "Bluetooth Lab is read-only. Disconnect and scan from Bluetooth OTA first."}
         guard !writing else {return "Bluetooth operation in progress."}
         guard active, chosen?.state == .connected, selection == chosen?.identifier else {return "Connect & Validate the selected Bluetooth device."}
         guard freshOTAPeer == chosen?.identifier else {return "Selected-device connection preflight not completed."}
@@ -598,8 +645,11 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         let w = DispatchWorkItem(block: action); timeout = w
         DispatchQueue.main.asyncAfter(deadline:.now()+seconds,execute:w)
     }
-    func scan() {
-        guard !active, !writing, !scanning else {return}
+    func scan(research:Bool=false) {
+        guard !active,!writing,!scanning,!pendingScan else{return}
+        guard !research || !restartAutoScanPending else{return}
+        labMode=research;labReady=false;labPending=[:]
+        if research {labSnapshots=[:];labStart=ProcessInfo.processInfo.systemUptime;offerForgetRecovery=false;forgetNeedsSettings=false}
         peers=[];peripherals=[:];selection=nil;pendingScan=true
         if central == nil { central = CBCentralManager(delegate:self,queue:.main) }
         if central?.state == .poweredOn { beginScan() }
@@ -611,14 +661,21 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         let remembered=(UserDefaults.standard.stringArray(forKey:rememberedKey) ?? []).compactMap{UUID(uuidString:$0)}
         let known=c.retrievePeripherals(withIdentifiers:remembered)
         let connected=c.retrieveConnectedPeripherals(withServices:discoveryServices)
-        for p in known {recordPeer(p,name:p.name ?? "Known device",rssi:127,advertised:"Remembered only")}
-        for p in connected {recordPeer(p,name:p.name ?? "Connected device",rssi:127,advertised:"System-connected")}
+        if !labMode {for p in known {recordPeer(p,name:p.name ?? "Known device",rssi:127,advertised:"Remembered only")}}
+        for p in connected {
+            if labMode && labSnapshots.count<128 {
+                var snap=BLELabSnapshot(uuid:p.identifier.uuidString,name:String((p.name ?? "Connected device").prefix(256)),capturedAt:Date())
+                snap.systemConnected=true;labSnapshots[p.identifier]=snap
+            }
+            recordPeer(p,name:p.name ?? "Connected device",rssi:127,advertised:"System-connected")
+        }
         note("Remembered UUIDs: \(known.count); system-connected peers: \(connected.count).")
         status = "Discovering advertising and already connected Bluetooth devices…"
         note("Retrieved \(peers.count) known / system-connected BLE peers before advertisement scan.")
-        c.scanForPeripherals(withServices:nil, options:[CBCentralManagerScanOptionAllowDuplicatesKey:false])
+        c.scanForPeripherals(withServices:nil, options:[CBCentralManagerScanOptionAllowDuplicatesKey:labMode])
         deadline(12) { [weak self] in
             guard let self = self, self.scanning else { return }; self.central?.stopScan(); self.scanning = false
+            if self.labMode {self.status="Lab scan complete. Select an endpoint by UUID and inspect GATT. No device commands sent.";return}
             if let id=self.selection,!self.visiblePeers.contains(where:{$0.id == id}) {self.selection=nil}
             self.status = "Scan complete. Select your physical device and click Connect & Validate or Read Identity Only."
             if self.restartAutoScanPending {
@@ -652,6 +709,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         guard scanning else { return }
         let name = (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? peripheral.name ?? "Unnamed device"
         let ids = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []).map(short).joined(separator:", ")
+        if labMode {captureLabAdvertisement(peripheral,name:name,data:advertisementData,rssi:RSSI.intValue);recordPeer(peripheral,name:name,rssi:RSSI.intValue,advertised:ids);return}
         if let address=forgetAddress,let original=forgetOriginalID {
             forgetAdvertisements += 1
             let observed=resolvedAddress(peripheral,central)
@@ -686,12 +744,13 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         peripherals[id]=peripheral
         // Do not leave a stale remembered UUID selected when the same
         // exact address has a live advertisement. Never switch by name.
-        if !active,rssi != 127,let old=selection,old != id,let c=central,
+        if !labMode,!active,rssi != 127,let old=selection,old != id,let c=central,
            let previous=peripherals[old],let address=resolvedAddress(peripheral,c),
            resolvedAddress(previous,c) == address,
            peers.first(where:{$0.id == old})?.rssi == 127 {selection=id}
     }
     func connect(recoverBond:Bool = false,readOnlyIdentity:Bool = false) {
+        guard !labMode else {status="Disconnect and run a normal Bluetooth OTA scan before OTA validation.";return}
         guard let id = selection, let p = peripherals[id], let c = central, c.state == .poweredOn, !active else { return }
         guard visiblePeers.contains(where:{$0.id == id && ($0.rssi != 127 || $0.advertised == "System-connected")}) else {
             status="Select a currently advertising or system-connected controller, not a remembered-only entry.";return
@@ -775,7 +834,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         identity="";crossModel=false;singleBank=false;p.delegate=self
         note("Selected BLE name: \(peers.first(where: {$0.id == id})?.name ?? p.name ?? "Unnamed")")
         note("Advertised services: \(peers.first(where: {$0.id == id})?.advertised ?? "")")
-        status = identityOnly ? "Connecting to read firmware identity only…" : "Connecting & validating selected device…"
+        status = labMode ? "Connecting for read-only GATT discovery…" : (identityOnly ? "Connecting to read firmware identity only…" : "Connecting & validating selected device…")
         deadline(15) { [weak self] in self?.failed("Connection/service discovery timed out.") }
         if p.state == .connected {centralManager(c,didConnect:p)} else {c.connect(p,options:nil)}
     }
@@ -786,6 +845,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         controlWrite = nil; controlNotify = nil; pendingServices = []; waitingForIdentity = false; identityBytes = []; canReadIdentity = false; rcspAvailable = false; rcspWrite = false; rcspNotify = false; otaWrite=nil; otaNotify=nil
     }
     func stop() {
+        if labMode {labEvent("stop","Local research connection released");labReady=false;labPending=[:]}
         forgetAddress=nil;forgetOriginalID=nil;forgetCandidates=[:];forgetGeneration += 1
         pendingScan = false; timeout?.cancel(); timeout = nil; central?.stopScan(); scanning = false
         if let p = chosen { p.delegate = nil; central?.cancelPeripheralConnection(p) }
@@ -806,6 +866,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         if reconnectingLoader {note(error?.localizedDescription ?? "Loader connection failed");scanForLoader();return}
         let e=error as NSError?
         if let e=e {note("CoreBluetooth connection failure: \(e.domain) code=\(e.code)")}
+        if labMode {labEvent("connect-error",e.map{"\($0.domain) code=\($0.code)"} ?? "No error details");failed(error?.localizedDescription ?? "BLE lab connection failed");return}
         let bondLost=e?.domain == CBErrorDomain && e?.code == 14
         let mayRecover=bondLost && !recoveryAttempted
         failed(error?.localizedDescription ?? "BLE connection failed")
@@ -831,7 +892,8 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
             }
             return
         }
-        if let e=error as NSError? {note("CoreBluetooth disconnect: \(e.domain) code=\(e.code)")}
+        if let e=error as NSError? {note("CoreBluetooth disconnect: \(e.domain) code=\(e.code)");labEvent("disconnect","\(e.domain) code=\(e.code)")}
+        else {labEvent("disconnect","No error details")}
         if probingTopology,!identity.isEmpty {
             let observed=identity
             let detail=pairingChallengeSent ? "during authentication" : "before fresh challenge"
@@ -845,6 +907,10 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         if reconnectingLoader,session?.stage == .awaitingReconnect,!loaderAttemptConnected {
             note("Expected service invalidation during loader handoff; will rediscover on bound connection.");return
         }
+        if labMode {
+            if var snap=labSnapshots[peripheral.identifier] {snap.discoveryComplete=false;labSnapshots[peripheral.identifier]=snap}
+            labEvent("invalidated","GATT services changed");failed("Lab GATT services changed. Inspect again.");return
+        }
         if invalidatedServices.contains(where:{[ "AE00","AE40" ].contains(short($0.uuid))}) {
             failed("Selected peer changed SINCO/RCSP services; validation invalidated.")
         }
@@ -854,11 +920,39 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         if let error = error { failed(error.localizedDescription); return }
         let services = peripheral.services ?? []
         guard !services.isEmpty else { failed("No GATT services discovered."); return }
+        if labMode {
+            guard services.count<=128,var snap=labSnapshots[peripheral.identifier] else{failed("Lab service count exceeds bounds.");return}
+            snap.services=services.map{BLELabSnapshot.Service(uuid:short($0.uuid),primary:$0.isPrimary)}
+            labSnapshots[peripheral.identifier]=snap;labPending=[:]
+            for (i,s) in services.enumerated(){labPending[ObjectIdentifier(s)]=i;peripheral.discoverCharacteristics(nil,for:s)}
+            labEvent("services","\(services.count) GATT services discovered");return
+        }
         pendingServices = Set(services.map(\.uuid))
         for s in services { note("Service \(s.uuid.uuidString)"); peripheral.discoverCharacteristics(nil,for:s) }
     }
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard chosen === peripheral, pendingServices.contains(service.uuid) else { return }
+        guard chosen === peripheral else{return}
+        if labMode {
+            guard let index=labPending.removeValue(forKey:ObjectIdentifier(service)),var snap=labSnapshots[peripheral.identifier] else{return}
+            if let error=error {labEvent("gatt-error",error.localizedDescription);failed(error.localizedDescription);return}
+            let chars=service.characteristics ?? []
+            guard chars.count<=128,snap.services.indices.contains(index) else{failed("Lab characteristic count exceeds bounds.");return}
+            snap.services[index].characteristics=chars.map{.init(uuid:short($0.uuid),properties:$0.properties.rawValue,notifying:$0.isNotifying)}
+            labSnapshots[peripheral.identifier]=snap
+            if labPending.isEmpty {
+                let controls=(peripheral.services ?? []).filter{short($0.uuid)=="AE40"}
+                if controls.count==1 {
+                    let ws=(controls[0].characteristics ?? []).filter{short($0.uuid)=="AE41" && ($0.properties.contains(.write) || $0.properties.contains(.writeWithoutResponse))}
+                    let ns=(controls[0].characteristics ?? []).filter{short($0.uuid)=="AE42" && ($0.properties.contains(.notify) || $0.properties.contains(.indicate))}
+                    if ws.count==1,ns.count==1 {controlWrite=ws[0];controlNotify=ns[0];canReadIdentity=true}
+                }
+                timeout?.cancel();timeout=nil;labReady=true;snap.discoveryComplete=true;labSnapshots[peripheral.identifier]=snap
+                status="GATT discovery complete. No device commands sent. Optional SINCO identity query if supported."
+                labEvent("gatt-complete","\(snap.services.count) services; \(snap.profile). No role inferred from UUIDs.")
+            }
+            return
+        }
+        guard pendingServices.contains(service.uuid) else{return}
         if let error = error { failed(error.localizedDescription); return }
         let sid = short(service.uuid)
         for c in service.characteristics ?? [] {
@@ -892,7 +986,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         }
     }
     func readIdentity() {
-        guard canReadIdentity, !waitingForIdentity, let p = chosen, p.state == .connected, let n = controlNotify else { return }
+        guard canReadIdentity,!waitingForIdentity,!waitingForControlRelease,(!labMode || labReady),let p = chosen, p.state == .connected, let n = controlNotify else { return }
         identity = ""; identityBytes = []; waitingForIdentity = true; canReadIdentity = false
         status = "Reading SINCO identity (no firmware writes)…"
         deadline(6) { [weak self] in self?.failed("SINCO identity probe timed out; this BLE protocol may differ.") }
@@ -905,6 +999,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
               t == .withResponse || p.canSendWriteWithoutResponse else { failed("BLE identity request cannot be queued safely."); return }
         p.writeValue(WirelessIdentityProbe.request,for:c,type:t)
         note("Sent read-only SINCO identity query (command 0x11).")
+        labEvent("identity-tx",Self.labHex(Data(WirelessIdentityProbe.request)))
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         guard chosen === peripheral else{return}
@@ -982,13 +1077,15 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         if let error = error { failed(error.localizedDescription); return }
         guard let d = characteristic.value, d.count <= 256-identityBytes.count else { failed("Identity response exceeds limit"); return }
         identityBytes += d
+        labEvent("identity-rx",Self.labHex(d))
         do {
             if let id = try WirelessIdentityProbe.parse(identityBytes) {
                 timeout?.cancel(); waitingForIdentity = false; identity = id; canReadIdentity = true
                 note("Verified SINCO identity: \(id)")
+                if labMode,var snap=labSnapshots[peripheral.identifier] {snap.identity=id;labSnapshots[peripheral.identifier]=snap;labEvent("identity",id)}
                 lastIdentityText="\(id) · UUID \(peripheral.identifier.uuidString)"
                 status="Identity read successfully; choose an admitted FWSC."
-                if let expected=postRestartIdentity {
+                if !labMode,let expected=postRestartIdentity {
                     let observed=central.flatMap{resolvedAddress(peripheral,$0)}
                     let uuidMatch=peripheral.identifier == postRestartPeer || peripheral.identifier == postRestartApplicationPeer
                     let bound:Bool
@@ -1048,8 +1145,8 @@ struct BluetoothOTAView: View {
                         Text("Select your physical controller…").tag(UUID?.none)
                         ForEach(probe.visiblePeers) { peer in Text("\(peer.name) \(peer.rssi == 127 ? "" : "(\(peer.rssi) dBm)") \(peer.advertised)").tag(Optional(peer.id)) }
                     }.disabled(probe.active)
-                    Button(probe.connectButtonTitle) { probe.connect() }.disabled(probe.selection == nil || probe.active)
-                    Button("Read Identity Only"){probe.connect(readOnlyIdentity:true)}.disabled(probe.selection == nil || probe.active)
+                    Button(probe.connectButtonTitle) { probe.connect() }.disabled(probe.selection == nil || probe.active || probe.labMode)
+                    Button("Read Identity Only"){probe.connect(readOnlyIdentity:true)}.disabled(probe.selection == nil || probe.active || probe.labMode)
                     if probe.active && probe.canProbeTopology && probe.topology == nil {
                         Button("Validate OTA"){probe.probeTopology()}
                     }
@@ -1059,6 +1156,7 @@ struct BluetoothOTAView: View {
                     Text("Connect directly to new or known controllers, including healthy MIDI connections. Targeted forget is only a recovery option after a stale-bond connection error. SINCO identity, Jieli authentication and topology remain mandatory.").font(.system(size:11)).foregroundColor(.secondary)
                 }
                 Text(probe.status).textSelection(.enabled)
+                if probe.labMode {Text("Bluetooth Lab owns the current scan/session. Disconnect and Scan Bluetooth to return to OTA.").foregroundColor(.secondary)}
                 if !probe.lastIdentityText.isEmpty {ValueRow(key:"Last observed identity (historical)",value:probe.lastIdentityText)}
                 if !probe.restartVerification.isEmpty {ValueRow(key:"Post-update readback",value:probe.restartVerification)}
                 ValueRow(key:"Bluetooth bond recovery",value:probe.forgetStatus)
