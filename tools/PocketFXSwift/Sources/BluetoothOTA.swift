@@ -15,6 +15,57 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         let advertised: String
     }
     @Published private(set) var peers: [Peer] = []
+    @Published private(set) var managementBusy=false
+    @Published private(set) var managementSnapshot:V100ManagementSnapshot?
+    private var managementSession:V100ManagementSession?
+    private var managementBytes=Data()
+    var canManageV100:Bool {
+        labMode && labReady && active && !writing && !managementBusy && !waitingForIdentity && !waitingForControlRelease &&
+        chosen?.state == .connected && chosen?.identifier == selection &&
+        controlWrite?.properties.contains(.writeWithoutResponse)==true && controlNotify != nil
+    }
+    func refreshManagement(){startManagement(.refresh)}
+    func setManagementRole(_ role:V100MusicRole) {
+        guard role.writeObserved,managementSnapshot?.blankTargetProfile==true,managementSnapshot?.originalIndicators==true else{return}
+        startManagement(.role(role))
+    }
+    func returnManagementOriginal() {
+        guard managementSnapshot != nil else{return}
+        startManagement(.original)
+    }
+    private func startManagement(_ operation:V100ManagementSession.Operation) {
+        guard canManageV100,let p=chosen,let n=controlNotify else{return}
+        managementSnapshot=nil;managementBusy=true;managementSession=V100ManagementSession(operation);managementBytes=Data()
+        status="V100 management transaction in progress…"
+        deadline(6){[weak self] in self?.failed("Management subscription timed out. Reconnect and inspect.")}
+        if n.isNotifying {sendManagement(p)} else {p.setNotifyValue(true,for:n)}
+    }
+    private func sendManagement(_ p:CBPeripheral) {
+        guard chosen === p,labMode,managementBusy,let session=managementSession,
+              let request=session.request,let c=controlWrite,p.state == .connected,
+              p.maximumWriteValueLength(for:.withoutResponse)>=request.count,
+              p.canSendWriteWithoutResponse else{failed("Management request cannot be queued safely; reconnect and inspect.");return}
+        managementBytes=Data()
+        deadline(6){[weak self] in self?.failed("Management response timed out; do not retry an uncertain write without reading again.")}
+        labEvent("management-tx",Self.labHex(request))
+        p.writeValue(request,for:c,type:.withoutResponse)
+    }
+    private func receiveManagement(_ p:CBPeripheral,_ d:Data) {
+        guard var session=managementSession,managementBusy,labMode else{return}
+        do {
+            guard d.count<=128-managementBytes.count else{throw V100ManagementError("Oversized management response")}
+            managementBytes.append(d)
+            guard let length=try V100ManagementSession.completeLength(managementBytes),managementBytes.count==length else{return}
+            labEvent("management-rx",Self.labHex(managementBytes))
+            try session.accept(managementBytes)
+            timeout?.cancel();timeout=nil;managementSession=session
+            if session.complete {
+                managementSnapshot=session.snapshot;managementSession=nil;managementBusy=false;managementBytes=Data()
+                status="Management exchange completed with matching readback. Inspect the reported fields."
+                note(status)
+            } else {sendManagement(p)}
+        } catch {failed(error.localizedDescription)}
+    }
     @Published private(set) var labMode=false
     @Published private(set) var labReady=false
     @Published private(set) var labSnapshots:[UUID:BLELabSnapshot]=[:]
@@ -58,7 +109,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         labEvent("connect","Selected UUID; no forget, no automatic identity query, no RCSP")
     }
     var canReadLabIdentity:Bool {
-        labMode && labReady && active && !writing && canReadIdentity && !waitingForIdentity && !waitingForControlRelease && chosen?.state == .connected && identity.isEmpty
+        labMode && labReady && active && !writing && !managementBusy && canReadIdentity && !waitingForIdentity && !waitingForControlRelease && chosen?.state == .connected && identity.isEmpty
     }
     func readLabIdentity(){guard canReadLabIdentity else{return};readIdentity()}
     @Published var selection: UUID? { didSet { if selection != oldValue { authorized=false } } }
@@ -839,6 +890,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         if p.state == .connected {centralManager(c,didConnect:p)} else {c.connect(p,options:nil)}
     }
     private func resetServices() {
+        managementSession=nil;managementSnapshot=nil;managementBusy=false;managementBytes=Data()
         freshOTAPeer=nil;retainedPairingWarning=false;forgetStatus="Only for connection recovery"
         pairing=nil;pairingGeneration += 1;pairingChallengeSent=false;pairingStatus="Not paired";topology=nil;topologyText="Not validated";authorized=false
         probeSubscription = .idle;waitingForControlRelease=false;probePairAttempts=0;pairingRxCount=0;pairingTxCount=0;verifiedPeer=nil;nextRCSPSequence=0
@@ -986,7 +1038,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         }
     }
     func readIdentity() {
-        guard canReadIdentity,!waitingForIdentity,!waitingForControlRelease,(!labMode || labReady),let p = chosen, p.state == .connected, let n = controlNotify else { return }
+        guard canReadIdentity,!managementBusy,!waitingForIdentity,!waitingForControlRelease,(!labMode || labReady),let p = chosen, p.state == .connected, let n = controlNotify else { return }
         identity = ""; identityBytes = []; waitingForIdentity = true; canReadIdentity = false
         status = "Reading SINCO identity (no firmware writes)…"
         deadline(6) { [weak self] in self?.failed("SINCO identity probe timed out; this BLE protocol may differ.") }
@@ -1003,6 +1055,11 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         guard chosen === peripheral else{return}
+        if labMode && managementBusy && characteristic === controlNotify {
+            if let error=error {failed(error.localizedDescription);return}
+            guard characteristic.isNotifying else{failed("Management notification subscription lost");return}
+            sendManagement(peripheral);return
+        }
         if characteristic === controlNotify, waitingForControlRelease {
             if let e=error {failed("SINCO notification release failed: \(e.localizedDescription)");return}
             guard !characteristic.isNotifying else {failed("SINCO notification release not confirmed");return}
@@ -1062,6 +1119,11 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     }
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard chosen === peripheral else{return}
+        if labMode && managementBusy && characteristic === controlNotify {
+            if let error=error {failed(error.localizedDescription);return}
+            guard let d=characteristic.value else{failed("Missing management notification");return}
+            receiveManagement(peripheral,d);return
+        }
         if writing, characteristic === otaNotify {
             if let e=error {endWrite(e.localizedDescription);return}
             if let data=characteristic.value {

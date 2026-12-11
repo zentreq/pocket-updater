@@ -8,6 +8,9 @@ struct BLELabView:View {
     @ObservedObject var probe:BluetoothOTAProbe
     @State private var baseline:BLELabSnapshot?
     @State private var message=""
+    @State private var pendingRole:V100MusicRole = .auto
+    @State private var confirmRole=false
+    @State private var confirmOriginal=false
     var body:some View {
         VStack(alignment:.leading,spacing:18) {
             scanCard
@@ -16,12 +19,13 @@ struct BLELabView:View {
                 gattCard(s)
                 captureCard(s)
             }
+            managementCard
             researchCard
         }.disabled(model.busy)
     }
     private var scanCard:some View {
         Card(title:"Bluetooth Lab",symbol:"waveform.path.ecg") {
-                Text("Inspect endpoints separately. Scanning sends no application commands; connecting and GATT discovery may affect existing links. No firmware, configuration-write, bond-removal or arbitrary characteristic-write commands in Lab.").foregroundColor(.secondary)
+                Text("Inspect endpoints separately. Scanning sends no application commands; connecting and GATT discovery may affect existing links. No firmware, bond-removal or arbitrary characteristic-write commands in Lab. The separate V100 management card offers explicitly confirmed captured commands.").foregroundColor(.secondary)
                 HStack {
                     Button("Scan advertisements"){probe.scanLab()}.disabled(!probe.canStartLab)
                     Button("Disconnect / Stop"){probe.disconnect()}.disabled(!probe.labMode || probe.writing || (!probe.active && !probe.scanning))
@@ -93,9 +97,44 @@ struct BLELabView:View {
                     if s.droppedEvents>0 {Text("\(s.droppedEvents) events omitted by capture limit.")}
                 }
     }
+    private var managementCard:some View {
+        Card(title:"V100 management",symbol:"slider.horizontal.3") {
+            Text("Connect with Inspect GATT, then refresh using the captured region 7 protocol. INFO must match target 8/3, version 1 and four slots. No RCSP.").foregroundColor(.secondary)
+            Button("Refresh INFO, slots and HOST"){probe.refreshManagement()}.disabled(!probe.canManageV100)
+            if let s=probe.managementSnapshot {
+                ValueRow(key:"Target / format",value:"8/3 · 1")
+                ValueRow(key:"Script slots",value:String(s.slotCount))
+                ValueRow(key:"Reported slot capacity",value:String(s.capacity)+" bytes")
+                ValueRow(key:"Capabilities",value:String(format:"0x%08x",s.capabilities))
+                ValueRow(key:"Original-program indicators",value:s.originalIndicators ? "Match captured original state":"Different; interpretation unverified")
+                if !s.slots.isEmpty {
+                    ForEach(s.slots.indices,id:\.self){i in
+                        ValueRow(key:"PY\(i+1)",value:s.slots[i].allSatisfy{$0==0} ? "Empty record":"Nonzero record · format not decoded")
+                    }
+                }
+                ValueRow(key:"Performance role",value:s.role?.title ?? "Not read")
+                if !s.peer.isEmpty {ValueRow(key:"Peer status (raw)",value:Data(s.peer).map{String(format:"%02x",$0)}.joined(separator:" "))}
+                Picker("Set role",selection:$pendingRole) {
+                    Text("Auto").tag(V100MusicRole.auto)
+                    Text("Central / master").tag(V100MusicRole.central)
+                }.disabled(!probe.canManageV100)
+                Button("Apply role…"){confirmRole=true}.disabled(!probe.canManageV100 || !s.blankTargetProfile || !s.originalIndicators || s.role==pendingRole)
+                Text("Auto and Central writes were captured. Peripheral 0x82 was read but not written in the recording; setting it is disabled. Nonblank target filters and unreviewed HOST fields block writes. Changing role may interrupt performance MIDI.").font(.caption).foregroundColor(.secondary)
+                Button("Return to original program…"){confirmOriginal=true}.disabled(!probe.canManageV100)
+            }
+        }
+        .alert("Change performance Bluetooth role?",isPresented:$confirmRole){
+            Button("Apply"){probe.setManagementRole(pendingRole)}
+            Button("Cancel",role:.cancel){}
+        } message:{Text("The selected endpoint will be re-read before sending the captured HOST command. Existing performance MIDI may disconnect.")}
+        .alert("Return to original program?",isPresented:$confirmOriginal){
+            Button("Return"){probe.returnManagementOriginal()}
+            Button("Cancel",role:.cancel){}
+        } message:{Text("Send the captured SPYC original-program command to this selected device, then read INFO again.")}
+    }
     private var researchCard:some View {
         Card(title:"V100 management research",symbol:"slider.horizontal.3") {
-                Text("Use Pad Settings for the experimental V100 USB RGB trial. Script Lab inspects local compiled .spy candidates and decoded management captures. Wireless LED writes, role changes and device script deployment remain unavailable pending verified transactions.").foregroundColor(.secondary)
+                Text("Use Pad Settings for the experimental V100 USB RGB trial. Script Lab inspects local compiled .spy candidates and decoded management captures. The captured Auto/Central and original-program commands are available above. Wireless LED writes, Peripheral write, target-name changes and script upload remain unavailable pending further captures.").foregroundColor(.secondary)
             }
     }
     private func peerLabel(_ peer:BluetoothOTAProbe.Peer)->String {

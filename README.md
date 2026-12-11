@@ -4,7 +4,7 @@
 
 Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
-**Current version: 0.3.39 (post-update readback and phase telemetry).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
+**Current version: 0.3.40 (post-update readback and phase telemetry).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
 
 ## Features
 
@@ -76,3 +76,7 @@ Fix Bluetooth Lab compilation; experimental V100 USB RGB read and single-field t
 
 ### 0.3.39
 Offline Script Lab with four local staging slots, SPY1 candidate inspection and SHA-256/full-file CRC32 fingerprints. Local management capture JSON inspector and byte comparisons; includes research decoder. No hardware deployment or Bluetooth-role writes. Build 50 runner was cancelled before steps; build 49 SwiftUI fix retained. Existing OTA and V100 experimental RGB admission unchanged.
+
+
+### 0.3.40
+Native capture-derived V100 management INFO, slot records, HOST and peer reads, explicit Auto/Central and original-program writes with readback. Only blank-target HOST profile admitted; no Peripheral/target-name/LED/script-upload writes. CI and hardware pending. No firmware OTA commands in management session.

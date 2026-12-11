@@ -1,3 +1,7 @@
+# 0.3.40 — Captured V100 management transactions (build 52)
+
+Bluetooth Lab reads SPYD INFO, four slot records, BHCF HOST, BHPR peer. Explicit Auto/Central writes and original-program command use capture-derived framing, strict target and readback checks. Peripheral write, nonblank target name, wireless RGB writes, script upload/run are not enabled. Existing OTA admission unchanged. Tests and hardware validation pending.
+
 # 0.3.39 — Script Lab and management capture inspection (build 51)
 
 Four local staging slots, bounded SPY1 candidate inspection (size and assumed offset-zero magic only), SHA-256/full-file CRC32 fingerprints and header hex. Import local decoder JSON, inspect connection/direction/attribute/command groups, payload markers and byte differences. No script execution, device slot read, upload or role writes. No change to OTA or 0.3.38 experimental RGB admission. Build 50 runner was cancelled before steps; build 49 SwiftUI type-check fix retained. Hardware and macOS CI pending.
