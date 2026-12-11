@@ -19,6 +19,9 @@ enum PadPresetLayout: String, CaseIterable {
         default: return nil
         }
     }
+    static func forReadIdentity(_ identity:String)->Self? {
+        identity=="SMC-PAD Pocket_100" ? .pocket : forIdentity(identity)
+    }
     func rgbAddress(profile: Int, record: Int) throws -> Int {
         guard (0..<4).contains(profile), (0..<112).contains(record) else { throw FXError("Preset or record index outside supported layout") }
         return profile * profileSize + record * stride + 5
@@ -149,6 +152,15 @@ enum PadLEDPattern: String, CaseIterable {
         }
     }
 }
+// In-memory evidence of a complete successful experimental write/readback.
+struct PadV100RGBTrial {
+    let device:Detected
+    let snapshot:PadSettingsDocument
+    fileprivate init(device:Detected,snapshot:PadSettingsDocument){self.device=device;self.snapshot=snapshot}
+    func matches(_ device:Detected,_ original:PadSettingsDocument)->Bool {
+        self.device==device && snapshot.layout==original.layout && snapshot.bytes==original.bytes
+    }
+}
 enum PadSettingsUSB {
     private static func le(_ n:Int,_ width:Int)->[UInt8] {
         (0..<width).map {UInt8(truncatingIfNeeded:n >> (8*$0))}
@@ -192,20 +204,41 @@ enum PadSettingsUSB {
         return Array(raw.prefix(doc.layout.total))==doc.bytes
     }
     static func readConnected(_ transport:DeviceTransport,_ device:Detected)throws->(PadSettingsDocument,Bool) {
-        guard let layout=PadPresetLayout.forIdentity(device.identity),PadStockRead.eligible(transport.ports(),device) else{throw FXError("Select exactly one identified Donner 008/010 or Pocket 004 private MIDI endpoint")}
+        guard let layout=PadPresetLayout.forReadIdentity(device.identity),PadStockRead.eligible(transport.ports(),device) else{throw FXError("Select exactly one identified supported mini-pad private MIDI endpoint")}
         let link=try transport.open(device.port);defer{link.close()}
         let updater=Updater(transport,log:{_ in},progress:{_,_ in})
         guard try updater.identity(link)==device.identity else{throw FXError("Identity changed")}
         let doc=try snapshot(link,layout)
         let equal=try compareFlash(link,doc)
+        if device.identity=="SMC-PAD Pocket_100" {
+            guard try snapshot(link,layout).bytes==doc.bytes else{throw FXError("V100 logical settings changed between reads")}
+        }
         guard try updater.identity(link)==device.identity else{throw FXError("Identity changed after read")}
         return (doc,equal)
     }
-    static func apply(_ transport:DeviceTransport,_ device:Detected,original:PadSettingsDocument,edited:PadSettingsDocument,
-                      progress:(Double)->Void)throws->PadSettingsDocument {
-        guard PadPresetLayout.forIdentity(device.identity)==original.layout,PadStockRead.eligible(transport.ports(),device),
-              transport.ports().allSatisfy({PadStockRead.padName($0.name)}) else{throw FXError("Disconnect other hardware and identify the same pad")}
+    static func validateRGBAdmission(_ device:Detected,original:PadSettingsDocument,edited:PadSettingsDocument,
+                                      vendorReference:PadSettingsDocument?=nil,trial:PadV100RGBTrial?=nil)throws->[(Int,[UInt8])] {
         let changes=try edited.changes(from:original)
+        if device.identity=="SMC-PAD Pocket_100" {
+            guard original.layout == .pocket else{throw FXError("V100 requires Pocket layout")}
+            if let trial=trial,trial.matches(device,original){return changes}
+            guard changes.count==1,let reference=vendorReference,reference.layout == .pocket,reference.count==1 else {
+                throw FXError("V100 initial trial requires one changed RGB field and an exact matching vendor .spp export.")
+            }
+            // The first field must be in the actual matched vendor profile.
+            let profile=changes[0].0/original.layout.profileSize
+            guard try original.profile(profile)==reference.profile(0) else{throw FXError("Vendor export does not exactly match the edited read profile. No writes sent.")}
+        } else {
+            guard PadPresetLayout.forIdentity(device.identity)==original.layout else{throw FXError("Unreviewed settings identity")}
+        }
+        return changes
+    }
+    static func apply(_ transport:DeviceTransport,_ device:Detected,original:PadSettingsDocument,edited:PadSettingsDocument,
+                      vendorReference:PadSettingsDocument?=nil,trial:PadV100RGBTrial?=nil,
+                      progress:(Double)->Void)throws->PadSettingsDocument {
+        guard PadStockRead.eligible(transport.ports(),device),
+              transport.ports().allSatisfy({PadStockRead.padName($0.name)}) else{throw FXError("Disconnect other hardware and identify the same pad")}
+        let changes=try validateRGBAdmission(device,original:original,edited:edited,vendorReference:vendorReference,trial:trial)
         guard !changes.isEmpty else{return original}
         let link=try transport.open(device.port);defer{link.close()}
         let updater=Updater(transport,log:{_ in},progress:{_,_ in})
@@ -226,5 +259,12 @@ enum PadSettingsUSB {
         let result=try snapshot(link,original.layout)
         guard result.bytes==edited.bytes,try compareFlash(link,result),try updater.identity(link)==device.identity else{throw FXError("Final logical/CPU-view readback differs; inspect before further writes")}
         return result
+    }
+    static func applyV100(_ transport:DeviceTransport,_ device:Detected,original:PadSettingsDocument,edited:PadSettingsDocument,
+                          vendorReference:PadSettingsDocument?,trial:PadV100RGBTrial?,
+                          progress:(Double)->Void)throws->(PadSettingsDocument,PadV100RGBTrial) {
+        guard device.identity=="SMC-PAD Pocket_100", !(try edited.changes(from:original)).isEmpty else{throw FXError("V100 requires an actual RGB change")}
+        let result=try apply(transport,device,original:original,edited:edited,vendorReference:vendorReference,trial:trial,progress:progress)
+        return (result,PadV100RGBTrial(device:device,snapshot:result))
     }
 }

@@ -14,19 +14,25 @@ struct PadSettingsView: View {
     @State private var confirm=false
     @State private var bulkColor:Color = .white
     @State private var bulkScope=1
+    @State private var v100Reference:PadSettingsDocument?
+    @State private var v100Trial:PadV100RGBTrial?
+    @State private var v100ReferenceText="No same-unit vendor export selected."
+    private var isV100:Bool {model.detected?.identity=="SMC-PAD Pocket_100"}
+    private var trialMatches:Bool {
+        guard let a=original,let selected=origin,let trial=v100Trial else{return false}
+        return selected==model.detected && trial.matches(selected,a)
+    }
     private var canApply:Bool {
-        guard !model.busy, verified,let a=original,let b=document,origin==model.detected,
-              let changes=try? b.changes(from:a) else{return false}
+        guard !model.busy,verified,let a=original,let b=document,let selected=origin,selected==model.detected,
+              let changes=try? PadSettingsUSB.validateRGBAdmission(selected,original:a,edited:b,vendorReference:v100Reference,trial:v100Trial) else{return false}
         return !changes.isEmpty
     }
     var body:some View {
         Card(title:"Mini-pad settings",symbol:"slider.horizontal.3") {
-            Text("Edit .spp (Pocket) or .spm (Donner) preset files offline. Pocket V100 exports are supported for RGB editing; live USB writes remain restricted to reviewed older firmware layouts. No firmware erase or update command.").foregroundColor(.secondary)
-            if model.detected?.identity == "SMC-PAD Pocket_100" {
-                Text("V100: open a saved preset to edit its colours. Live LED and performance Bluetooth settings require a verified V100 configuration protocol; no settings commands are sent.").font(.caption).foregroundColor(.secondary)
-            }
+            Text("Edit .spp or .spm files offline or read connected pads through USB. V100 RGB trial uses the older SINCO logical-region protocol, not yet hardware-validated on V100. No firmware erase or update command.").foregroundColor(.secondary)
+            if isV100 {v100Card}
             HStack {
-                Button("Read connected pad"){readDevice()}.disabled(model.busy || model.detected.flatMap{PadPresetLayout.forIdentity($0.identity)} == nil)
+                Button("Read connected pad"){readDevice()}.disabled(model.busy || model.detected.flatMap{PadPresetLayout.forReadIdentity($0.identity)} == nil)
                 Button("Open preset…"){openPreset(false)}.disabled(model.busy)
             }
             Text(message).textSelection(.enabled)
@@ -63,7 +69,7 @@ struct PadSettingsView: View {
                     Button("Export profile…"){exportProfile()}
                     if d.count == 4 {Button("Export all presets…"){exportBank()}}
                 }
-                Button("Apply RGB to connected pad…"){confirm=true}.buttonStyle(.borderedProminent).disabled(!canApply)
+                Button(isV100 && !trialMatches ? "Apply one experimental RGB change…" : "Apply RGB to connected pad…"){confirm=true}.buttonStyle(.borderedProminent).disabled(!canApply)
                 Text(verified ? "Settings matched the device's CPU-view user partition on read. Apply rechecks and saves an untouched backup first." : "Offline or unverified settings: export/edit available, live writes disabled. Initialize with vendor editor if the user partition is blank.").font(.caption).foregroundColor(.secondary)
             }
             Divider()
@@ -71,7 +77,27 @@ struct PadSettingsView: View {
         }.disabled(model.busy).alert("Save original settings and apply RGB?",isPresented:$confirm){
             Button("Cancel",role:.cancel){}
             Button("Save backup and apply"){apply()}
-        } message:{Text("Close vendor editors. The first implementation writes only region 5 RGB fields, stops at the first missing acknowledgement, and compares final logical and CPU-view bytes. Hardware behavior is not yet verified.")}
+        } message:{Text("Close vendor editors. The writer changes only region 5 RGB fields, stops at the first missing acknowledgement, and compares final logical and CPU-view bytes. V100 uses an experimental legacy command; first test one field, confirm the LED on hardware and retain the original backup. No firmware update.")}
+    }
+    private var v100Card:some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text("V100 USB RGB trial").font(.headline)
+            Text("Read the connected pad. Select a fresh .spp export from this same physical device, made with MidiSuite before editing. The export must match the complete selected read preset; logical and CPU-view settings must match. Change just one RGB field first. Successful complete readback unlocks bulk RGB in this session. Close MidiSuite before reading or applying.").font(.caption).foregroundColor(.secondary)
+            Button("Select same-unit vendor .spp…"){openV100Reference()}
+            Text(trialMatches ? "Single-field trial verified by readback. Confirm physical LED before bulk editing." : v100ReferenceText).font(.caption).textSelection(.enabled)
+            Text("Performance Bluetooth and script transactions are not yet decoded; this uses USB, not BLE.").font(.caption).foregroundColor(.secondary)
+        }
+    }
+    private func openV100Reference() {
+        let p=NSOpenPanel();p.canChooseDirectories=false;p.allowsMultipleSelection=false
+        guard p.runModal() == .OK,let url=p.url else{return}
+        do {
+            let attrs=try url.resourceValues(forKeys:[.fileSizeKey,.isRegularFileKey,.isSymbolicLinkKey])
+            guard attrs.isRegularFile==true,attrs.isSymbolicLink != true,attrs.fileSize==2931 else{throw FXError("Choose one 2931-byte .spp file")}
+            let d=try PadSettingsDocument.open(Data(contentsOf:url))
+            guard d.layout == .pocket,d.count==1 else{throw FXError("Choose one Pocket preset")}
+            v100Reference=d;v100ReferenceText="Selected "+url.lastPathComponent+"; exact match checked before Apply."
+        }catch{v100Reference=nil;v100ReferenceText=error.localizedDescription}
     }
     private func colorBinding(_ record:Int)->Binding<Color> {
         Binding(get:{
@@ -129,7 +155,7 @@ struct PadSettingsView: View {
             if colorsOnly {
                 guard var current=document else{return}
                 try current.importColors(d,profile:profile);document=current;message="Imported RGB only; other bytes preserved."
-            } else {profile=0;document=d;original=nil;origin=nil;verified=false;message="Opened offline preset. Export changes or read device before applying RGB."}
+            } else {profile=0;document=d;original=nil;origin=nil;verified=false;v100Trial=nil;message="Opened offline preset. Export changes or read device before applying RGB."}
         }catch{message=error.localizedDescription}
     }
     private func exportProfile(){
@@ -140,7 +166,7 @@ struct PadSettingsView: View {
     }
     private func readDevice(){
         guard !model.busy,let selected=model.detected else{return}
-        verified=false;origin=nil;original=nil
+        verified=false;origin=nil;original=nil;v100Trial=nil;v100Reference=nil;v100ReferenceText="No same-unit vendor export selected."
         model.busy=true;model.flashing=true;AppDelegate.updating=true;model.status="Reading mini-pad logical settings…"
         DispatchQueue.global(qos:.userInitiated).async {
             let r=Result{try PadSettingsUSB.readConnected(CoreTransport(),selected)}
@@ -161,13 +187,24 @@ struct PadSettingsView: View {
         guard p.runModal() == .OK,let url=p.url else{return}
         do {try Data(a.bytes).write(to:url,options:.withoutOverwriting);guard try Data(contentsOf:url)==Data(a.bytes) else{throw FXError("Backup file verification failed")}}
         catch{message=error.localizedDescription;return}
+        let reference=v100Reference,trial=v100Trial
         model.busy=true;model.flashing=true;AppDelegate.updating=true;model.status="Applying changed RGB fields…";model.fraction=0
         DispatchQueue.global(qos:.userInitiated).async{
-            let r=Result{try PadSettingsUSB.apply(CoreTransport(),selected,original:a,edited:b,progress:{p in DispatchQueue.main.async{model.fraction=p}})}
+            let progress:(Double)->Void={p in DispatchQueue.main.async{model.fraction=p}}
+            let r:Result<(PadSettingsDocument,PadV100RGBTrial?),Error>=Result{
+                let transport=try CoreTransport()
+                if selected.identity=="SMC-PAD Pocket_100" {
+                    let result=try PadSettingsUSB.applyV100(transport,selected,original:a,edited:b,vendorReference:reference,trial:trial,progress:progress)
+                    return (result.0,result.1)
+                }
+                return (try PadSettingsUSB.apply(transport,selected,original:a,edited:b,progress:progress),nil)
+            }
             DispatchQueue.main.async{
                 switch r {
-                case .success(let d):document=d;original=d;message="RGB applied and logical/CPU-view readback matched. Persistence after power cycle not yet checked."
-                case .failure(let e):verified=false;message="Stopped: "+e.localizedDescription+" Read device again; the saved original settings are retained."
+                case .success(let pair):
+                    document=pair.0;original=pair.0;v100Trial=pair.1
+                    message="RGB applied and logical/CPU-view readback matched. Verify the physical LED and persistence after power cycle."
+                case .failure(let e):verified=false;v100Trial=nil;message="Stopped: "+e.localizedDescription+" Read device again; the saved original settings are retained."
                 }
                 model.status=message;model.log += "\nPad settings: "+message+"\n";model.busy=false;model.flashing=false;AppDelegate.updating=false;model.fraction=nil
             }

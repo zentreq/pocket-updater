@@ -1,3 +1,7 @@
+# 0.3.38 — Experimental V100 USB RGB transactions (build 50)
+
+Fix 0.3.37 Bluetooth Lab SwiftUI type-check failure by splitting the view. V100 read admission uses reviewed preset file layout and CPU-view partition location. Experimental initial RGB apply requires matching logical/CPU-view settings, a same-unit vendor SPP exactly matching the edited preset, one changed RGB field, backup and explicit confirmation. Full logical/CPU readback unlocks further RGB edits only for the same in-memory snapshot and selected port. V100 compatibility untested. No role/script command values inferred from strings. No OTA changes.
+
 # 0.3.37 — Bluetooth Lab (build 49)
 
 Read-only research mode using the existing central, mutually exclusive with OTA: duplicate-enabled advertisement scan, exact UUID selection, GATT discovery, optional explicit reviewed SINCO identity query (0x11), bounded selected-endpoint JSON snapshot export/import and structural comparison. No AE02 subscription, HashPair, firmware or configuration writes in Lab. Live V100 settings still require vendor management frames; offline .spp editor unchanged. CI/hardware pending.

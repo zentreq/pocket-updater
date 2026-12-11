@@ -53,5 +53,24 @@ for pattern in PadLEDPattern.allCases {
     require(tinted.allSatisfy{$0.allSatisfy{$0[0]==0 && $0[1]<=100}},"colour intensity bounds")
     reject{_=try pattern.rgbFrames(color:[1,2])}
 }
-require(PadPresetLayout.forIdentity("SMC-PAD Pocket_100")==nil,"unreviewed V100 not admitted")
+require(PadPresetLayout.forIdentity("SMC-PAD Pocket_100")==nil,"legacy V100 write admission unchanged")
+require(PadPresetLayout.forReadIdentity("SMC-PAD Pocket_100") == .pocket,"explicit V100 read layout")
+do {
+    let layout=PadPresetLayout.pocket
+    var bytes=[UInt8](repeating:0,count:layout.total)
+    for p in 0..<4 {for i in 0..<112 {
+        let a=p*layout.profileSize+i*layout.stride
+        bytes[a+1]=9;bytes[a+2]=UInt8(i+4);bytes[a+4]=127;bytes[a+8]=255
+    }}
+    let original=try PadSettingsDocument(layout:layout,bytes:bytes)
+    let reference=try PadSettingsDocument.open(original.profile(0))
+    let selected=Detected(port:DevicePort(source:1,destination:2,name:"Pad Private · SMC-PAD Pocket"),identity:"SMC-PAD Pocket_100")
+    var single=original;try single.setRGB([255,255,255],profile:0,record:32)
+    reject{_=try PadSettingsUSB.validateRGBAdmission(selected,original:original,edited:single)}
+    require(try PadSettingsUSB.validateRGBAdmission(selected,original:original,edited:single,vendorReference:reference).count==1,"one V100 field admitted with exact reference")
+    var multi=single;try multi.setRGB([10,20,30],profile:0,record:33)
+    reject{_=try PadSettingsUSB.validateRGBAdmission(selected,original:original,edited:multi,vendorReference:reference)}
+    var wrong=reference;try wrong.setRGB([1,2,3],profile:0,record:0)
+    reject{_=try PadSettingsUSB.validateRGBAdmission(selected,original:original,edited:single,vendorReference:wrong)}
+}
 print("PASS: mini-pad layout, RGB address/packet, same-layout export/import, refusal of non-RGB writes and unknown format")

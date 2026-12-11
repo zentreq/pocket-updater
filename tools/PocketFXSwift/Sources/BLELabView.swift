@@ -10,7 +10,17 @@ struct BLELabView:View {
     @State private var message=""
     var body:some View {
         VStack(alignment:.leading,spacing:18) {
-            Card(title:"Bluetooth Lab",symbol:"waveform.path.ecg") {
+            scanCard
+            if probe.labMode,let s=probe.labSelected {
+                observationCard(s)
+                gattCard(s)
+                captureCard(s)
+            }
+            researchCard
+        }.disabled(model.busy)
+    }
+    private var scanCard:some View {
+        Card(title:"Bluetooth Lab",symbol:"waveform.path.ecg") {
                 Text("Inspect endpoints separately. Scanning sends no application commands; connecting and GATT discovery may affect existing links. No firmware, configuration-write, bond-removal or arbitrary characteristic-write commands in Lab.").foregroundColor(.secondary)
                 HStack {
                     Button("Scan advertisements"){probe.scanLab()}.disabled(!probe.canStartLab)
@@ -23,7 +33,7 @@ struct BLELabView:View {
                     Picker("Endpoint",selection:$probe.selection) {
                         Text("Select a physical endpoint…").tag(UUID?.none)
                         ForEach(probe.labPeers){peer in
-                            Text(peer.name+" · "+String(peer.id.uuidString.prefix(8))+" · "+(peer.rssi==127 ? "RSSI unavailable" : "\(peer.rssi) dBm")).tag(Optional(peer.id))
+                            Text(peerLabel(peer)).tag(Optional(peer.id))
                         }
                     }.disabled(probe.active)
                     Button("Inspect GATT"){probe.connectLab()}.disabled(probe.selection==nil || probe.active || probe.writing)
@@ -31,12 +41,13 @@ struct BLELabView:View {
                     Text("Optional identity query uses only the existing reviewed command on an unambiguous AE41/AE42 pair. No AE02 subscription or HashPair.").font(.caption).foregroundColor(.secondary)
                 }
             }
-            if probe.labMode,let s=probe.labSelected {
-                Card(title:"Endpoint observation",symbol:"antenna.radiowaves.left.and.right") {
+    }
+    private func observationCard(_ s:BLELabSnapshot)->some View {
+        Card(title:"Endpoint observation",symbol:"antenna.radiowaves.left.and.right") {
                     ValueRow(key:"Name",value:s.name)
                     ValueRow(key:"CoreBluetooth UUID",value:s.uuid)
                     ValueRow(key:"Advertisements",value:String(s.advertisementCount))
-                    ValueRow(key:"RSSI min / max / last",value:[s.minRSSI,s.maxRSSI,s.lastRSSI].map{$0.map{String($0)} ?? "—"}.joined(separator:" / "))
+                    ValueRow(key:"RSSI min / max / last",value:rssi(s))
                     ValueRow(key:"System-connected at scan",value:s.systemConnected ? "Yes" : "Not observed")
                     ValueRow(key:"Connectable flag",value:s.connectable.map{$0 ? "Yes" : "No"} ?? "Not advertised")
                     ValueRow(key:"TX power",value:s.txPower.map{"\($0) dBm"} ?? "Not advertised")
@@ -48,7 +59,9 @@ struct BLELabView:View {
                     ValueRow(key:"SINCO identity",value:s.identity ?? "Not read")
                     Text("Names and service UUIDs do not establish physical-device equivalence or management/performance role. Historical observations remain visible after disconnect.").font(.caption).foregroundColor(.secondary)
                 }
-                Card(title:"GATT profile",symbol:"list.bullet.rectangle") {
+    }
+    private func gattCard(_ s:BLELabSnapshot)->some View {
+        Card(title:"GATT profile",symbol:"list.bullet.rectangle") {
                     Text(s.discoveryComplete ? "Discovery complete" : "Not inspected / incomplete").foregroundColor(.secondary)
                     if !s.profile.isEmpty {ValueRow(key:"Observed candidates",value:s.profile)}
                     ForEach(s.services.indices,id:\.self){i in
@@ -56,12 +69,14 @@ struct BLELabView:View {
                             Text(s.services[i].uuid+(s.services[i].primary ? " · primary":" · secondary")).font(.headline)
                             ForEach(s.services[i].characteristics.indices,id:\.self){j in
                                 let c=s.services[i].characteristics[j]
-                                ValueRow(key:c.uuid,value:properties(c.properties)+" · 0x"+String(c.properties,radix:16)+(c.notifying ? " · subscribed":""))
+                                ValueRow(key:c.uuid,value:characteristicText(c))
                             }
                         }
                     }
                 }
-                Card(title:"Local capture and comparison",symbol:"doc.on.doc") {
+    }
+    private func captureCard(_ s:BLELabSnapshot)->some View {
+        Card(title:"Local capture and comparison",symbol:"doc.on.doc") {
                     Text("Export only the selected endpoint. UUID, name, manufacturer/service data and identity frames may be private. This is not a PacketLogger/HCI trace.").foregroundColor(.secondary)
                     HStack {
                         Button("Export snapshot…"){export(s)}
@@ -74,14 +89,30 @@ struct BLELabView:View {
                         Button("Clear baseline"){baseline=nil}
                     }
                     if !message.isEmpty {Text(message).textSelection(.enabled)}
-                    Text(s.events.map{String(format:"%.3f",$0.elapsed)+" "+$0.kind+" "+$0.detail}.joined(separator:"\n")).font(.system(size:11,design:.monospaced)).textSelection(.enabled)
+                    Text(eventText(s)).font(.system(size:11,design:.monospaced)).textSelection(.enabled)
                     if s.droppedEvents>0 {Text("\(s.droppedEvents) events omitted by capture limit.")}
                 }
-            }
-            Card(title:"V100 management research",symbol:"slider.horizontal.3") {
+    }
+    private var researchCard:some View {
+        Card(title:"V100 management research",symbol:"slider.horizontal.3") {
                 Text("Live LED settings, Bluetooth roles and PY1–PY4 scripts remain unavailable until the management request/response format is established. Use Pad Settings to inspect exported .spp files offline. Export separate endpoint snapshots to compare them here.").foregroundColor(.secondary)
             }
-        }.disabled(model.busy)
+    }
+    private func peerLabel(_ peer:BluetoothOTAProbe.Peer)->String {
+        let signal=peer.rssi==127 ? "RSSI unavailable" : "\(peer.rssi) dBm"
+        return peer.name+" · "+String(peer.id.uuidString.prefix(8))+" · "+signal
+    }
+    private func rssi(_ s:BLELabSnapshot)->String {
+        let values:[Int?]=[s.minRSSI,s.maxRSSI,s.lastRSSI]
+        return values.map{v in v.map{String($0)} ?? "—"}.joined(separator:" / ")
+    }
+    private func eventText(_ s:BLELabSnapshot)->String {
+        s.events.map{e in String(format:"%.3f",e.elapsed)+" "+e.kind+" "+e.detail}.joined(separator:"\n")
+    }
+    private func characteristicText(_ c:BLELabSnapshot.Characteristic)->String {
+        let flags=properties(c.properties)
+        let raw=String(c.properties,radix:16)
+        return flags+" · 0x"+raw+(c.notifying ? " · subscribed":"")
     }
     private func properties(_ p:UInt)->String {
         let flags:[(UInt,String)]=[(1,"broadcast"),(2,"read"),(4,"write without response"),(8,"write"),(16,"notify"),(32,"indicate"),(64,"signed write"),(128,"extended"),(256,"notify encrypted"),(512,"indicate encrypted")]
