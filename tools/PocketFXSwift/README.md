@@ -1,3 +1,7 @@
+# 0.3.36 — Bulk LED colour and local animation lab (build 48)
+
+Select any colour for displayed 16 records, the selected 112-record preset, or all loaded presets. Export single .spp/.spm or raw four-preset bank. Six local looping 4×4 animation previews, selectable colour/tempo, export of host-only RGB frame JSON. Existing hardware write gates unchanged; V100 live control not enabled. Management BLE and SPY1 scripting research requirements are tracked privately.
+
 # 0.3.35 — Native offline Pocket preset editing (build 47)
 
 Supports reviewed 2931-byte Pocket V004/V100 exported preset files for offline RGB editing, native .spp export and all-112-record white shortcut. Preserves non-RGB bytes and keeps the existing live-write whitelist unchanged. V100 LED/dual-Bluetooth live settings are a separate research milestone pending captured configuration frames. No firmware or Bluetooth OTA changes.

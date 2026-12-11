@@ -12,6 +12,8 @@ struct PadSettingsView: View {
     @State private var group=2
     @State private var message="Read one supported connected mini pad or open a saved .spp / .spm preset."
     @State private var confirm=false
+    @State private var bulkColor:Color = .white
+    @State private var bulkScope=1
     private var canApply:Bool {
         guard !model.busy, verified,let a=original,let b=document,origin==model.detected,
               let changes=try? b.changes(from:a) else{return false}
@@ -43,15 +45,29 @@ struct PadSettingsView: View {
                         }.padding(6).frame(maxWidth:.infinity).background(Color.primary.opacity(0.06)).cornerRadius(6)
                     }
                 }
+                VStack(alignment:.leading,spacing:8) {
+                    Text("Set all LEDs to one colour").font(.headline)
+                    ColorPicker("Colour",selection:$bulkColor,supportsOpacity:false)
+                    Picker("Scope",selection:$bulkScope) {
+                        Text("Displayed 16 records").tag(0)
+                        Text("Entire selected preset (112 records)").tag(1)
+                        Text("All loaded presets (\(d.count*112) records)").tag(2)
+                    }
+                    Button("Set colour"){setBulkColor()}.buttonStyle(.borderedProminent)
+                    Text("Changes the loaded preset only. Apply to hardware requires verified live write support.").font(.caption).foregroundColor(.secondary)
+                }
                 HStack {
                     Button("All 16 white"){setGroup([255,255,255])}
                     Button("All 112 white"){setWholeProfile([255,255,255])}
                     Button("Import RGB…"){openPreset(true)}
                     Button("Export profile…"){exportProfile()}
+                    if d.count == 4 {Button("Export all presets…"){exportBank()}}
                 }
                 Button("Apply RGB to connected pad…"){confirm=true}.buttonStyle(.borderedProminent).disabled(!canApply)
                 Text(verified ? "Settings matched the device's CPU-view user partition on read. Apply rechecks and saves an untouched backup first." : "Offline or unverified settings: export/edit available, live writes disabled. Initialize with vendor editor if the user partition is blank.").font(.caption).foregroundColor(.secondary)
             }
+            Divider()
+            PadAnimationPreview()
         }.disabled(model.busy).alert("Save original settings and apply RGB?",isPresented:$confirm){
             Button("Cancel",role:.cancel){}
             Button("Save backup and apply"){apply()}
@@ -66,6 +82,30 @@ struct PadSettingsView: View {
             let values=[rgb.redComponent,rgb.greenComponent,rgb.blueComponent].map{UInt8(max(0,min(255,Int(($0*255).rounded()))))}
             if var d=document {try? d.setRGB(values,profile:profile,record:record);document=d}
         })
+    }
+    private func setBulkColor() {
+        guard var d=document,let c=NSColor(bulkColor).usingColorSpace(.deviceRGB) else{return}
+        let rgb=[c.redComponent,c.greenComponent,c.blueComponent].map{UInt8(max(0,min(255,Int(($0*255).rounded()))))}
+        do {
+            switch bulkScope {
+            case 0:
+                for i in 0..<16 {try d.setRGB(rgb,profile:profile,record:group*16+i)}
+                message="Set 16 RGB records."
+            case 1:
+                try d.setProfileRGB(rgb,profile:profile);message="Set 112 RGB records in selected preset."
+            case 2:
+                try d.setAllRGB(rgb);message="Set \(d.count*112) RGB records in all loaded presets."
+            default: return
+            }
+            document=d;message += " Other bytes preserved; no device write."
+        } catch {message=error.localizedDescription}
+    }
+    private func exportBank() {
+        guard let d=document,d.count==4 else{return}
+        let p=NSSavePanel();p.nameFieldStringValue="Pad-four-presets.bin"
+        guard p.runModal() == .OK,let url=p.url else{return}
+        do {try Data(d.bytes).write(to:url,options:.atomic);message="Four-preset raw bank exported for Pocket Updater; not a vendor single-preset file."}
+        catch {message=error.localizedDescription}
     }
     private func setGroup(_ rgb:[UInt8]) {
         guard var d=document else{return}
@@ -132,5 +172,67 @@ struct PadSettingsView: View {
                 model.status=message;model.log += "\nPad settings: "+message+"\n";model.busy=false;model.flashing=false;AppDelegate.updating=false;model.fraction=nil
             }
         }
+    }
+}
+
+
+// Local animation lab. This never sends LED, firmware or script commands.
+private struct PadAnimationPreview:View {
+    @State private var pattern:PadLEDPattern = .wave
+    @State private var color:Color = .white
+    @State private var interval:Double = 0.25
+    @State private var running=false
+    @State private var start=Date()
+    @State private var message=""
+    private let order=[12,13,14,15,8,9,10,11,4,5,6,7,0,1,2,3]
+    var body:some View {
+        VStack(alignment:.leading,spacing:10) {
+            Text("LED animation lab").font(.headline)
+            Text("Preview monochrome or coloured patterns on a virtual 4 × 4 pad. Offline only; not a device script or live LED output.").foregroundColor(.secondary)
+            HStack {
+                Picker("Pattern",selection:$pattern){ForEach(PadLEDPattern.allCases,id:\.self){Text($0.rawValue).tag($0)}}
+                ColorPicker("Colour",selection:$color,supportsOpacity:false)
+            }
+            HStack {
+                Text("Step")
+                Slider(value:$interval,in:0.2...1.0,step:0.05)
+                Text("\(Int(interval*1000)) ms").monospacedDigit()
+            }
+            if running {
+                TimelineView(.periodic(from:start,by:0.05)){ context in
+                    preview(frame:Int(max(0,context.date.timeIntervalSince(start))/interval))
+                }
+            } else {preview(frame:0)}
+            HStack {
+                Button(running ? "Stop preview" : "Play preview"){start=Date();running.toggle()}
+                Button("Export animation JSON…"){exportAnimation()}
+            }
+            if !message.isEmpty {Text(message).font(.caption).textSelection(.enabled)}
+            Text("JSON describes timed RGB frames in PAD1–PAD16 order. It is not a vendor SPY1 script. Hardware playback needs a verified scripting or volatile LED protocol.").font(.caption).foregroundColor(.secondary)
+        }.onDisappear {running=false}
+    }
+    private func preview(frame:Int)->some View {
+        let levels=pattern.levels(frame:frame)
+        return LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),count:4),spacing:6) {
+            ForEach(order,id:\.self){ i in
+                ZStack {
+                    RoundedRectangle(cornerRadius:8).fill(Color.black.opacity(0.9))
+                    RoundedRectangle(cornerRadius:8).fill(color.opacity(Double(levels[i])/255))
+                    Text(String(i+1)).font(.caption2).foregroundColor(levels[i]>140 ? .black : .white)
+                }.aspectRatio(1,contentMode:.fit)
+            }
+        }.frame(maxWidth:260).padding(10).background(Color.gray.opacity(0.15)).cornerRadius(12)
+    }
+    private func exportAnimation() {
+        guard let c=NSColor(color).usingColorSpace(.deviceRGB) else{return}
+        let rgb=[c.redComponent,c.greenComponent,c.blueComponent].map{UInt8(max(0,min(255,Int(($0*255).rounded()))))}
+        do {
+            let frames=try pattern.rgbFrames(color:rgb)
+            let json:[String:Any]=["format":"pocket-updater-led-animation-v1","pattern":pattern.rawValue,"stepMilliseconds":Int((interval*1000).rounded()),"padOrder":"PAD1 bottom left to PAD16 top right, row-major bottom-up","frames":frames.map{$0.map{$0.map{Int($0)}}}]
+            let bytes=try JSONSerialization.data(withJSONObject:json,options:[.prettyPrinted,.sortedKeys])
+            let p=NSSavePanel();p.nameFieldStringValue="Pocket-"+pattern.rawValue.replacingOccurrences(of:" ",with:"-")+".json"
+            guard p.runModal() == .OK,let url=p.url else{return}
+            try bytes.write(to:url,options:.atomic);message="Exported local animation frames. No hardware commands sent."
+        } catch {message=error.localizedDescription}
     }
 }

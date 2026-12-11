@@ -63,6 +63,10 @@ struct PadSettingsDocument {
         guard rgb.count==3,(0..<count).contains(profile) else {throw FXError("Invalid RGB or profile")}
         for i in 0..<112 {try setRGB(rgb,profile:profile,record:i)}
     }
+    mutating func setAllRGB(_ rgb:[UInt8]) throws {
+        guard rgb.count==3 else {throw FXError("Invalid RGB")}
+        for p in 0..<count {try setProfileRGB(rgb,profile:p)}
+    }
     func profile(_ p:Int) throws -> Data {
         guard (0..<count).contains(p) else{throw FXError("Invalid profile")}
         return Data(bytes[p*layout.profileSize..<(p+1)*layout.profileSize])
@@ -86,6 +90,65 @@ struct PadSettingsDocument {
     }
 }
 
+// Host-only visual patterns, deliberately independent of the device VM and wire protocol.
+// Index 0 is physical PAD1, bottom left; index 15 is PAD16, top right.
+enum PadLEDPattern: String, CaseIterable {
+    case wave = "Diagonal wave"
+    case orbit = "Orbit"
+    case ripple = "Centre ripple"
+    case scanner = "Scanner"
+    case rain = "Digital rain"
+    case sparkle = "Constellation"
+    var frameCount:Int {
+        switch self {
+        case .wave:return 8
+        case .orbit:return 12
+        case .ripple:return 6
+        case .scanner:return 6
+        case .rain:return 8
+        case .sparkle:return 16
+        }
+    }
+    func levels(frame:Int)->[UInt8] {
+        let t=((frame % frameCount)+frameCount)%frameCount
+        let perimeter=[0,1,2,3,7,11,15,14,13,12,8,4]
+        let stars=[0,10,5,15,2,12,7,9,3,13,4,11,1,14,6,8]
+        return (0..<16).map { i in
+            let x=i%4,y=i/4
+            switch self {
+            case .wave:
+                let d=(t-x-y+16)%8
+                return d==0 ? 255 : d==1 ? 120 : d==2 ? 40 : 0
+            case .orbit:
+                guard let j=perimeter.firstIndex(of:i) else{return 0}
+                let d=(t-j+12)%12
+                return d==0 ? 255 : d==1 ? 128 : d==2 ? 48 : 0
+            case .ripple:
+                let ring=abs(2*x-3)+abs(2*y-3)
+                let stage=(ring-2)/2
+                let d=(t-stage+6)%6
+                return d==0 ? 255 : d==1 ? 100 : d==2 ? 32 : 0
+            case .scanner:
+                let col=t<=3 ? t : 6-t
+                let d=abs(x-col)
+                return d==0 ? 255 : d==1 ? 70 : 0
+            case .rain:
+                let d=(t+x*2+y+8)%8
+                return d==0 ? 255 : d==1 ? 110 : d==2 ? 36 : 0
+            case .sparkle:
+                let j=stars.firstIndex(of:i) ?? 0
+                let d=(t-j+16)%16
+                return d==0 ? 255 : d==1 ? 170 : d==2 ? 80 : d==3 ? 32 : 0
+            }
+        }
+    }
+    func rgbFrames(color:[UInt8])throws->[[[UInt8]]] {
+        guard color.count==3 else {throw FXError("Invalid animation colour")}
+        return (0..<frameCount).map { frame in
+            levels(frame:frame).map { level in color.map { UInt8((Int($0)*Int(level)+127)/255) } }
+        }
+    }
+}
 enum PadSettingsUSB {
     private static func le(_ n:Int,_ width:Int)->[UInt8] {
         (0..<width).map {UInt8(truncatingIfNeeded:n >> (8*$0))}

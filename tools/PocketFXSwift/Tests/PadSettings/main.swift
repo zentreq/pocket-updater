@@ -32,8 +32,26 @@ for layout in PadPresetLayout.allCases{
     for p in 0..<4 {for i in 0..<112 {
         require(all.rgb(profile:p,record:i)==(p==2 ? [255,255,255] : [0,0,0]),"profile isolation")
     }}
+    var entire=original
+    try entire.setAllRGB([19,83,207])
+    let allDiff=try entire.changes(from:original)
+    require(allDiff.count==448 && allDiff.allSatisfy{$0.1 == [19,83,207]},"arbitrary colour all four presets")
+    var singleBulk=try PadSettingsDocument.open(original.profile(0))
+    try singleBulk.setAllRGB([19,83,207])
+    require(singleBulk.count==1 && singleBulk.rgb(profile:0,record:111)==[19,83,207],"single file bulk")
+    reject{try entire.setAllRGB([1,2])}
     require(PadPresetLayout.pocket.fileExtension=="spp","Pocket export extension")
     require(original.bytes==data,"original preserved")
+}
+for pattern in PadLEDPattern.allCases {
+    let frames=try pattern.rgbFrames(color:[255,255,255])
+    require(frames.count==pattern.frameCount && frames.allSatisfy{$0.count==16},"animation frame dimensions")
+    require(pattern.levels(frame:0)==pattern.levels(frame:pattern.frameCount),"animation loop")
+    require(pattern.levels(frame:-1)==pattern.levels(frame:pattern.frameCount-1),"negative frame normalization")
+    require(frames.allSatisfy{$0.allSatisfy{$0.count==3 && $0[0]==$0[1] && $0[1]==$0[2]}},"white remains monochrome")
+    let tinted=try pattern.rgbFrames(color:[0,100,255])
+    require(tinted.allSatisfy{$0.allSatisfy{$0[0]==0 && $0[1]<=100}},"colour intensity bounds")
+    reject{_=try pattern.rgbFrames(color:[1,2])}
 }
 require(PadPresetLayout.forIdentity("SMC-PAD Pocket_100")==nil,"unreviewed V100 not admitted")
 print("PASS: mini-pad layout, RGB address/packet, same-layout export/import, refusal of non-RGB writes and unknown format")
