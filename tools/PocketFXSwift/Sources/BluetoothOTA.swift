@@ -33,10 +33,11 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
             return resolvedAddress(old,c) == address
         }
     }
-    var connectButtonTitle:String {
-        guard let id=selection,let p=peripherals[id],let c=central,let address=resolvedAddress(p,c) else{return "Connect & Validate"}
-        return isKnown(p,address,c) ? "Forget, Connect & Validate" : "Connect & Validate"
-    }
+    // A healthy bond is allowed, as in the captured vendor transaction.
+    var connectButtonTitle:String {"Connect & Validate"}
+    @Published private(set) var offerForgetRecovery=false
+    private var recoveryAttempted=false
+    private var loaderDirectAttempted=false
     private func supportedName(_ name:String) -> Bool {
         let n=name.lowercased()
         return ["sinco","smc-pad","starrypad","footctrl","chocolate","m-vave","mvave","smk","tank","cube baby","galaxia","elemental","pocket amp","fm-1","ir box","blackbox"].contains(where:{n.contains($0)})
@@ -88,7 +89,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     }
     private var forgetCandidates = [UUID:ForgetCandidate]()
     private var freshOTAPeer: UUID?
-    @Published private(set) var forgetStatus = "Required for known devices only"
+    @Published private(set) var forgetStatus = "Only for connection recovery"
     private func normalizedAddress(_ value:String?) -> String? {
         guard let value=value else{return nil}
         let a=value.lowercased().replacingOccurrences(of:":",with:"").replacingOccurrences(of:"-",with:"")
@@ -177,7 +178,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     var installBlocker: String? {
         guard !writing else {return "Bluetooth operation in progress."}
         guard active, chosen?.state == .connected, selection == chosen?.identifier else {return "Connect & Validate the selected Bluetooth device."}
-        guard freshOTAPeer == chosen?.identifier else {return "Required connection preflight and fresh rediscovery not completed."}
+        guard freshOTAPeer == chosen?.identifier else {return "Selected-device connection preflight not completed."}
         guard rcspAvailable, !waitingForIdentity, PadWriteAdmission.normalIdentity(identity) else {return "Live SINCO identity or RCSP service not verified."}
         guard pairingStatus == "Verified", verifiedPeer == chosen?.identifier, otaNotify?.isNotifying == true, let topology=topology else {return "Complete Jieli pairing and topology validation."}
         guard topology != .unsupported else {return "Unsupported bank/loader topology; no update commands sent."}
@@ -321,11 +322,14 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         do {
             guard ProcessInfo.processInfo.systemUptime<totalDeadline,var s=session else{throw PadRCSPError("BLE session limit reached")}
             for packet in try decoder.append(Array(data)) {
-                // Reboot may be acknowledged or the peer may disconnect immediately.
-                if s.stage == .rebootRequested {continue}
+                // Reboot can be acknowledged or followed by immediate disconnect.
+                if s.stage == .rebootAcknowledged {continue}
                 note(String(format:"RX RCSP %02X seq=%d status=%d payload=%d",packet.opcode,packet.sequence,Int(packet.status ?? 255),packet.payload.count))
-                if s.stage == .features || s.stage == .reconnectFeatures { note("Target info raw: " + packet.payload.map { String(format:"%02x",$0) }.joined(separator:" ")) }
-                if !packet.command && [UInt8(0xe1),0xe2,0xe3,0xe6,0x0b].contains(packet.opcode) {
+                if s.stage == .features || s.stage == .reconnectFeatures {
+                    let attrs=try RCSPInstallSession.attributes(packet.payload)
+                    note("Target info (private fields redacted): " + RCSPInstallSession.describeTopology(attrs))
+                }
+                if !packet.command && [UInt8(0xe1),0xe2,0xe3,0xe6,0x0b,0xe7].contains(packet.opcode) {
                     note(String(format:"RCSP %02X result bytes: %@",packet.opcode,packet.payload.isEmpty ? "(empty)" : packet.payload.map { String(format:"%02x",$0) }.joined(separator:" ")))
                 }
                 let wasLoaderFeatures=s.stage == .reconnectFeatures
@@ -336,26 +340,37 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
                 }
                 try enqueue(replies)
                 writeProgress=s.progress;status="BLE RCSP: \(s.stage)";writeTimeout()
+                if s.stage == .rebootAcknowledged {
+                    note("Matching successful E7 reboot acknowledgement; waiting for disconnect.")
+                    status="Firmware verified; reboot acknowledged. Waiting for restart…"
+                    deadline(15){[weak self] in self?.endWrite("Firmware verification and reboot acknowledgement received, but restart not observed. Recheck device identity using vendor guidance.")}
+                    return
+                }
                 if s.stage == .awaitingReconnect {
                     guard outgoing.isEmpty,let p=chosen,let c=central,p.identifier == originalOTAPeer else { throw PadRCSPError("Cannot bind loader handoff to original BLE UUID") }
-                    boundLoaderPeer=nil
+                    boundLoaderPeer=nil;loaderDirectAttempted=false
                     reconnectingLoader=true;reconnectAttempts=0;reconnectGeneration += 1
                     loaderScanRefresh=0;loaderAdvertisementCount=0;loaderAttemptConnected=false;loaderDiagnosticPeers=[];loaderVendorCount=0;loaderRejectedBindings=0
                     reconnectDeadline=min(totalDeadline,ProcessInfo.processInfo.systemUptime+85)
-                    note("Loader route acknowledged: \(s.routeResult ?? 255). Waiting for fresh advertisement bound by \(s.routeResult == 1 ? "ATOLJ address" : "original UUID or exact pre-update address").")
+                    note("Loader route acknowledged: \(s.routeResult ?? 255). Waiting for device-initiated disconnect; vendor-style direct UUID reconnect for legacy response, bound scan fallback.")
                     status="Waiting for original device's loader…"
                     deadline(85){[weak self] in
                         guard let self=self else{return}
                         self.endWrite("Loader reconnect timed out (advertisements=\(self.loaderAdvertisementCount), attempts=\(self.reconnectAttempts)). Keep device powered; use the same firmware with vendor recovery.")
                     }
                     let generation=reconnectGeneration
-                    c.cancelPeripheralConnection(p)
-                    // SDK has an offline-wait fallback; don't depend on a callback
-                    // from a shared CoreBluetooth connection.
+                    // Vendor capture shows the device disconnecting itself.
+                    // Do not cancel immediately after 0B. If offline callback
+                    // never arrives, cancel our connection once after six seconds.
                     DispatchQueue.main.asyncAfter(deadline:.now()+6){[weak self] in
                         guard let self=self,self.writing,self.reconnectingLoader,self.reconnectGeneration == generation else{return}
-                        self.note("Loader offline wait expired; starting bound discovery (old peripheral state=\(p.state.rawValue)).")
-                        self.scanForLoader()
+                        self.note("Loader offline wait expired; old peripheral state=\(p.state.rawValue).")
+                        if p.state == .disconnected {self.reconnectLoaderAfterDisconnect();return}
+                        c.cancelPeripheralConnection(p)
+                        DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in
+                            guard let self=self,self.writing,self.reconnectingLoader,self.reconnectGeneration == generation else{return}
+                            if p.state == .disconnected {self.reconnectLoaderAfterDisconnect()} else {self.scanForLoader()}
+                        }
                     }
                     return
                 }
@@ -366,6 +381,25 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
                 }
             }
         } catch {endWrite("Stopped: \(error.localizedDescription)")}
+    }
+    private func reconnectLoaderAfterDisconnect() {
+        guard reconnectingLoader,writing,session?.stage == .awaitingReconnect,
+              let original=originalOTAPeer,let c=central else{return}
+        guard session?.routeResult == 0,!loaderDirectAttempted else{scanForLoader();return}
+        loaderDirectAttempted=true;reconnectGeneration += 1;let generation=reconnectGeneration
+        note("Vendor-style loader reconnect: retrieve original UUID after one-second settle.")
+        DispatchQueue.main.asyncAfter(deadline:.now()+1){[weak self] in
+            guard let self=self,self.writing,self.reconnectingLoader,self.reconnectGeneration == generation else{return}
+            guard let p=c.retrievePeripherals(withIdentifiers:[original]).first(where:{$0.identifier == original}),
+                  p.state == .disconnected || p.state == .connected else{self.scanForLoader();return}
+            if let expected=self.originalOTAAddress,let observed=self.resolvedAddress(p,c),expected != observed {
+                self.note("Retrieved original UUID returned conflicting BLE address; using bound scan fallback.");self.scanForLoader();return
+            }
+            if let old=self.chosen,old !== p {old.delegate=nil}
+            self.chosen=p;self.boundLoaderPeer=original;self.loaderScanning=false
+            self.note("Retrieved original loader UUID; reconnect without waiting for advertisement.")
+            self.retryLoaderConnection(p)
+        }
     }
     private func scanForLoader() {
         guard reconnectingLoader,writing,let route=session?.routeResult,let original=originalOTAPeer,let c=central,c.state == .poweredOn,
@@ -434,8 +468,9 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         loaderAttemptConnected=false
         resetServices();decoder=PadRCSPDecoder();outgoing=[];inFlight=false
         note("Loader reconnect attempt \(reconnectAttempts) to \(p.identifier.uuidString)")
-        guard p.state == .disconnected else{scanForLoader();return}
-        p.delegate=self;c.connect(p,options:nil)
+        guard p.state == .disconnected || p.state == .connected else{scanForLoader();return}
+        p.delegate=self
+        if p.state == .connected {centralManager(c,didConnect:p)} else {c.connect(p,options:nil)}
         DispatchQueue.main.asyncAfter(deadline:.now()+10){[weak self] in
             guard let self=self,self.writing,self.reconnectingLoader,self.reconnectGeneration == generation,self.chosen === p,!self.loaderAttemptConnected else{return}
             self.note("Loader connection attempt expired; cancel and rescan.")
@@ -555,7 +590,7 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
            resolvedAddress(previous,c) == address,
            peers.first(where:{$0.id == old})?.rssi == 127 {selection=id}
     }
-    func connect() {
+    func connect(recoverBond:Bool = false) {
         guard let id = selection, let p = peripherals[id], let c = central, c.state == .poweredOn, !active else { return }
         guard visiblePeers.contains(where:{$0.id == id && ($0.rssi != 127 || $0.advertised == "System-connected")}) else {
             status="Select a currently advertising or system-connected controller, not a remembered-only entry.";return
@@ -565,10 +600,21 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         guard supportedName(peer?.name ?? p.name ?? "") || peer?.advertised.contains("AE00") == true || peer?.advertised.contains("AE40") == true || peer?.advertised.contains("03B80E5A") == true else {
             status="Select a supported OTA or Bluetooth MIDI controller; unrelated Bluetooth devices will not be forgotten.";return
         }
+        if !recoverBond {
+            // Connect to the explicitly selected live peer, including a healthy
+            // system/MIDI bond; no private address lookup or unpair required.
+            guard p.state == .disconnected || p.state == .connected else {status="Selected peer is transitioning; retry after it settles.";return}
+            recoveryAttempted=false;offerForgetRecovery=false
+            note("Direct selected-peer connection: UUID=\(id.uuidString), system connection or advertisement verified; no forget.")
+            connectFresh(p,c,requiredForget:false,pairedRecordRetained:false)
+            return
+        }
         guard let address=resolvedAddress(p,c) else {
-            forgetStatus="Unavailable";status="Cannot resolve selected BLE address on this macOS. No device forgotten; OTA blocked.";note(status);return
+            forgetStatus="Unavailable";status="Cannot resolve selected BLE address for targeted recovery. No device forgotten.";note(status);return
         }
         let known=isKnown(p,address,c)
+        guard known || offerForgetRecovery else{status="No known connection record to recover; use Connect & Validate.";return}
+        recoveryAttempted=true;offerForgetRecovery=false
         var forgetDevice:IOBluetoothDevice?
         let remove=NSSelectorFromString("remove")
         if known {
@@ -624,15 +670,16 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
         let id=p.identifier
         timeout?.cancel();c.stopScan();scanning=false;chosen=p;active=true
         resetServices();freshOTAPeer=id;retainedPairingWarning=pairedRecordRetained
-        forgetStatus=pairedRecordRetained ? "Attempted — macOS paired record retained" : (requiredForget ? "Attempted — release verified" : "Not required — new controller")
+        forgetStatus=pairedRecordRetained ? "Attempted — macOS paired record retained" : (requiredForget ? "Recovery attempted — release verified" : "Not needed — direct validation")
         identity="";crossModel=false;singleBank=false;p.delegate=self
         note("Selected BLE name: \(peers.first(where: {$0.id == id})?.name ?? p.name ?? "Unnamed")")
         note("Advertised services: \(peers.first(where: {$0.id == id})?.advertised ?? "")")
-        status = "Connecting & validating selected device…"; c.connect(p,options:nil)
+        status = "Connecting & validating selected device…"
         deadline(15) { [weak self] in self?.failed("Connection/service discovery timed out.") }
+        if p.state == .connected {centralManager(c,didConnect:p)} else {c.connect(p,options:nil)}
     }
     private func resetServices() {
-        freshOTAPeer=nil;retainedPairingWarning=false;forgetStatus="Required for known devices only"
+        freshOTAPeer=nil;retainedPairingWarning=false;forgetStatus="Only for connection recovery"
         pairing=nil;pairingGeneration += 1;pairingChallengeSent=false;pairingStatus="Not paired";topology=nil;topologyText="Not validated";authorized=false
         probeSubscription = .idle;waitingForControlRelease=false;probePairAttempts=0;pairingRxCount=0;pairingTxCount=0;verifiedPeer=nil;nextRCSPSequence=0
         controlWrite = nil; controlNotify = nil; pendingServices = []; waitingForIdentity = false; identityBytes = []; canReadIdentity = false; rcspAvailable = false; rcspWrite = false; rcspNotify = false; otaWrite=nil; otaNotify=nil
@@ -656,20 +703,33 @@ final class BluetoothOTAProbe: NSObject, ObservableObject, CBCentralManagerDeleg
     func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         guard chosen === peripheral else { return }
         if reconnectingLoader {note(error?.localizedDescription ?? "Loader connection failed");scanForLoader();return}
-        if let e=error as NSError? {note("CoreBluetooth connection failure: \(e.domain) code=\(e.code)")}
+        let e=error as NSError?
+        if let e=e {note("CoreBluetooth connection failure: \(e.domain) code=\(e.code)")}
+        let bondLost=e?.domain == CBErrorDomain && e?.code == 14
+        let mayRecover=bondLost && !recoveryAttempted
         failed(error?.localizedDescription ?? "BLE connection failed")
+        if bondLost {
+            offerForgetRecovery=mayRecover
+            status=mayRecover ? "Peer removed pairing information. Use Forget & Retry on this selected controller." : "Selected-device bond recovery did not restore the connection. No firmware commands sent."
+        }
     }
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard chosen === peripheral else { return }
         if reconnectingLoader,writing,session?.stage == .awaitingReconnect {
             note("Loader handoff disconnect observed.")
-            scanForLoader();return
+            reconnectLoaderAfterDisconnect();return
         }
-        if writing,session?.stage == .rebootRequested {endWrite("Device reported successful verification and disconnected for restart. Rescan the same device and read its new identity; installation not yet independently verified.");return}
+        if writing,session?.stage == .rebootRequested || writing && session?.stage == .rebootAcknowledged {
+            let ack=session?.stage == .rebootAcknowledged
+            endWrite("Device reported successful verification" + (ack ? " and acknowledged reboot" : "") + ", then disconnected for restart. Rescan the same device and read its new identity; installation not yet independently verified.");return
+        }
         failed(error?.localizedDescription ?? "BLE disconnected")
     }
     func peripheral(_ peripheral:CBPeripheral,didModifyServices invalidatedServices:[CBService]) {
         guard chosen === peripheral else{return}
+        if reconnectingLoader,session?.stage == .awaitingReconnect,!loaderAttemptConnected {
+            note("Expected service invalidation during loader handoff; will rediscover on bound connection.");return
+        }
         if invalidatedServices.contains(where:{[ "AE00","AE40" ].contains(short($0.uuid))}) {
             failed("Selected peer changed SINCO/RCSP services; validation invalidated.")
         }
@@ -837,7 +897,7 @@ struct BluetoothOTAView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:18) {
             Card(title:"Bluetooth OTA",symbol:"antenna.radiowaves.left.and.right") {
-                Text("Native RCSP dual-bank and experimental single-bank OTA. Reconnect by original UUID or exact ATOLJ address. Fresh Jieli hash-pair before RCSP on each connection. Pairing failures stop the session. USB update is separate.").foregroundColor(.secondary)
+                Text("Native RCSP dual-bank and experimental single-bank OTA. Preserve healthy Bluetooth bonds; direct original UUID loader reconnect with identity-bound scan fallback. Fresh Jieli hash-pair before RCSP on each connection. USB update is separate.").foregroundColor(.secondary)
                 HStack {
                     Button("Scan Bluetooth") { probe.scan() }.disabled(probe.active || probe.scanning || probe.writing)
                     Button("Disconnect / Stop") { probe.disconnect() }.disabled(probe.writing || (!probe.active && !probe.scanning))
@@ -850,10 +910,13 @@ struct BluetoothOTAView: View {
                         ForEach(probe.visiblePeers) { peer in Text("\(peer.name) \(peer.rssi == 127 ? "" : "(\(peer.rssi) dBm)") \(peer.advertised)").tag(Optional(peer.id)) }
                     }.disabled(probe.active)
                     Button(probe.connectButtonTitle) { probe.connect() }.disabled(probe.selection == nil || probe.active)
-                    Text("New controllers connect without forgetting. Known controllers require a selected-device forget attempt. Both require fresh advertising, connection release, SINCO identity, Jieli authentication and topology validation.").font(.system(size:11)).foregroundColor(.secondary)
+                    if probe.offerForgetRecovery {
+                        Button("Forget & Retry selected device"){probe.connect(recoverBond:true)}.disabled(probe.active)
+                    }
+                    Text("Connect directly to new or known controllers, including healthy MIDI connections. Targeted forget is only a recovery option after a stale-bond connection error. SINCO identity, Jieli authentication and topology remain mandatory.").font(.system(size:11)).foregroundColor(.secondary)
                 }
                 Text(probe.status).textSelection(.enabled)
-                ValueRow(key:"Bluetooth forget (known devices)",value:probe.forgetStatus)
+                ValueRow(key:"Bluetooth bond recovery",value:probe.forgetStatus)
                 if probe.retainedPairingWarning {Text("macOS retained an internal pairing record after the mandatory attempt. Validation uses the fresh connection; successful unpairing is not confirmed.").font(.system(size:11)).foregroundColor(.secondary)}
                 if probe.forgetNeedsSettings && !probe.active {
                     Button("Open Bluetooth Settings…"){probe.openBluetoothSettings()}

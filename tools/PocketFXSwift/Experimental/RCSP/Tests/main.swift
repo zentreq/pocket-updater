@@ -14,7 +14,7 @@ let pairVectors: [([UInt8],[UInt8])] = [
 for (input,expected) in pairVectors {must(JieliHashPair.response(input) == expected,"Jieli SDK reference vector")}
 let (challenge,expectedPair)=pairVectors[1]
 let resetWire=try PadRCSPPacket.cmd(6,255,[1]).encode()
-must(resetWire == JieliHashPair.resetFrame,"vendor reset frame")
+must(resetWire == JieliHashPair.resetFrame,"vendor reset frame (06 ff 01 already precedes HashPair)")
 let resetAck=try PadRCSPPacket.response(.cmd(6,255,[1])).encode()
 for split in 0...expectedPair.count {
     var pair=try JieliHashPair(challenge:challenge)
@@ -120,7 +120,7 @@ let block=try sb.receive(req(8,16))
 must(block == [.response(req(8,16),Array(image[8..<24]))],"loader bytes exact")
 let lEnd=try sb.receive(req(0,0))
 let route=try sb.receive(.response(lEnd[1],[128]))
-must(route.count == 1 && route[0].opcode == 0x0b && route[0].payload == [0,0],"BLE route after loader")
+must(route.count == 1 && route[0].opcode == 0x0b && route[0].payload == [0,1],"BLE route after loader")
 // Hardware 0.3.23: E6=0x80 followed by matching status-zero 0B with no result byte.
 var legacy=sb
 let legacyAck=try legacy.receive(.response(route[0],[]))
@@ -164,7 +164,7 @@ must(RCSPInstallSession.legacyLoaderEDR(Array(legacyManufacturer.dropLast())) ==
 must(RCSPInstallSession.legacyLoaderEDR([0,0]+Array(legacyManufacturer.dropFirst(2))) == nil,"wrong company rejected")
 var edrSession=try RCSPInstallSession(ufw:image,profile:.bleSingleBank)
 let edrQuery=try edrSession.begin()
-must(edrQuery.payload == [0,2,0x23,0x64,1],"request original EDR and BLE addresses")
+must(edrQuery.payload == [255,255,255,255,1],"request original EDR and BLE addresses")
 let edrInfo=try edrSession.receive(.response(edrQuery,[3,8,0,0,2,9,0,7,2]+mac))
 must(edrSession.reconnectEDRAddress == mac,"retain original EDR from authenticated device")
 let edrEligible=try edrSession.receive(.response(edrInfo[0],[0,0,0,0,0,0]))
@@ -175,6 +175,20 @@ var compactLoader=edrSession
 let compactAttrs:[UInt8]=[2,6,2,2,9,1,7,2]+Array(mac.reversed())
 let compactEnter=try compactLoader.receive(.response(edrReconnect,compactAttrs))
 must(compactEnter.count == 1 && compactEnter[0].opcode == 0xe3 && compactLoader.stage == .entering,"hardware compact SDK2 mandatory loader, reversed EDR")
+var invalidEnter=compactLoader
+reject {_=try invalidEnter.receive(.response(compactEnter[0],[0,0,0,1]))}
+_=try compactLoader.receive(.response(compactEnter[0],[0,0,0,0]))
+must(compactLoader.stage == .transfer,"captured four-byte E3 success")
+_=try compactLoader.receive(req(0,image.count))
+let capturedEnd=try compactLoader.receive(req(0,0))
+_=try compactLoader.receive(.response(capturedEnd[1],[0]))
+let capturedReboot=try compactLoader.reboot()
+var invalidReboot=compactLoader
+reject {_=try invalidReboot.receive(.response(capturedReboot,[0,0,1,0]))}
+var wrongRebootSequence=compactLoader
+reject {_=try wrongRebootSequence.receive(.response(.cmd(0xe7,capturedReboot.sequence &+ 1),[0,0,0,0]))}
+_=try compactLoader.receive(.response(capturedReboot,[0,0,0,0]))
+must(compactLoader.stage == .rebootAcknowledged,"captured matching E7 acknowledgement")
 var compactWrong=edrSession
 reject {_=try compactWrong.receive(.response(edrReconnect,[2,6,2,2,9,1,7,2,9,8,7,6,5,4]))}
 var compactNoEDR=edrSession

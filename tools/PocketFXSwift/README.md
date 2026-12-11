@@ -1,3 +1,7 @@
+# 0.3.33 — Vendor-trace-driven BLE OTA (build 45)
+
+SincoOTA hardware capture on original SMC-PAD Pocket with official V100: healthy existing bond, HashPair reset 06 ff 01 already implemented, full target-info mask FF FF FF FF 01, 0B 00 01 with empty legacy acknowledgement, device-initiated disconnect, original UUID retrieval after ~1 s, fresh authentication, compact mandatory loader, E3 four-byte zero, E6=00 and E7 four-byte zero. Direct connection is default; selected-device forget is a recovery option for stale-bond errors. Exact UUID loader reconnect first on route 0, bound scan fallback, ATOLJ on explicit route 1. Redact private target-info fields. Validate matching E7 acknowledgement without treating it as independent installation verification. Hardware and CI pending.
+
 # 0.3.32 — Restore original Bluetooth forget operation (build 44)
 
 Restore the 0.3.25 address-created IOBluetoothDevice remove call, single attempt, immediate duplicate-enabled scan and two-second settle gate for known controllers. Require exact original BLE address, disconnected state, absent paired record and no matching system connection before validation. Remove the retained-record bypass and paired-list-object retry. New devices still skip forget; live picker, later loader fixes and all write gates retained. This is a rollback experiment, not evidence that macOS will clear an existing BLE bond. No bulk deletion by device name. Hardware verification pending.

@@ -4,7 +4,7 @@
 import Foundation
 
 struct RCSPInstallSession {
-    enum Stage: Equatable { case idle, features, topologyRead, fileInfo, eligibility, entering, transfer, route, awaitingReconnect, reconnectFeatures, verified, rebootRequested, loaderRequired, failed }
+    enum Stage: Equatable { case idle, features, topologyRead, fileInfo, eligibility, entering, transfer, route, awaitingReconnect, reconnectFeatures, verified, rebootRequested, rebootAcknowledged, loaderRequired, failed }
     private(set) var stage: Stage = .idle
     private(set) var progress: Double = 0
     enum Profile { case bleDualBank, usbHIDLoader, bleProbe, bleSingleBank }
@@ -48,9 +48,9 @@ struct RCSPInstallSession {
         return Array(manufacturer[(i+6)..<(i+12)].reversed())
     }
     private var targetInfoPayload: [UInt8] {
-        // Request attributes 2 (EDR) and 17 (BLE) for identity-bound handoff.
-        // Leave USB and dual-bank masks unchanged.
-        profile == .bleSingleBank || profile == .bleProbe ? [0,2,0x23,0x64,1] : [0,0,0x23,0x60,2]
+        // SincoOTA hardware capture: full target info on authenticated BLE.
+        // Preserve existing USB and explicit dual-bank install mask.
+        profile == .bleSingleBank || profile == .bleProbe ? [255,255,255,255,1] : [0,0,0x23,0x60,2]
     }
     enum ApplicationTopology: Equatable { case dualBank, singleBank, unsupported }
     private(set) var applicationTopology: ApplicationTopology = .unsupported
@@ -70,7 +70,10 @@ struct RCSPInstallSession {
         else if banks.count >= 2 && banks[0] == 0 && banks[1] == 0 && flags.first == 0 { kind = "single-bank, route to existing loader" }
         else if banks.count >= 2 && banks[0] == 0 && banks[1] == 0 && flags.first == 1 { kind = "single-bank mandatory/recovery loader" }
         else { kind = "unknown/unsupported" }
-        return "\(kind); attribute 08=[\(hex(banks))], 09=[\(hex(flags))]; attributes: " + attrs.keys.sorted().map { String(format:"%02x",$0) + "=[" + hex(attrs[$0] ?? []) + "]" }.joined(separator:" ")
+        return "\(kind); attribute 08=[\(hex(banks))], 09=[\(hex(flags))]; attributes: " + attrs.keys.sorted().map { key in
+            // Full query can include private address, authentication or licensing data.
+            [UInt8(5),6,8,9,13].contains(key) ? String(format:"%02x",key) + "=[" + hex(attrs[key] ?? []) + "]" : String(format:"%02x",key) + "=[\(attrs[key]?.count ?? 0) bytes]"
+        }.joined(separator:" ")
     }
     private let profile: Profile
     private var image: [UInt8]
@@ -88,7 +91,7 @@ struct RCSPInstallSession {
     mutating func begin() throws -> PadRCSPPacket {
         guard stage == .idle else { throw PadRCSPError("Session already started") }
         stage = .features
-        // Request only version, SDK, bank topology, OTA status, MTU; not auth credentials.
+        // Request target info after authenticated link; diagnostics redact non-topology fields.
         return command(0x03,targetInfoPayload)
     }
     // Caller must bind reconnect to original UUID (route 0) or exact original
@@ -104,7 +107,7 @@ struct RCSPInstallSession {
         loaderPhase = loader; transfer = try PadRCSPTransfer(ufw:image,nextSequence:next); stage = .transfer
     }
     private mutating func routeToLoader() -> [PadRCSPPacket] {
-        stage = .route; return [command(0x0b,[0,reconnectAddress == nil ? 0 : 1])] // BLE, vendor newer reconnect flag if address known
+        stage = .route; return [command(0x0b,[0,1])] // Captured vendor request, even without attr 17; response selects actual route.
     }
     static func attributes(_ data: [UInt8]) throws -> [UInt8:[UInt8]] {
         var a = [UInt8:[UInt8]](), i = 0
@@ -208,8 +211,14 @@ struct RCSPInstallSession {
             if compact {topologyDescription="Mandatory compact SDK 2 loader; original EDR verified (including observed byte-order variant)"}
             stage = .entering; return [command(0xe3)]
         case .entering:
-            guard p.payload == [0] else { throw PadRCSPError("Device refused update mode") }
+            let capturedSuccess=profile == .bleSingleBank && resumed && p.payload == [0,0,0,0]
+            guard p.payload == [0] || capturedSuccess else { throw PadRCSPError("Device refused update mode") }
             try beginTransfer(loader:false);return []
+        case .rebootRequested:
+            // Captured status-zero, matching E7/SN and four-byte zero result.
+            // Legacy single-byte zero and status-only acknowledgements accepted.
+            guard p.payload.isEmpty || p.payload == [0] || p.payload == [0,0,0,0] else {throw PadRCSPError("Device refused reboot acknowledgement")}
+            stage = .rebootAcknowledged;return []
         default: throw PadRCSPError("Unexpected RCSP response")
         }
     }
