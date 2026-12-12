@@ -94,8 +94,8 @@ struct SoundLibraryView: View {
             let pc = (try? URM1000MIDI.program(channel: channel, address: address)) ?? []
             Text(pc.map { URM1000MIDI.hex($0) }.joined(separator: "\n")).font(.system(.body, design: .monospaced)).textSelection(.enabled)
             Picker("Control", selection: $cc) {
-                ForEach(URM1000MIDI.controls, id: \.0) { item in
-                    Text("CC\(item.0) · \(item.1)").tag(item.0)
+                ForEach(URM1000MIDI.controls.map { $0.0 }, id: \.self) { number in
+                    Text("CC\(number) · \(URM1000MIDI.controls.first(where: { $0.0 == number })?.1 ?? "")").tag(number)
                 }
             }
             Stepper("Value: \(value)", value: $value, in: 0...127)
