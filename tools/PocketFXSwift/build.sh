@@ -29,6 +29,8 @@ xcrun swiftc -swift-version 5 Sources/HardwareProbeProtocol.swift Tests/Hardware
 ./build/hardware-probe-tests
 xcrun swiftc -swift-version 5 Sources/HardwareProbeProtocol.swift Sources/PerformanceProtocol.swift Tests/Performance/main.swift -o build/performance-tests
 ./build/performance-tests
+xcrun swiftc -swift-version 5 Sources/SoundLibrary.swift Tests/SoundLibrary/main.swift -o build/sound-library-tests
+./build/sound-library-tests
 xcrun swiftc -swift-version 5 -O Sources/Protocol.swift Sources/FirmwareDownload.swift Tests/Import/main.swift -framework CryptoKit -o build/firmware-import-tests
 ./build/firmware-import-tests
 xcrun swiftc -swift-version 5 -O Sources/Protocol.swift Sources/Backup.swift Sources/ROMBackup.swift Tests/ROM/main.swift -o build/native-rom-tests
@@ -46,7 +48,7 @@ cp README.md "$bundle/Contents/Resources/README.txt"
 # Compile before fetching assets so source errors appear immediately.
 echo "Compiling native Swift application for ${arch}..."
 xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O -sdk "$sdk" -target "$arch-apple-macos12.0" \
-  Sources/Protocol.swift Sources/FirmwareDownload.swift Sources/Updater.swift Sources/MIDI.swift Sources/Backup.swift Sources/App.swift Sources/BluetoothOTA.swift Sources/BLELabSnapshot.swift Sources/BLELabView.swift Sources/ScriptLab.swift Sources/ScriptLabView.swift Sources/V100Management.swift Sources/HardwareProbeProtocol.swift Sources/HardwareProbe.swift Sources/HardwareProbeView.swift Sources/PerformanceProtocol.swift Sources/PerformanceLab.swift Sources/PerformanceLabView.swift Sources/BluetoothOTAProtocol.swift Sources/JieliHashPair.swift Sources/PadFirmwareFile.swift Sources/PadRCSPTransfer.swift Sources/PadUSBWriter.swift Sources/PadMIDIVerifier.swift Sources/PadSettings.swift Sources/PadSettingsView.swift Sources/PadWriteAdmission.swift Sources/RCSPInstallSession.swift Sources/VendorFirmwareHandoff.swift \
+  Sources/Protocol.swift Sources/FirmwareDownload.swift Sources/Updater.swift Sources/MIDI.swift Sources/Backup.swift Sources/App.swift Sources/BluetoothOTA.swift Sources/BLELabSnapshot.swift Sources/BLELabView.swift Sources/ScriptLab.swift Sources/ScriptLabView.swift Sources/V100Management.swift Sources/HardwareProbeProtocol.swift Sources/HardwareProbe.swift Sources/HardwareProbeView.swift Sources/PerformanceProtocol.swift Sources/PerformanceLab.swift Sources/PerformanceLabView.swift Sources/SoundLibrary.swift Sources/SoundLibraryView.swift Sources/BluetoothOTAProtocol.swift Sources/JieliHashPair.swift Sources/PadFirmwareFile.swift Sources/PadRCSPTransfer.swift Sources/PadUSBWriter.swift Sources/PadMIDIVerifier.swift Sources/PadSettings.swift Sources/PadSettingsView.swift Sources/PadWriteAdmission.swift Sources/RCSPInstallSession.swift Sources/VendorFirmwareHandoff.swift \
   -framework SwiftUI -framework AppKit -framework CoreMIDI -framework CoreText -framework IOKit -framework Security -framework CoreBluetooth -framework IOBluetooth \
   -o "$bundle/Contents/MacOS/PocketFX"
 xcrun --sdk macosx swiftc -swift-version 5 -O -sdk "$sdk" -target "$arch-apple-macos12.0" \
