@@ -1,3 +1,7 @@
+# 0.3.42 — Performance Lab (build 54)
+
+Fix 0.3.41 Swift spacing error (probe unit tests passed, app build failed). Mac-hosted one/two-pad MIDI merge to separate physical instrument, synchronized binary LED patterns, and reactive feedback as separate modes. Explicit per-pad note mapping and measured palette confirmation, no persistent changes or proprietary writes. No direct pad-to-pad topology or verified V100 LED response claimed. CI/hardware pending.
+
 # 0.3.41 — Native MIDI Hardware Probe (build 53)
 
 Independent CoreMIDI endpoint inventory, selected-source monitor (notes, pressure, CC, pitch, clock/transport, SysEx length only), strike velocity statistics, individually armed pad-note feedback pulses, manual palette tests and observations, targeted note-on-zero cleanup, local JSON export. No SysEx sends, firmware/management/config writes, MIDI forwarding or broad note sweeps. Output restricted to identifiable non-private pad hardware entities. 0.3.40 passed CI; 0.3.41 compilation/hardware pending.

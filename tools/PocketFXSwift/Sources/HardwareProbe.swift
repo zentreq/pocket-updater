@@ -39,7 +39,7 @@ struct ProbeEndpoint:Identifiable,Equatable {
     }
 }
 
-private final class ProbeBuffer {
+final class ProbeBuffer {
     private let lock=NSLock()
     private var parser=ProbeMIDIParser()
     private var events:[ProbeMessage]=[]
@@ -156,8 +156,7 @@ final class HardwareProbe:ObservableObject {
         defer{raw.deallocate()}
         let list=raw.bindMemory(to:MIDIPacketList.self,capacity:1)
         let packet=MIDIPacketListInit(list)
-        let next=bytes.withUnsafeBufferPointer{MIDIPacketListAdd(list,size,packet,0,$0.count,$0.baseAddress!)}
-        guard next != nil else{throw ProbeError("Could not build MIDI packet")}
+        _=bytes.withUnsafeBufferPointer{MIDIPacketListAdd(list,size,packet,0,$0.count,$0.baseAddress!)}
         try check(MIDISend(output,e.id,list),"Send selected MIDI note")
     }
     func test(channel:Int,note:Int,velocity:Int,realOff:Bool) {

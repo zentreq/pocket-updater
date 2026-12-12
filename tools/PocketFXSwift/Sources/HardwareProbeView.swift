@@ -124,7 +124,7 @@ struct HardwareProbeView:View {
     }
     private func export() {
         let p=NSSavePanel();p.allowedContentTypes=[.json];p.nameFieldStringValue="hardware-probe.json"
-        guard p.runModal()==.OK,let url=p.url else{return}
+        guard p.runModal() == .OK,let url=p.url else{return}
         do{try probe.export(to:url);exportError=""}catch{exportError=error.localizedDescription}
     }
 }
