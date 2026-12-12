@@ -663,7 +663,7 @@ struct ContentView: View {
             VStack(alignment:.leading,spacing:12) {
                 Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:49,height:49).padding(.bottom,5)
                 Text("Pocket Updater").font(pocketFont(18,"Medium")).fixedSize(horizontal:false,vertical:true);Text("Firmware & backup").font(pocketFont(11)).foregroundColor(.secondary).padding(.bottom,16)
-                nav("Firmware / USB", "arrow.up.circle",0);nav("Pad USB Write","cable.connector",4);nav("Bluetooth OTA","antenna.radiowaves.left.and.right",3);nav("Bluetooth Lab","waveform.path.ecg",6);nav("Pad Settings","slider.horizontal.3",5);nav("Script Lab","doc.text",7);nav("Hardware Probe","waveform.path.ecg",8);nav("Performance Lab","music.note.list",9);nav("Backups","externaldrive",2);nav("Diagnostics","waveform.path",1)
+                nav("Firmware / USB", "arrow.up.circle",0);nav("Pad USB Write","cable.connector",4);nav("Bluetooth OTA","antenna.radiowaves.left.and.right",3);nav("Bluetooth Lab","waveform.path.ecg",6);nav("Pad Settings","slider.horizontal.3",5);nav("Script Lab","doc.text",7);nav("Hardware Probe","waveform.path.ecg",8);nav("Performance Lab","music.note.list",9);nav("Sound Library","square.stack",10);nav("Backups","externaldrive",2);nav("Diagnostics","waveform.path",1)
                 Spacer();Text("Native macOS · \(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.12")").font(pocketFont(10)).foregroundColor(.secondary)
             }.padding(20).frame(width:185).background(Color(nsColor:.windowBackgroundColor))
             Divider()
@@ -672,13 +672,13 @@ struct ContentView: View {
                     VStack(alignment:.leading,spacing:5) {
                         Text(pageTitle).font(pocketFont(24,"Medium"))
                         Text(pageSubtitle).font(pocketFont(12)).foregroundColor(.secondary)
-                    };Spacer();Button { if page == 9 {performance.refresh()} else if page == 8 {hardwareProbe.refresh()} else if page == 6 {bluetooth.scanLab()} else if page == 3 {bluetooth.scan()} else {model.scan()} } label: { Label("Scan",systemImage:"arrow.clockwise") }.disabled(model.busy || ((page == 8 || page == 9) && !probeAvailable) || (page == 6 && !bluetooth.canStartLab) || (page == 3 && (bluetooth.active || bluetooth.scanning || bluetooth.writing)))
+                    };Spacer();if page != 10 { Button { if page == 9 {performance.refresh()} else if page == 8 {hardwareProbe.refresh()} else if page == 6 {bluetooth.scanLab()} else if page == 3 {bluetooth.scan()} else {model.scan()} } label: { Label("Scan",systemImage:"arrow.clockwise") }.disabled(model.busy || ((page == 8 || page == 9) && !probeAvailable) || (page == 6 && !bluetooth.canStartLab) || (page == 3 && (bluetooth.active || bluetooth.scanning || bluetooth.writing))) }
                 }.padding(24)
                 Divider()
-                ScrollView { VStack(alignment:.leading,spacing:18) { if page == 0 { firmware } else if page == 2 { originalBackup } else if page == 3 { BluetoothOTAView(model:model,probe:bluetooth) } else if page == 4 { PadUSBWriteView(model:model) } else if page == 5 { PadSettingsView(model:model) } else if page == 6 { BLELabView(model:model,probe:bluetooth) } else if page == 7 { ScriptLabView(workspace:scriptLab) } else if page == 8 { HardwareProbeView(probe:hardwareProbe,available:probeAvailable) } else if page == 9 { PerformanceLabView(lab:performance,available:probeAvailable) } else { diagnostics } }.padding(24).frame(maxWidth:850) }
+                ScrollView { VStack(alignment:.leading,spacing:18) { if page == 0 { firmware } else if page == 2 { originalBackup } else if page == 3 { BluetoothOTAView(model:model,probe:bluetooth) } else if page == 4 { PadUSBWriteView(model:model) } else if page == 5 { PadSettingsView(model:model) } else if page == 6 { BLELabView(model:model,probe:bluetooth) } else if page == 7 { ScriptLabView(workspace:scriptLab) } else if page == 8 { HardwareProbeView(probe:hardwareProbe,available:probeAvailable) } else if page == 9 { PerformanceLabView(lab:performance,available:probeAvailable) } else if page == 10 { SoundLibraryView() } else { diagnostics } }.padding(24).frame(maxWidth:850) }
                 Divider()
                 VStack(alignment:.leading,spacing:7) {
-                    Text(page == 9 ? performance.status : page == 8 ? hardwareProbe.status : (page == 3 || page == 6 ? bluetooth.status : model.status)).font(pocketFont(12)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                    Text(page == 10 ? "Offline inspection · no device writes" : page == 9 ? performance.status : page == 8 ? hardwareProbe.status : (page == 3 || page == 6 ? bluetooth.status : model.status)).font(pocketFont(12)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
                     if model.busy { if let f=model.fraction { ProgressView(value:f) } else { ProgressView().progressViewStyle(.linear) } }
                 }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
             }
@@ -702,6 +702,7 @@ struct ContentView: View {
     }
     private var pageTitle:String {
         switch page {
+        case 10:return "Sound Library"
         case 9:return "Performance Lab"
         case 8:return "Hardware Probe"
         case 7:return "Script Lab"
@@ -712,6 +713,7 @@ struct ContentView: View {
     }
     private var pageSubtitle:String {
         switch page {
+        case 10:return "Local presets, model banks and MIDI reference"
         case 9:return "Multi-pad MIDI and LED playback"
         case 8:return "MIDI monitoring and LED feedback measurement"
         case 7:return "Offline script and management capture inspection"
