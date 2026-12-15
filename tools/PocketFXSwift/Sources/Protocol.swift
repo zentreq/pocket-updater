@@ -633,3 +633,24 @@ struct HushResearch {
         }
     }
 }
+
+
+extension HushResearch {
+    struct PresetRecord {
+        let index: Int
+        let words: [UInt16]
+    }
+    // This is the editor-bundled PDH/PD40 resource, not a live-device preset export.
+    // Header and record size are observed; field meanings and trailer semantics unknown.
+    static func inspectPresetBank(_ bytes: [UInt8]) throws -> [PresetRecord] {
+        guard bytes.count == 506, bytes[0] == 0xa5, bytes[1] == 0x5a else {
+            throw FXError("Expected a 506-byte PDH/PD40 preset resource with A5 5A header.")
+        }
+        return try (0..<18).map { i in
+            let base = 2 + i * 28
+            let words = (0..<14).map { UInt16(OTA.le(bytes, base+$0*2, 2)) }
+            guard words.last == 99 else { throw FXError("Unrecognized preset resource record trailer.") }
+            return PresetRecord(index: i, words: words)
+        }
+    }
+}
