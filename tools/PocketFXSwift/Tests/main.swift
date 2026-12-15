@@ -387,3 +387,48 @@ print("PASS: pad private endpoint selection, two 512 KiB read-only captures, res
 check(PadStockRead.privateName("Pad Private · SINCO · entity 3"),"explicit private label")
 check(!PadStockRead.privateName("Pad MIDI · SINCO · ambiguous Private IN"),"ambiguous label cannot become private")
 check(PadStockRead.padName("STARRYPAD MINI") && !PadStockRead.padName("Pocket AMP"),"pad label classification")
+
+
+// HUSH research must never admit a package or a device to an update route.
+check(HushResearch.isHushIdentity("HUSH-I-PRO_056"),"HUSH identity recognition")
+check(!HushResearch.isHushIdentity("ota-HUSH-I-PRO_056") && !HushResearch.isHushIdentity("HUSH-I-PRO_56"),"no loader or malformed identity")
+for identity in ["HUSH-I-PRO_056", "BlackBox_023"] {
+    check(HushResearch.isResearchIdentity(identity) && !OTA.allowed(identity) && !OTA.fm1(identity),"research target is not an update target")
+    let candidate = FirmwarePackage(product:identity,image:[],sha:"synthetic",loaderHash:"synthetic")
+    check(!candidate.trusted && !candidate.permits(identity) && !candidate.permits("Pocket AMP_105"),"research package never installable")
+    reject { _ = try candidate.approvingCustom(expectedSHA:"synthetic") }
+}
+reject { _ = try HushResearch.inspect(raw, hash: {_ in "synthetic"}) }
+var hushBank = [UInt8](repeating: 0xff, count: 21*8192)
+func syntheticHushSlot(_ i:Int, _ kind:String, _ label:String) {
+    let o = i*8192
+    hushBank.replaceSubrange(o..<o+16,with:[UInt8](repeating:0,count:16))
+    hushBank.replaceSubrange(o..<o+kind.utf8.count,with:kind.utf8)
+    hushBank.replaceSubrange(o+4..<o+4+label.utf8.count,with:label.utf8)
+}
+syntheticHushSlot(0,"CAB","Test")
+syntheticHushSlot(20,"AM2","Od")
+let hushSlots = try HushResearch.inspectResource(hushBank)
+check(hushSlots.count==21 && hushSlots[0].kind=="CAB" && hushSlots[1].kind=="Empty" && hushSlots[20].name=="Od","read-only resource inventory")
+reject { _ = try HushResearch.inspectResource(Array(hushBank.dropLast())) }
+hushBank[8192] = 0
+reject { _ = try HushResearch.inspectResource(hushBank) }
+// Optional locally acquired vendor files; never add them to Git or CI artifacts.
+for (variable, identity, base, appSize, hasUSR) in [
+    ("POCKET_HUSH_FIXTURE","HUSH-I-PRO_056",0x4000,513068,true),
+    ("POCKET_BLACKBOX_FIXTURE","BlackBox_023",0x6000,624828,false)
+] {
+    if let path = ProcessInfo.processInfo.environment[variable] {
+        let bytes = Array(try Data(contentsOf:URL(fileURLWithPath:path)))
+        let report = try HushResearch.inspect(bytes,hash:{_ in "local-fixture-test"})
+        check(report.identity==identity && report.appBase==base && report.appBytes==appSize,"vendor firmware geometry")
+        check(report.regions.contains(where:{$0.name=="USR"})==hasUSR,"explicit directory declarations only")
+        check((report.modelTags["AM2"] ?? 0)>0,"AM2 marker")
+        check(((report.modelTags["NAM"] ?? 0)>0) == !hasUSR,"NAM marker")
+        var corrupted = bytes
+        // Modify a byte in the unflagged flash member; must fail container CRC.
+        corrupted[0x1000] ^= 1
+        reject { _ = try HushResearch.inspect(corrupted,hash:{_ in "local-fixture-test"}) }
+    }
+}
+print("PASS: HUSH research-only identity/resource gates and optional vendor fixture checks.")
