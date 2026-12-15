@@ -387,3 +387,113 @@ print("PASS: pad private endpoint selection, two 512 KiB read-only captures, res
 check(PadStockRead.privateName("Pad Private · SINCO · entity 3"),"explicit private label")
 check(!PadStockRead.privateName("Pad MIDI · SINCO · ambiguous Private IN"),"ambiguous label cannot become private")
 check(PadStockRead.padName("STARRYPAD MINI") && !PadStockRead.padName("Pocket AMP"),"pad label classification")
+
+
+// HUSH research must never admit a package or a device to an update route.
+check(HushResearch.isHushIdentity("HUSH-I-PRO_056"),"HUSH identity recognition")
+check(!HushResearch.isHushIdentity("ota-HUSH-I-PRO_056") && !HushResearch.isHushIdentity("HUSH-I-PRO_56"),"no loader or malformed identity")
+for identity in ["HUSH-I-PRO_056", "BlackBox_023"] {
+    check(HushResearch.isResearchIdentity(identity) && !OTA.allowed(identity) && !OTA.fm1(identity),"research target is not an update target")
+    let candidate = FirmwarePackage(product:identity,image:[],sha:"synthetic",loaderHash:"synthetic")
+    check(!candidate.trusted && !candidate.permits(identity) && !candidate.permits("Pocket AMP_105"),"research package never installable")
+    reject { _ = try candidate.approvingCustom(expectedSHA:"synthetic") }
+}
+reject { _ = try HushResearch.inspect(raw, hash: {_ in "synthetic"}) }
+var hushBank = [UInt8](repeating: 0xff, count: 21*8192)
+func syntheticHushSlot(_ i:Int, _ kind:String, _ label:String) {
+    let o = i*8192
+    hushBank.replaceSubrange(o..<o+16,with:[UInt8](repeating:0,count:16))
+    hushBank.replaceSubrange(o..<o+kind.utf8.count,with:kind.utf8)
+    hushBank.replaceSubrange(o+4..<o+4+label.utf8.count,with:label.utf8)
+}
+syntheticHushSlot(0,"CAB","Test")
+syntheticHushSlot(20,"AM2","Od")
+let hushSlots = try HushResearch.inspectResource(hushBank)
+check(hushSlots.count==21 && hushSlots[0].kind=="CAB" && hushSlots[1].kind=="Empty" && hushSlots[20].name=="Od","read-only resource inventory")
+reject { _ = try HushResearch.inspectResource(Array(hushBank.dropLast())) }
+hushBank[8192] = 0
+reject { _ = try HushResearch.inspectResource(hushBank) }
+// Optional locally acquired vendor files; never add them to Git or CI artifacts.
+for (variable, identity, base, appSize, hasUSR) in [
+    ("POCKET_HUSH_FIXTURE","HUSH-I-PRO_056",0x4000,513068,true),
+    ("POCKET_BLACKBOX_FIXTURE","BlackBox_023",0x6000,624828,false)
+] {
+    if let path = ProcessInfo.processInfo.environment[variable] {
+        let bytes = Array(try Data(contentsOf:URL(fileURLWithPath:path)))
+        let report = try HushResearch.inspect(bytes,hash:{_ in "local-fixture-test"})
+        check(report.identity==identity && report.appBase==base && report.appBytes==appSize,"vendor firmware geometry")
+        check(report.regions.contains(where:{$0.name=="USR"})==hasUSR,"explicit directory declarations only")
+        check((report.modelTags["AM2"] ?? 0)>0,"AM2 marker")
+        check(((report.modelTags["NAM"] ?? 0)>0) == !hasUSR,"NAM marker")
+        var corrupted = bytes
+        // Modify a byte in the unflagged flash member; must fail container CRC.
+        corrupted[0x1000] ^= 1
+        reject { _ = try HushResearch.inspect(corrupted,hash:{_ in "local-fixture-test"}) }
+    }
+}
+print("PASS: HUSH research-only identity/resource gates and optional vendor fixture checks.")
+
+
+// Construct a complete, tiny artificial research package. No vendor bytes.
+func researchRow(_ label:String,_ address:Int,_ length:Int,_ flags:UInt8,_ end:Bool,_ dataCRC:Int = 0)->[UInt8] {
+    var row=[UInt8](repeating:0,count:32)
+    put(&row,2,2,dataCRC);put(&row,4,4,address);put(&row,8,4,length)
+    row[12]=flags;put(&row,14,2,end ? 1:0)
+    row.replaceSubrange(16..<16+label.utf8.count,with:label.utf8)
+    put(&row,0,2,FirmwarePackage.crc(Array(row.dropFirst(2))))
+    return row
+}
+func syntheticHushFWSC(corruptApp:Bool = false)->[UInt8] {
+    var flash=[UInt8](repeating:0xff,count:0x5000)
+    flash.replaceSubrange(0..<32,with:FirmwarePackage.decode([UInt8](repeating:0,count:32)))
+    flash.replaceSubrange(32..<64,with:FirmwarePackage.decode(researchRow("isd_config.ini",0x200,34,2,false)))
+    flash.replaceSubrange(64..<96,with:FirmwarePackage.decode(researchRow("app_dir_head",0x4000,0xffffffff,0x81,true)))
+    // Zero seed has zero CRC, and derives 0xffff.
+    flash.replaceSubrange(0x200..<0x222,with:[UInt8](repeating:0,count:34))
+    let application=Array("AM2".utf8)+[0], config=[UInt8](repeating:0x42,count:4)
+    var area=[UInt8](repeating:0xff,count:0x128)
+    area.replaceSubrange(32..<64,with:researchRow("app.bin",0x120,4,0x82,false,FirmwarePackage.crc(application)))
+    area.replaceSubrange(64..<96,with:researchRow("cfg_tool.bin",0x124,4,0x82,true,FirmwarePackage.crc(config)))
+    area.replaceSubrange(0x120..<0x124,with:application)
+    area.replaceSubrange(0x124..<0x128,with:config)
+    if corruptApp { area[0x120] ^= 1 }
+    area.replaceSubrange(0..<32,with:researchRow("app_area_head",0x02000120,area.count,0x83,false,FirmwarePackage.crc(Array(area.dropFirst(32)))))
+    for i in stride(from:0,to:area.count,by:32) {
+        var key=0xffff^(i>>2)
+        for j in i..<min(i+32,area.count) {
+            flash[0x4000+j]=area[j]^UInt8(key&255)
+            key=((key<<1)^((key&0x8000) != 0 ? 0x1021:0))&65535
+        }
+    }
+    let loader=[UInt8](repeating:0x23,count:128)
+    let table=entry(0,224,flash)+entry(100,224+flash.count,loader)
+    var header=[UInt8](repeating:0,count:64)
+    put(&header,2,2,FirmwarePackage.crc(table));put(&header,4,4,224+flash.count+loader.count)
+    put(&header,8,2,2);header.replaceSubrange(16..<22,with:"AC791N".utf8)
+    put(&header,0,2,FirmwarePackage.crc(Array(header.dropFirst(2))))
+    let image=FirmwarePackage.decode(header)+table+flash+loader
+    let name=Array("HUSH-I-PRO_056".utf8)
+    var result=[UInt8]()
+    for i in 0..<20 {
+        result += image[i*47..<i*47+47]
+        result.append(i<name.count ? name[i]+UInt8(i+1):125)
+    }
+    result += image[940...]
+    return result
+}
+let artificialHush=try HushResearch.inspect(syntheticHushFWSC(),hash:{_ in "synthetic"})
+check(artificialHush.appBase==0x4000 && artificialHush.appBytes==4 && artificialHush.modelTags["AM2"]==1,"full synthetic HUSH container and app decode")
+reject { _ = try HushResearch.inspect(syntheticHushFWSC(corruptApp:true),hash:{_ in "synthetic"}) }
+print("PASS: synthetic HUSH directory, app CRC and marker scan.")
+
+
+var syntheticBP=[UInt8](repeating:0,count:506)
+syntheticBP[0]=0xa5;syntheticBP[1]=0x5a
+for i in 0..<18 { syntheticBP[2+i*28+26]=99 }
+syntheticBP[2]=0x34;syntheticBP[3]=0x12
+let bpRecords=try HushResearch.inspectPresetBank(syntheticBP)
+check(bpRecords.count==18 && bpRecords[0].words[0]==0x1234 && bpRecords[17].words[13]==99,"HUSH preset record structure")
+reject { _ = try HushResearch.inspectPresetBank(Array(syntheticBP.dropLast())) }
+syntheticBP[28]=0
+reject { _ = try HushResearch.inspectPresetBank(syntheticBP) }
+print("PASS: HUSH preset resource record inventory.")

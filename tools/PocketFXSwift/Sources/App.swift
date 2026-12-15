@@ -105,7 +105,7 @@ final class Model: ObservableObject {
         work.async {
             do {
                 guard let t=self.transport else { throw FXError("Scan devices first.") }; let d = try self.updater(t).detect(p)
-                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (OTA.allowed(d.identity) || OTA.fm1(d.identity)) ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
+                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (OTA.allowed(d.identity) || OTA.fm1(d.identity)) ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
             } catch { DispatchQueue.main.async { self.fail(error) } }
         }
     }
@@ -663,7 +663,7 @@ struct ContentView: View {
             VStack(alignment:.leading,spacing:12) {
                 Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:49,height:49).padding(.bottom,5)
                 Text("Pocket Updater").font(pocketFont(18,"Medium")).fixedSize(horizontal:false,vertical:true);Text("Firmware & backup").font(pocketFont(11)).foregroundColor(.secondary).padding(.bottom,16)
-                nav("Firmware / USB", "arrow.up.circle",0);nav("Pad USB Write","cable.connector",4);nav("Bluetooth OTA","antenna.radiowaves.left.and.right",3);nav("Bluetooth Lab","waveform.path.ecg",6);nav("Pad Settings","slider.horizontal.3",5);nav("Script Lab","doc.text",7);nav("Hardware Probe","waveform.path.ecg",8);nav("Performance Lab","music.note.list",9);nav("Backups","externaldrive",2);nav("Diagnostics","waveform.path",1)
+                nav("Firmware / USB", "arrow.up.circle",0);nav("Pad USB Write","cable.connector",4);nav("Bluetooth OTA","antenna.radiowaves.left.and.right",3);nav("Bluetooth Lab","waveform.path.ecg",6);nav("Pad Settings","slider.horizontal.3",5);nav("Script Lab","doc.text",7);nav("HUSH Lab","guitars",10);nav("Hardware Probe","waveform.path.ecg",8);nav("Performance Lab","music.note.list",9);nav("Backups","externaldrive",2);nav("Diagnostics","waveform.path",1)
                 Spacer();Text("Native macOS · \(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.12")").font(pocketFont(10)).foregroundColor(.secondary)
             }.padding(20).frame(width:185).background(Color(nsColor:.windowBackgroundColor))
             Divider()
@@ -675,7 +675,7 @@ struct ContentView: View {
                     };Spacer();Button { if page == 9 {performance.refresh()} else if page == 8 {hardwareProbe.refresh()} else if page == 6 {bluetooth.scanLab()} else if page == 3 {bluetooth.scan()} else {model.scan()} } label: { Label("Scan",systemImage:"arrow.clockwise") }.disabled(model.busy || ((page == 8 || page == 9) && !probeAvailable) || (page == 6 && !bluetooth.canStartLab) || (page == 3 && (bluetooth.active || bluetooth.scanning || bluetooth.writing)))
                 }.padding(24)
                 Divider()
-                ScrollView { VStack(alignment:.leading,spacing:18) { if page == 0 { firmware } else if page == 2 { originalBackup } else if page == 3 { BluetoothOTAView(model:model,probe:bluetooth) } else if page == 4 { PadUSBWriteView(model:model) } else if page == 5 { PadSettingsView(model:model) } else if page == 6 { BLELabView(model:model,probe:bluetooth) } else if page == 7 { ScriptLabView(workspace:scriptLab) } else if page == 8 { HardwareProbeView(probe:hardwareProbe,available:probeAvailable) } else if page == 9 { PerformanceLabView(lab:performance,available:probeAvailable) } else { diagnostics } }.padding(24).frame(maxWidth:850) }
+                ScrollView { VStack(alignment:.leading,spacing:18) { if page == 0 { firmware } else if page == 2 { originalBackup } else if page == 3 { BluetoothOTAView(model:model,probe:bluetooth) } else if page == 4 { PadUSBWriteView(model:model) } else if page == 5 { PadSettingsView(model:model) } else if page == 6 { BLELabView(model:model,probe:bluetooth) } else if page == 7 { ScriptLabView(workspace:scriptLab) } else if page == 8 { HardwareProbeView(probe:hardwareProbe,available:probeAvailable) } else if page == 9 { PerformanceLabView(lab:performance,available:probeAvailable) } else if page == 10 { HushLabView(identity:model.detected?.identity) } else { diagnostics } }.padding(24).frame(maxWidth:850) }
                 Divider()
                 VStack(alignment:.leading,spacing:7) {
                     Text(page == 9 ? performance.status : page == 8 ? hardwareProbe.status : (page == 3 || page == 6 ? bluetooth.status : model.status)).font(pocketFont(12)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
@@ -702,6 +702,7 @@ struct ContentView: View {
     }
     private var pageTitle:String {
         switch page {
+        case 10:return "HUSH Lab"
         case 9:return "Performance Lab"
         case 8:return "Hardware Probe"
         case 7:return "Script Lab"
@@ -712,6 +713,7 @@ struct ContentView: View {
     }
     private var pageSubtitle:String {
         switch page {
+        case 10:return "Offline firmware and model-bank research · no writes"
         case 9:return "Multi-pad MIDI and LED playback"
         case 8:return "MIDI monitoring and LED feedback measurement"
         case 7:return "Offline script and management capture inspection"
@@ -744,7 +746,7 @@ struct ContentView: View {
                     HStack { Button("Scan Again") {model.scan()}.disabled(model.busy); Button("Diagnostics") {page=1} }
                 }
                 else { HStack { Picker("MIDI port",selection:$model.selected) { ForEach(model.ports,id:\.source) { p in Text(p.name).tag(p.source) } }.onChange(of:model.selected) { _ in model.detected=nil;model.consent=false;model.backupConfirmed=false };Button("Identify") { model.identify() } }.disabled(model.busy) }
-                if let d=model.detected { ValueRow(key:"Identity",value:d.identity);ValueRow(key:"Update support",value:PadStockRead.knownIdentity(d.identity) ? "Pad · read-only backup (private port required)" : OTA.fm1(d.identity) ? "FM-1 · experimental OTA" : (OTA.allowed(d.identity) ? (OTA.family(d.identity)=="URM Tour FX" ? "Experimental Fame support":"Pocket AMP") : "Not supported")) }
+                if let d=model.detected { ValueRow(key:"Identity",value:d.identity);ValueRow(key:"Update support",value:HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro · identity only, no writes" : PadStockRead.knownIdentity(d.identity) ? "Pad · read-only backup (private port required)" : OTA.fm1(d.identity) ? "FM-1 · experimental OTA" : (OTA.allowed(d.identity) ? (OTA.family(d.identity)=="URM Tour FX" ? "Experimental Fame support":"Pocket AMP") : "Not supported")) }
             }
             Card(title:"Firmware",symbol:"doc") {
                 Text("Open an FWSC or ZIP, or paste a public GitHub release link to download firmware and its SHA-256.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -920,3 +922,115 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 
+
+
+// No DeviceTransport, updater, backup or install callbacks in this view.
+struct HushLabView: View {
+    let identity: String?
+    @State private var report: HushResearch.Report?
+    @State private var resource: [HushResearch.ResourceSlot] = []
+    @State private var message = "Choose a locally obtained firmware or resource bank."
+    @State private var resourceSHA = ""
+    @State private var presets: [HushResearch.PresetRecord] = []
+    @State private var presetSHA = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Card(title: "Research only", symbol: "lock.shield") {
+                Text("HUSH-I Pro and BLACKBOX packages are not authorized for installation. Scan uses the existing identity-only request; hardware compatibility, flash reads and recovery are unverified.")
+                    .fixedSize(horizontal: false, vertical: true)
+                ValueRow(key: "Last USB identity", value: identity ?? "Not identified")
+                HStack {
+                    Button("Inspect FWSC…") { choose(resourceBank: false) }
+                    Button("Inspect PDH / PD40 BIN…") { choose(resourceBank: true) }
+                    Button("Inspect BP BIN…") { choosePreset() }
+                }
+                Text(message).foregroundColor(.secondary).textSelection(.enabled)
+            }
+            if let r = report {
+                Card(title: "Firmware structure", symbol: "doc.text") {
+                    ValueRow(key: "Package identity", value: r.identity)
+                    ValueRow(key: "SHA-256", value: r.sha)
+                    ValueRow(key: "Package bytes", value: String(r.packageBytes))
+                    ValueRow(key: "Packaged flash bytes", value: String(r.flashBytes))
+                    ValueRow(key: "Application base", value: String(format: "0x%X", r.appBase))
+                    ValueRow(key: "Application bytes", value: String(r.appBytes))
+                    ValueRow(key: "Entry point", value: String(format: "0x%X", r.entryPoint))
+                    ValueRow(key: "Flagged members not verified", value: String(r.uncheckedMembers))
+                    Text("Package, unflagged member, application directory and application member CRC checks passed. Not a publisher signature or an installation compatibility result.")
+                        .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                    ForEach(Array(r.regions.enumerated()), id: \.offset) { pair in
+                        ValueRow(key: pair.element.name, value: String(format: "0x%X · %d bytes", pair.element.address, pair.element.length))
+                    }
+                }
+                Card(title: "Exact model-format marker counts", symbol: "waveform") {
+                    ForEach(r.modelTags.keys.sorted(), id: \.self) { tag in
+                        ValueRow(key: tag, value: String(r.modelTags[tag] ?? 0))
+                    }
+                    Text("Null-terminated string matches only; not evidence that an inference engine can load or execute the model.")
+                        .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !resource.isEmpty {
+                Card(title: "Editor resource bank", symbol: "square.stack") {
+                    ValueRow(key: "SHA-256", value: resourceSHA)
+                    ForEach(resource, id: \.index) { slot in
+                        ValueRow(key: String(format: "Slot %02d", slot.index + 1), value: slot.kind + (slot.name.isEmpty ? "" : " · " + slot.name))
+                    }
+                    Text("Header inventory only. No model import, replacement, device commands or persistent changes.")
+                        .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if !presets.isEmpty {
+                Card(title: "Preset resource records", symbol: "list.bullet") {
+                    ValueRow(key: "SHA-256", value: presetSHA)
+                    ForEach(presets, id: \.index) { preset in
+                        ValueRow(key: String(format: "Record %02d", preset.index + 1), value: preset.words.map { String(format: "%04X", Int($0)) }.joined(separator: " "))
+                    }
+                    Text("Observed little-endian 16-bit words only. Field meanings and trailer semantics are unverified.")
+                        .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+    private func choosePreset() {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = false
+        p.allowsMultipleSelection = false
+        p.allowedContentTypes = [UTType(filenameExtension: "bin") ?? .data]
+        guard p.runModal() == .OK, let url = p.url else { return }
+        presets = []; presetSHA = ""
+        do {
+            let input = try FileHandle(forReadingFrom: url)
+            defer { try? input.close() }
+            let data = try input.read(upToCount: 507) ?? Data()
+            presets = try HushResearch.inspectPresetBank(Array(data))
+            presetSHA = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            message = "Local preset resource inspection complete. Field meanings remain unknown."
+        } catch { message = error.localizedDescription }
+    }
+    private func choose(resourceBank: Bool) {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = false
+        p.allowsMultipleSelection = false
+        p.allowedContentTypes = [UTType(filenameExtension: resourceBank ? "bin" : "fwsc") ?? .data]
+        guard p.runModal() == .OK, let url = p.url else { return }
+        if resourceBank { resource = []; resourceSHA = "" } else { report = nil }
+        do {
+            let input = try FileHandle(forReadingFrom: url)
+            defer { try? input.close() }
+            let maximum = resourceBank ? 172032 : 2097152
+            let data = try input.read(upToCount: maximum + 1) ?? Data()
+            guard data.count <= maximum else { throw FXError("File exceeds the research size limit.") }
+            let hash: ([UInt8]) -> String = { bytes in
+                SHA256.hash(data: Data(bytes)).map { String(format: "%02x", $0) }.joined()
+            }
+            if resourceBank {
+                resource = try HushResearch.inspectResource(Array(data))
+                resourceSHA = hash(Array(data))
+            } else {
+                report = try HushResearch.inspect(Array(data), hash: hash)
+            }
+            message = "Local inspection complete. No device commands sent."
+        } catch { message = error.localizedDescription }
+    }
+}

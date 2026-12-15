@@ -476,3 +476,181 @@ struct FirmwareInput {
     }
 }
 
+
+
+// Read-only HUSH/BLACKBOX research. Never part of FirmwareInput.verified,
+// OTA.allowed, approval, backup helpers or any installation path.
+struct HushResearch {
+    struct Region {
+        let name: String
+        let address: Int
+        let length: Int
+    }
+    struct Report {
+        let identity: String
+        let sha: String
+        let packageBytes: Int
+        let flashBytes: Int
+        let appBase: Int
+        let appBytes: Int
+        let entryPoint: Int
+        let regions: [Region]
+        let modelTags: [String: Int]
+        let uncheckedMembers: Int
+    }
+    struct ResourceSlot {
+        let index: Int
+        let kind: String
+        let name: String
+    }
+    static func isHushIdentity(_ id: String) -> Bool {
+        id.range(of: "^HUSH-I-PRO_[0-9]{3}$", options: .regularExpression) != nil
+    }
+    static func isResearchIdentity(_ id: String) -> Bool {
+        isHushIdentity(id) || id.range(of: "^BlackBox_[0-9]{3}$", options: .regularExpression) != nil
+    }
+    static func inspect(_ raw: [UInt8], hash: ([UInt8]) -> String) throws -> Report {
+        let package = try FirmwarePackage.parse(raw, sha256: hash)
+        guard isResearchIdentity(package.product), !package.trusted else {
+            throw FXError("HUSH Lab accepts only HUSH-I Pro or BLACKBOX research packages.")
+        }
+        let img = package.image
+        let count = OTA.le(FirmwarePackage.decode(Array(img.prefix(64))), 8, 2)
+        var flash: [UInt8] = []
+        var unchecked = 0
+        for i in 0..<count {
+            let at = 64 + i * 80
+            let e = FirmwarePackage.decode(Array(img[at..<at+80]))
+            let off = OTA.le(e, 8, 4), size = OTA.le(e, 12, 4)
+            if OTA.le(e, 24, 4) != 0 { unchecked += 1 }
+            if OTA.le(e, 0, 2) == 0 { flash = Array(img[off..<off+size]) }
+        }
+        guard flash.count >= 0x4000 else { throw FXError("Missing flash image.") }
+        func validRow(_ e: [UInt8]) throws {
+            guard e.count == 32, FirmwarePackage.crc(Array(e.dropFirst(2))) == OTA.le(e, 0, 2) else {
+                throw FXError("Invalid flash directory row CRC.")
+            }
+        }
+        let header = FirmwarePackage.decode(Array(flash.prefix(32)))
+        try validRow(header)
+        var base: Int?, key: Int?, rootEnded = false
+        var rootRegions: [Region] = []
+        for off in stride(from: 32, to: 0x400, by: 32) {
+            let e = FirmwarePackage.decode(Array(flash[off..<off+32]))
+            try validRow(e)
+            let name = OTA.asciiZ(Array(e[16..<32])), a = OTA.le(e, 4, 4), n = OTA.le(e, 8, 4)
+            if name == "isd_config.ini" {
+                guard key == nil, a >= 32, a <= flash.count - 34, n >= 34, n <= flash.count - a else {
+                    throw FXError("Invalid configuration extent.")
+                }
+                let b = Array(flash[a..<a+34])
+                guard FirmwarePackage.crc(Array(b.prefix(32))) == OTA.le(b, 32, 2) else {
+                    throw FXError("Invalid configuration seed CRC.")
+                }
+                let sum = b.prefix(16).reduce(0) { $0 + Int($1) } & 255
+                let threshold = sum >= 224 ? 170 : sum <= 16 ? 85 : sum
+                key = (0..<16).reduce(0) { $0 | (Int(b[16+$1] ^ b[15-$1]) < threshold ? 1 << $1 : 0) }
+            }
+            if name == "app_dir_head" {
+                guard base == nil, e[12] == 0x81 else { throw FXError("Invalid application root.") }
+                base = a
+            } else {
+                rootRegions.append(Region(name: name, address: a, length: n))
+            }
+            if OTA.le(e, 14, 2) != 0 { rootEnded = true; break }
+        }
+        guard rootEnded, let b = base, let k = key, b >= 0x4000, b % 4096 == 0,
+              b <= flash.count - 0x120 else { throw FXError("Unsupported application root.") }
+        var area = [UInt8]()
+        area.reserveCapacity(flash.count-b)
+        for i in stride(from: 0, to: flash.count-b, by: 32) {
+            var seed = k ^ (i >> 2)
+            for x in flash[b+i..<min(b+i+32, flash.count)] {
+                area.append(x ^ UInt8(seed & 255))
+                seed = ((seed << 1) ^ ((seed & 0x8000) != 0 ? 0x1021 : 0)) & 65535
+            }
+        }
+        let h = Array(area.prefix(32))
+        try validRow(h)
+        let size = OTA.le(h, 8, 4)
+        guard OTA.asciiZ(Array(h[16..<32])) == "app_area_head", h[12] == 0x83,
+              size >= 0x120, size <= area.count,
+              FirmwarePackage.crc(Array(area[32..<size])) == OTA.le(h, 2, 2) else {
+            throw FXError("Application area CRC or extent mismatch.")
+        }
+        var app: [UInt8]?, configSeen = false, ended = false
+        var regions = rootRegions
+        for at in stride(from: 32, to: 0x120, by: 32) {
+            let e = Array(area[at..<at+32])
+            try validRow(e)
+            let name = OTA.asciiZ(Array(e[16..<32])), a = OTA.le(e, 4, 4), n = OTA.le(e, 8, 4)
+            if name == "app.bin" || name == "cfg_tool.bin" {
+                guard e[12] == 0x82, a >= 0x120, a <= size, n > 0, n <= size-a else {
+                    throw FXError("Invalid application member extent.")
+                }
+                let data = Array(area[a..<a+n])
+                guard FirmwarePackage.crc(data) == OTA.le(e, 2, 2) else {
+                    throw FXError("Application member CRC mismatch.")
+                }
+                if name == "app.bin" {
+                    guard app == nil else { throw FXError("Duplicate application.") }
+                    app = data
+                } else {
+                    guard !configSeen else { throw FXError("Duplicate configuration.") }
+                    configSeen = true
+                }
+                regions.append(Region(name: name, address: b+a, length: n))
+            } else {
+                regions.append(Region(name: name, address: a, length: n))
+            }
+            if OTA.le(e, 14, 2) != 0 { ended = true; break }
+        }
+        guard ended, configSeen, let executable = app else { throw FXError("Incomplete application directory.") }
+        var tags: [String: Int] = [:]
+        for tag in ["CAB", "AM2", "AM3", "AM4", "AM5", "NAM", "LMT"] {
+            let needle = Array(tag.utf8) + [0]
+            tags[tag] = (0...max(0, executable.count-needle.count)).reduce(0) { result, i in
+                result + (executable.count >= needle.count && executable[i..<i+needle.count].elementsEqual(needle) ? 1 : 0)
+            }
+        }
+        return Report(identity: package.product, sha: package.sha, packageBytes: raw.count,
+                      flashBytes: flash.count, appBase: b, appBytes: executable.count,
+                      entryPoint: OTA.le(h, 4, 4), regions: regions, modelTags: tags, uncheckedMembers: unchecked)
+    }
+    // Vendor editor resource bank, not a physical flash image. No write operation.
+    static func inspectResource(_ bytes: [UInt8]) throws -> [ResourceSlot] {
+        let slotSize = 8192
+        guard bytes.count == 21 * slotSize else { throw FXError("Expected a 21-slot PDH/PD40 resource bank.") }
+        return try (0..<21).map { i in
+            let off = i * slotSize
+            let block = bytes[off..<off+slotSize]
+            if block.allSatisfy({ $0 == 0xff }) { return ResourceSlot(index: i, kind: "Empty", name: "") }
+            let kind = OTA.asciiZ(Array(bytes[off..<off+4]))
+            guard kind == "CAB" || kind == "AM2", bytes[off+3] == 0 else {
+                throw FXError("Unknown resource slot format.")
+            }
+            return ResourceSlot(index: i, kind: kind, name: OTA.asciiZ(Array(bytes[off+4..<off+16])))
+        }
+    }
+}
+
+
+extension HushResearch {
+    struct PresetRecord {
+        let index: Int
+        let words: [UInt16]
+    }
+    // This is the editor-bundled PDH/PD40 resource, not a live-device preset export.
+    // Header and record size are observed; field meanings and trailer semantics unknown.
+    static func inspectPresetBank(_ bytes: [UInt8]) throws -> [PresetRecord] {
+        guard bytes.count == 506, bytes[0] == 0xa5, bytes[1] == 0x5a else {
+            throw FXError("Expected a 506-byte PDH/PD40 preset resource with A5 5A header.")
+        }
+        return try (0..<18).map { i in
+            let base = 2 + i * 28
+            let words = (0..<14).map { UInt16(OTA.le(bytes, base+$0*2, 2)) }
+            guard words.last == 99 else { throw FXError("Unrecognized preset resource record trailer.") }
+            return PresetRecord(index: i, words: words)
+        }
+    }
+}
