@@ -931,6 +931,8 @@ struct HushLabView: View {
     @State private var resource: [HushResearch.ResourceSlot] = []
     @State private var message = "Choose a locally obtained firmware or resource bank."
     @State private var resourceSHA = ""
+    @State private var presets: [HushResearch.PresetRecord] = []
+    @State private var presetSHA = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Card(title: "Research only", symbol: "lock.shield") {
@@ -940,6 +942,7 @@ struct HushLabView: View {
                 HStack {
                     Button("Inspect FWSC…") { choose(resourceBank: false) }
                     Button("Inspect PDH / PD40 BIN…") { choose(resourceBank: true) }
+                    Button("Inspect BP BIN…") { choosePreset() }
                 }
                 Text(message).foregroundColor(.secondary).textSelection(.enabled)
             }
@@ -977,7 +980,33 @@ struct HushLabView: View {
                         .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if !presets.isEmpty {
+                Card(title: "Preset resource records", symbol: "list.bullet") {
+                    ValueRow(key: "SHA-256", value: presetSHA)
+                    ForEach(presets, id: \.index) { preset in
+                        ValueRow(key: String(format: "Record %02d", preset.index + 1), value: preset.words.map { String(format: "%04X", Int($0)) }.joined(separator: " "))
+                    }
+                    Text("Observed little-endian 16-bit words only. Field meanings and trailer semantics are unverified.")
+                        .foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
+    }
+    private func choosePreset() {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = false
+        p.allowsMultipleSelection = false
+        p.allowedContentTypes = [UTType(filenameExtension: "bin") ?? .data]
+        guard p.runModal() == .OK, let url = p.url else { return }
+        presets = []; presetSHA = ""
+        do {
+            let input = try FileHandle(forReadingFrom: url)
+            defer { try? input.close() }
+            let data = try input.read(upToCount: 507) ?? Data()
+            presets = try HushResearch.inspectPresetBank(Array(data))
+            presetSHA = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            message = "Local preset resource inspection complete. Field meanings remain unknown."
+        } catch { message = error.localizedDescription }
     }
     private func choose(resourceBank: Bool) {
         let p = NSOpenPanel()
