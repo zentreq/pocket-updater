@@ -485,3 +485,15 @@ let artificialHush=try HushResearch.inspect(syntheticHushFWSC(),hash:{_ in "synt
 check(artificialHush.appBase==0x4000 && artificialHush.appBytes==4 && artificialHush.modelTags["AM2"]==1,"full synthetic HUSH container and app decode")
 reject { _ = try HushResearch.inspect(syntheticHushFWSC(corruptApp:true),hash:{_ in "synthetic"}) }
 print("PASS: synthetic HUSH directory, app CRC and marker scan.")
+
+
+var syntheticBP=[UInt8](repeating:0,count:506)
+syntheticBP[0]=0xa5;syntheticBP[1]=0x5a
+for i in 0..<18 { syntheticBP[2+i*28+26]=99 }
+syntheticBP[2]=0x34;syntheticBP[3]=0x12
+let bpRecords=try HushResearch.inspectPresetBank(syntheticBP)
+check(bpRecords.count==18 && bpRecords[0].words[0]==0x1234 && bpRecords[17].words[13]==99,"HUSH preset record structure")
+reject { _ = try HushResearch.inspectPresetBank(Array(syntheticBP.dropLast())) }
+syntheticBP[28]=0
+reject { _ = try HushResearch.inspectPresetBank(syntheticBP) }
+print("PASS: HUSH preset resource record inventory.")
