@@ -69,6 +69,7 @@ jobs:
             exit 1
           fi
       - name: Encrypt private build result or diagnostics
+        id: encrypt
         if: always() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
         env:
           PASSPHRASE: ${{ secrets.HUSH_ARTIFACT_PASSPHRASE }}
@@ -81,7 +82,7 @@ jobs:
           cd "$RUNNER_TEMP/hush-encrypted"
           sha256sum hush-result.tar.gz.gpg > SHA256SUMS
       - name: Retain encrypted result only
-        if: always() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
+        if: always() && steps.encrypt.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: hush-browser-private-result

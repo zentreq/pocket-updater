@@ -79,14 +79,14 @@ def build(source, out):
         archive = root / "source.tar"
         # Git archive ignores local edits, ignored vendor binaries and stale build outputs.
         run("git", "-C", str(source), "archive", "--format=tar", "-o", str(archive),
-            PIN, "firmware/hush", "firmware/src", "LICENSE")
+            PIN, "firmware/hush", "firmware/src")
         with tarfile.open(archive) as tar:
             tar.extractall(root, filter="data")
         hush = root / "firmware/hush"
         run("make", "web-test", cwd=hush)
         for name in ("panel.js", "worklet.js"):
             run("node", "--check", str(hush / "build/web" / name))
-        return package(hush / "build/web", root / "LICENSE", hush / "Spleen-LICENSE.txt", out, version)
+        return package(hush / "build/web", HERE.parents[1] / "LICENSE", hush / "Spleen-LICENSE.txt", out, version)
 
 
 if __name__ == "__main__":

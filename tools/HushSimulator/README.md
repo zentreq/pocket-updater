@@ -32,3 +32,5 @@ On success the decrypted result contains the runnable ZIP; on failure inspect bu
 ## Validation
 
 Local packaging unit tests exercise source pin rejection, ZIP checksum/allowlist, malformed WASM header and symlink rejection with synthetic fixture data, not a real firmware build. Full Emscripten build and browser runtime require successful execution and are not yet verified.
+
+The canonical GPL-3.0 text is taken from Pocket Updater's root LICENSE (identical to Pocket FX's existing PocketFXSwift LICENSE); the pinned Pocket FX tree has no root LICENSE. The artifact uploader is gated on successful encryption.
