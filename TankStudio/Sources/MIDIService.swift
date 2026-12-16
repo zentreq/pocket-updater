@@ -81,7 +81,9 @@ final class MIDILink {
         var p=MIDIPacketListInit(list)
         for i in stride(from:0,to:bytes.count,by:240) {
             let a=Array(bytes[i..<min(i+240,bytes.count)])
-            guard let n=a.withUnsafeBufferPointer({MIDIPacketListAdd(list,4096,p,0,$0.count,$0.baseAddress!)}) else{throw StudioError.message("MIDI packet too large.")}
+            // Match Pocket Updater: SDKs differ in the imported pointer optionality.
+            let next:UnsafeMutablePointer<MIDIPacket>? = a.withUnsafeBufferPointer { MIDIPacketListAdd(list,4096,p,0,$0.count,$0.baseAddress!) }
+            guard let n=next else{throw StudioError.message("MIDI packet too large.")}
             p=n
         }
         try require(MIDISend(output,endpoint.destination,list)==0,"MIDI send failed.")
