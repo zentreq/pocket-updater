@@ -259,8 +259,16 @@ struct BackupRunner {
     let script: URL
     let native: URL
     let fm1Native: URL
+    let tankProNative: URL
 
     static func validateAdministratorArguments(_ arguments: [String]) throws {
+        if arguments.first=="--tank-pro-dump" {
+            guard arguments.count==7,arguments[1]=="--output",arguments[3]=="--loader",arguments[5]=="--stock",
+                  [arguments[2],arguments[4],arguments[6]].allSatisfy({$0.hasPrefix("/") && !$0.utf8.contains(0)}) else {
+                throw FXError("Invalid Tank Pro read-only ROM backup authorization.")
+            }
+            return
+        }
         if ["--tank-install","--tank-restore","--tank-test-stock"].contains(arguments.first ?? "") {
             guard arguments.count==9,arguments[1]=="--output",arguments[2].hasPrefix("/"),arguments[3]=="--identity",
                   TankGBackup.supported(arguments[4]),arguments[5]=="--source",arguments[6].hasPrefix("/"),
@@ -389,6 +397,7 @@ struct BackupRunner {
         script = helper
         native = resources.deletingLastPathComponent().appendingPathComponent("MacOS/PocketFXBackup")
         fm1Native = resources.deletingLastPathComponent().appendingPathComponent("MacOS/PocketFM1Backup")
+        tankProNative = resources.deletingLastPathComponent().appendingPathComponent("MacOS/PocketTankProBackup")
     }
 
     func run(_ arguments: [String], administrator: Bool = false, nativeUSB: Bool = false, event: @escaping ([String: Any]) -> Void = { _ in }) throws {
@@ -397,7 +406,7 @@ struct BackupRunner {
         if administrator || nativeUSB {
             let fm1 = arguments.first?.hasPrefix("--fm1-") == true
             if fm1 && ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 14 {throw FXError("Integrated FM-1 backup requires macOS 14 or newer.")}
-            executable = fm1 ? fm1Native : native
+            executable = arguments.first=="--tank-pro-dump" ? tankProNative : (fm1 ? fm1Native : native)
             guard FileManager.default.isExecutableFile(atPath:executable.path) else { throw FXError("Native USB backup support is missing. Reinstall this app.") }
             helperArguments = arguments
         } else {

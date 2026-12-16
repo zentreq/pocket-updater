@@ -43,6 +43,7 @@ final class Model: ObservableObject {
     var canBackUpFM1:Bool { guard let d=detected else {return false};return !busy && OTA.fm1Normal(d.identity) && ports == [d.port] && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 14 }
     @Published var tankProBackupFolder: URL?
     @Published var tankProStockResult = ""
+    @Published var tankProPhysicalFolder: URL?
     var canBackUpTankPro: Bool {
         guard let d=detected else{return false}
         return !busy && TankProRead.eligible(ports,d)
@@ -459,6 +460,87 @@ final class Model: ObservableObject {
                     if entered{self.detected=nil;self.append("Tank operation stopped in ROM mode. Keep power and USB connected; do not power-cycle after a failed write. Select the same original backup and use Restore Original Application. Rollback/report: "+folder.path)}
                 }
             }
+        }
+    }
+
+    func requestTankProPhysical() {
+        guard !busy else{return}
+        let alert=NSAlert();alert.messageText="Back up Tank Pro physical NOR (8 MiB)?"
+        alert.informativeText="This is a new, experimental macOS ROM reader, not the Tank B/G helper. Connect only your Tank Pro and enter the WL83 USB ROM bootloader (4C4A:2942) separately. Stock v040 has no verified automatic ROM-entry path. Pocket Updater does not send a mode-switch or install a probe. If you have not entered ROM, stop here; do not flash a probe just to obtain an untouched stock backup.\n\nYou will select the exact reviewed wl83loader.bin and original v040 stock FWSC. The stock file supplies only the compiled configuration; nothing is flashed. A patched, verified reader is uploaded to volatile RAM and reads the 8 MiB Winbond NOR twice. Administrator access is required for raw USB. Ignore any macOS disk-initialization prompt. Keep power connected. No erase, program or restore. If a probe was already installed, its bytes will be in the dump."
+        alert.addButton(withTitle:"Continue — Already in ROM")
+        alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        let loaderPanel=NSOpenPanel();loaderPanel.title="Choose reviewed wl83loader.bin";loaderPanel.canChooseDirectories=false;loaderPanel.allowsMultipleSelection=false
+        loaderPanel.message="36,032 bytes · vendor SDK file. It is not bundled."
+        guard loaderPanel.runModal() == .OK,let loader=loaderPanel.url else{return}
+        let stockPanel=NSOpenPanel();stockPanel.title="Choose original Tank Pro v040 FWSC";stockPanel.canChooseDirectories=false;stockPanel.allowsMultipleSelection=false
+        stockPanel.message="Choose your archived exact stock v040 firmware, used only to validate the RAM reader configuration."
+        guard stockPanel.runModal() == .OK,let stock=stockPanel.url else{return}
+        // Hash and parse the exact assets as the ordinary user before requesting admin access.
+        do {
+            let config=try TankProPhysical.stock(TankProPhysical.readFile(stock,exact:TankProPhysical.stockSize,maximum:TankProPhysical.stockSize))
+            _=try TankProPhysical.image(TankProPhysical.readFile(loader,exact:TankProPhysical.loaderSize,maximum:TankProPhysical.loaderSize),config:config.config)
+        }catch{fail(error);return}
+        let panel=NSSavePanel();panel.title="Save Tank Pro physical flash backup";panel.prompt="Authorize and Read"
+        panel.directoryURL=FileManager.default.homeDirectoryForCurrentUser
+        let date=DateFormatter();date.dateFormat="yyyyMMdd-HHmmss"
+        panel.nameFieldStringValue="Tank-Pro-Physical-"+date.string(from:Date())
+        panel.message="Choose a new private folder, preferably in your home directory (not Desktop, Documents or Downloads)."
+        guard panel.runModal() == .OK,let folder=panel.url,!busy else{return}
+        do {
+            guard !FileManager.default.fileExists(atPath:folder.path) else{throw FXError("Choose a new folder; existing backups are never overwritten.")}
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        }catch{fail(error);return}
+        busy=true;fraction=0;detected=nil;tankProPhysicalFolder=nil;AppDelegate.updating=true
+        status="Authorize the Tank Pro read-only ROM helper…"
+        work.async {
+            var assertion:IOPMAssertionID=0
+            let result=IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep as CFString,IOPMAssertionLevel(kIOPMAssertionLevelOn),"Pocket Updater Tank Pro NOR backup" as CFString,&assertion)
+            guard result==kIOReturnSuccess else{DispatchQueue.main.async{self.fail(FXError("Could not prevent sleep; backup not started."))};return}
+            defer{IOPMAssertionRelease(assertion)}
+            do {
+                if let t=self.transport,!t.ports().isEmpty {throw FXError("Disconnect other USB MIDI hardware and ensure the Tank Pro is already in ROM mode, not normal MIDI.")}
+                let runner=try BackupRunner()
+                try runner.run(["--tank-pro-dump","--output",folder.path,"--loader",loader.path,"--stock",stock.path],administrator:true){object in
+                    if object["event"] as? String=="progress" {
+                        let message=object["message"] as? String ?? "Reading Tank Pro NOR…", progress=object["fraction"] as? Double
+                        DispatchQueue.main.async{self.status=message;self.fraction=progress}
+                    }
+                    if let details=object["details"],let data=try? JSONSerialization.data(withJSONObject:details,options:[.sortedKeys]),let s=String(data:data,encoding:.utf8){
+                        DispatchQueue.main.async{self.append("WL83: "+s)}
+                    }
+                }
+                let digest=try TankProPhysical.verifyFolder(folder)
+                DispatchQueue.main.async {
+                    self.busy=false;self.fraction=1;AppDelegate.updating=false;self.tankProPhysicalFolder=folder
+                    self.status="Two matching 8 MiB physical NOR reads verified. Scan to check the pedal restarted."
+                    self.append("Tank Pro physical flash SHA-256 "+digest+" · "+folder.path)
+                    NSWorkspace.shared.open(folder)
+                }
+            }catch{
+                DispatchQueue.main.async{
+                    self.fail(error);self.tankProPhysicalFolder=folder
+                    self.append("No verified Tank Pro physical backup accepted. Completed and partial files retained at "+folder.path)
+                    self.status += " After the helper has stopped, power-cycle the pedal if still in ROM."
+                    NSWorkspace.shared.open(folder)
+                }
+            }
+        }
+    }
+
+    func verifyTankProPhysical() {
+        guard !busy else{return}
+        let panel=NSOpenPanel();panel.title="Verify Tank Pro physical backup";panel.canChooseDirectories=true;panel.canChooseFiles=false
+        panel.allowsMultipleSelection=false
+        guard panel.runModal() == .OK,let folder=panel.url else{return}
+        busy=true;fraction=nil;status="Checking both Tank Pro physical flash copies…"
+        work.async {
+            do {
+                let digest=try TankProPhysical.verifyFolder(folder)
+                DispatchQueue.main.async{self.busy=false;self.fraction=1;self.tankProPhysicalFolder=folder
+                    self.status="Both 8 MiB Tank Pro NOR copies match the recorded SHA-256. Restore is not enabled."
+                    self.append("Tank Pro physical backup SHA-256 "+digest)}
+            }catch{DispatchQueue.main.async{self.fail(error)}}
         }
     }
 
@@ -1089,7 +1171,7 @@ struct ContentView: View {
             Button("Verify Existing Backup…") {model.verifyBackup()}.disabled(model.busy)
         }
 
-        if model.detected == nil || model.detected.map({OTA.family($0.identity) == "TANK PRO"}) == true || model.tankProBackupFolder != nil {
+        if model.detected == nil || model.detected.map({OTA.family($0.identity) == "TANK PRO"}) == true || model.tankProBackupFolder != nil || model.tankProPhysicalFolder != nil {
             tankProCard
         }
         if model.detected == nil || model.detected?.identity == CubeBabyRead.identity || model.cubeBackupFolder != nil {
@@ -1163,7 +1245,7 @@ struct ContentView: View {
     }
     private var tankProCard: some View {
             Card(title:"Tank Pro backup (read-only)",symbol:"externaldrive") {
-                Text("AC792N / WL83 · normal USB MIDI identity TANK PRO_038 or TANK PRO_040. Quick backup reads presets, active NAM and styleuser; full user storage also reads USR and the remaining EXT_RESERVED drum files. Two matching reads and SHA-256. No physical NOR or looper NAND dump, ROM mode, restore or firmware write.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                Text("AC792N / WL83 · normal USB MIDI identity TANK PRO_038 or TANK PRO_040. Quick backup reads presets, active NAM and styleuser; full user storage also reads USR and the remaining EXT_RESERVED drum files. Two matching reads and SHA-256. Separate physical NOR ROM backup below. No looper NAND or firmware writes/restoration.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
                 HStack {
                     Button("Quick Backup…"){model.requestTankProBackup(full:false)}.buttonStyle(.borderedProminent).disabled(!model.canBackUpTankPro)
                     Button("Back Up User Storage…"){model.requestTankProBackup(full:true)}.disabled(!model.canBackUpTankPro)
@@ -1171,7 +1253,20 @@ struct ContentView: View {
                 if let folder=model.tankProBackupFolder {Button("Show Tank Pro Backup in Finder"){NSWorkspace.shared.open(folder)}}
                 Button("Verify Stock v036/v040 FWSC…"){model.inspectTankProStock()}.disabled(model.busy)
                 if !model.tankProStockResult.isEmpty {Text(model.tankProStockResult).font(pocketFont(11)).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)}
+                tankProPhysicalControls
             }
+    }
+    private var tankProPhysicalControls: some View {
+        VStack(alignment:.leading,spacing:9) {
+                Divider()
+                Text("Physical NOR · WL83 ROM (8 MiB)").font(pocketFont(13,"SemiBold"))
+                Text("Requires the pedal already in ROM 4C4A:2942, the reviewed vendor wl83loader.bin, and your archived stock v040 FWSC. Administrator USB capture; two independent full raw reads. No automatic ROM entry, flash write or restore.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                HStack {
+                    Button("Back Up Physical NOR…"){model.requestTankProPhysical()}.buttonStyle(.borderedProminent).disabled(model.busy)
+                    Button("Verify Physical Backup…"){model.verifyTankProPhysical()}.disabled(model.busy)
+                }
+                if let folder=model.tankProPhysicalFolder {Button("Show Physical Backup in Finder"){NSWorkspace.shared.open(folder)}}
+        }
     }
     private var tankGHRCard: some View {
             Card(title:"Experimental Tank v2 GHR application",symbol:"exclamationmark.triangle") {

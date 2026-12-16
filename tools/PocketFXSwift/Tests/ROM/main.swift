@@ -274,3 +274,10 @@ reject("stock test stops on uncertain erase"){try stockTest.apply(read:{Data(sto
 let stockRecovery=try TankWritePlan.make(stock:raw,current:stockInterrupted,app:ghrApp,key:testKey,restore:true)
 check(try simulate(stockRecovery)==baseline,"same-unit restore recovers interrupted stock test in simulation")
 print("PASS: explicit two-sector original-stock erase/program test, no-op restore distinction, full readback, foreign/custom rejection and simulated interrupted-test recovery.")
+
+let tankProReadArgs=["--tank-pro-dump","--output","/tmp/tank-pro-private","--loader","/tmp/wl83loader.bin","--stock","/tmp/TankPro040.fwsc"]
+try BackupRunner.validateAdministratorArguments(tankProReadArgs)
+reject("Tank Pro authorization refuses arbitrary mode"){try BackupRunner.validateAdministratorArguments(["--tank-pro-write"]+Array(tankProReadArgs.dropFirst()))}
+reject("Tank Pro authorization refuses unknown flags"){try BackupRunner.validateAdministratorArguments(tankProReadArgs+["--erase"])}
+reject("Tank Pro authorization refuses relative loader"){var args=tankProReadArgs;args[4]="wl83loader.bin";try BackupRunner.validateAdministratorArguments(args)}
+print("PASS: Tank Pro physical helper restricted administrator arguments.")
