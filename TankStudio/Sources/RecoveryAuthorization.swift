@@ -12,7 +12,7 @@ struct RecoveryAuthorization {
         let install=mode=="--tank-pro-install-prct"
         let dump=mode=="--tank-pro-dump"
         guard dump || planning || (install && PRCTInstaller.hardwareWritesEnabled),
-              a.count==(dump ? 7 : (install ? 14 : 11)),
+              a.count==(dump ? 7 : (install ? 12 : 11)),
               a[1]=="--output",a[3]=="--loader",a[5]=="--stock",
               [a[2],a[4],a[6]].allSatisfy({$0.hasPrefix("/")}),
               a.allSatisfy({!$0.utf8.contains(0)}) else {
@@ -25,8 +25,7 @@ struct RecoveryAuthorization {
             }
         }
         if install {
-            guard a[11]=="--expected-before",a[12].range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil,
-                  a[13]=="--confirm-independent-rom" else {
+            guard a[11]=="--confirm-independent-rom" else {
                 throw StudioError.message("Independent ROM recovery and a fresh plan are required.")
             }
         }
