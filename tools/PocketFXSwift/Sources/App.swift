@@ -41,6 +41,8 @@ final class Model: ObservableObject {
     @Published var fm1Recovery: FM1Recovery?
     @Published var fm1Backup: FM1BackupEvidence?
     var canBackUpFM1:Bool { guard let d=detected else {return false};return !busy && OTA.fm1Normal(d.identity) && ports == [d.port] && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 14 }
+    @Published var cubeBackupFolder: URL?
+    var canBackUpCube:Bool { guard let d=detected else{return false};return !busy && CubeBabyRead.eligible(ports,d) }
     @Published var padBackupFolder: URL?
     var canBackUpPad: Bool {
         guard !busy,let d=detected else{return false}
@@ -105,7 +107,7 @@ final class Model: ObservableObject {
         work.async {
             do {
                 guard let t=self.transport else { throw FXError("Scan devices first.") }; let d = try self.updater(t).detect(p)
-                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (TankGBackup.original(d.identity) || OTA.fm1(d.identity)) ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
+                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=CubeBabyRead.eligible(self.ports,d) ? "Cube Baby AC identified. Read-only backup available in Backups." : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (TankGBackup.original(d.identity) || OTA.fm1(d.identity)) ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
             } catch { DispatchQueue.main.async { self.fail(error) } }
         }
     }
@@ -346,6 +348,53 @@ final class Model: ObservableObject {
             }
         }
     }
+    func requestCubeBackup(full:Bool) {
+        guard canBackUpCube,let d=detected else{return}
+        let alert=NSAlert();alert.messageText=full ? "Read Cube Baby AC firmware memory?" : "Back Up Cube Baby AC Presets and IRs?"
+        alert.informativeText="Connect only your Cube Baby AC V0.0.1 by USB and close CubeSuite, DAWs and other MIDI tools. This experimental native MIDI reader sends only identity and read commands. It checks model 0x4FCE, the exact observed memory layout and two matching reads. "+(full ? "The firmware operation reads the reported 512 KiB bank 0 twice and also reads presets and IRs. This is a CPU-visible memory view, NOT a proven physical raw recovery image. It can take several minutes. No firmware or restoration command is enabled." : "This saves the three presets and eight full IR sectors. It is not a firmware or recovery image.")
+        alert.addButton(withTitle:"Read Only");alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        let panel=NSSavePanel();panel.title="Save Cube Baby AC Backup";panel.prompt="Read and Save"
+        let date=DateFormatter();date.dateFormat="yyyyMMdd-HHmmss"
+        panel.nameFieldStringValue="Cube-Baby-AC-"+(full ? "Bank0-" : "Presets-IRs-")+date.string(from:Date())
+        panel.message="Choose a new private backup folder."
+        guard panel.runModal() == .OK,let folder=panel.url,canBackUpCube else{return}
+        guard !FileManager.default.fileExists(atPath:folder.path) else{status="Choose a new folder; existing backups are never overwritten.";return}
+        busy=true;cubeBackupFolder=nil;AppDelegate.updating=true;fraction=0;status="Starting Cube Baby read-only backup…"
+        work.async {
+            var assertion:IOPMAssertionID=0
+            let result=IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep as CFString,IOPMAssertionLevel(kIOPMAssertionLevelOn),"Pocket Updater Cube Baby read" as CFString,&assertion)
+            guard result == kIOReturnSuccess else{DispatchQueue.main.async{self.fail(FXError("Could not prevent sleep; backup not started."))};return}
+            defer{IOPMAssertionRelease(assertion)}
+            do {
+                guard let t=self.transport else{throw FXError("Scan devices first.")}
+                let files=try CubeBabyRead.capture(t,d,full:full){message,fraction in
+                    DispatchQueue.main.async{self.status=message;self.fraction=fraction}
+                }
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+                var hashes=[String:String]()
+                for (name,data) in files {
+                    let url=folder.appendingPathComponent(name)
+                    try data.write(to:url,options:.withoutOverwriting)
+                    guard try Data(contentsOf:url)==data else{throw FXError("Saved Cube Baby file failed readback.")}
+                    hashes[name]=self.backupHash(data)
+                }
+                let meta:[String:Any]=["format":"cube-baby-ac-read-v1","model":"Cube Baby AC","model_id":"0x4FCE","reported_board_version":1,
+                    "capture":full ? "bank0-view-and-user-data" : "user-data","expected_bank0_size":CubeBabyRead.size,"raw_recovery_image":false,
+                    "unique_unit_id_verified":false,"read_count":2,"reads_match":true,"sha256":hashes,"captured_at":ISO8601DateFormatter().string(from:Date())]
+                let sums=hashes.sorted{$0.key<$1.key}.map{$0.value+" *"+$0.key}.joined(separator:"\n")+"\n"
+                try Data(sums.utf8).write(to:folder.appendingPathComponent("SHA256SUMS.txt"),options:.withoutOverwriting)
+                try JSONSerialization.data(withJSONObject:meta,options:[.prettyPrinted,.sortedKeys]).write(to:folder.appendingPathComponent("cube-backup.json"),options:.withoutOverwriting)
+                DispatchQueue.main.async {
+                    self.cubeBackupFolder=folder;self.busy=false;self.fraction=1;AppDelegate.updating=false
+                    self.status=full ? "Cube Baby matching bank reads saved. Not a raw recovery image." : "Cube Baby matching preset and IR reads saved."
+                    self.append("Cube Baby AC · verified matching reads · "+folder.path)
+                    NSWorkspace.shared.open(folder)
+                }
+            } catch {DispatchQueue.main.async{self.fail(error);self.append("No verified Cube Baby backup accepted. Partial local files may remain at "+folder.path)}}
+        }
+    }
+
     func requestPadBackup(_ label: String) {
         guard canBackUpPad,let d=detected,["SMC-PAD Pocket","STARRYPAD MINI"].contains(label) else{return}
         let alert=NSAlert();alert.messageText="Read \(label) stock firmware?"
@@ -751,7 +800,7 @@ struct ContentView: View {
                     HStack { Button("Scan Again") {model.scan()}.disabled(model.busy); Button("Diagnostics") {page=1} }
                 }
                 else { HStack { Picker("MIDI port",selection:$model.selected) { ForEach(model.ports,id:\.source) { p in Text(p.name).tag(p.source) } }.onChange(of:model.selected) { _ in model.detected=nil;model.consent=false;model.backupConfirmed=false };Button("Identify") { model.identify() } }.disabled(model.busy) }
-                if let d=model.detected { ValueRow(key:"Identity",value:d.identity);ValueRow(key:"Update support",value:HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro · identity only, no writes" : PadStockRead.knownIdentity(d.identity) ? "Pad · read-only backup (private port required)" : OTA.fm1(d.identity) ? "FM-1 · experimental OTA" : TankGBackup.supported(d.identity) ? "Tank v2 · experimental backup only" : (OTA.allowed(d.identity) ? (OTA.family(d.identity)=="URM Tour FX" ? "Experimental Fame support":"Pocket AMP") : "Not supported")) }
+                if let d=model.detected { ValueRow(key:"Identity",value:d.identity);ValueRow(key:"Update support",value:CubeBabyRead.eligible(model.ports,d) ? "Cube Baby AC · experimental read-only backup" : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro · identity only, no writes" : PadStockRead.knownIdentity(d.identity) ? "Pad · read-only backup (private port required)" : OTA.fm1(d.identity) ? "FM-1 · experimental OTA" : TankGBackup.supported(d.identity) ? "Tank v2 · experimental backup only" : (OTA.allowed(d.identity) ? (OTA.family(d.identity)=="URM Tour FX" ? "Experimental Fame support":"Pocket AMP") : "Not supported")) }
             }
             Card(title:"Firmware",symbol:"doc") {
                 Text("Open an FWSC or ZIP, or paste a public GitHub release link to download firmware and its SHA-256.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -829,6 +878,16 @@ struct ContentView: View {
             Button("Verify Existing Backup…") {model.verifyBackup()}.disabled(model.busy)
         }
 
+        if model.detected == nil || model.detected?.identity == CubeBabyRead.identity || model.cubeBackupFolder != nil {
+            Card(title:"Cube Baby AC backup (read-only)",symbol:"externaldrive") {
+                Text("USB MIDI · Cube Baby AC V0.0.1 / model 0x4FCE. Back up presets and IRs first. Firmware memory extraction reads the expected 512 KiB bank twice; this is not a verified raw recovery image. No administrator access, ROM mode, erase, write or restore.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                HStack {
+                    Button("Back Up Presets & IRs…"){model.requestCubeBackup(full:false)}.buttonStyle(.borderedProminent).disabled(!model.canBackUpCube)
+                    Button("Read Firmware Memory…"){model.requestCubeBackup(full:true)}.disabled(!model.canBackUpCube)
+                }
+                if let folder=model.cubeBackupFolder {Button("Show Cube Baby Backup in Finder"){NSWorkspace.shared.open(folder)}}
+            }
+        }
         Card(title:"Pad firmware extraction (read-only)",symbol:"externaldrive") {
             Text("SMC-PAD Pocket / STARRYPAD MINI. Reads the expected 512 KiB SINCO CPU-visible range twice over the private USB MIDI port. No firmware writes, ROM access or administrator permission. This is not a raw recovery image.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
             Text("Connect only one pad, Scan, select its Private MIDI port and Identify. Select the physical label below.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)

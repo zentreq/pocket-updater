@@ -497,3 +497,63 @@ reject { _ = try HushResearch.inspectPresetBank(Array(syntheticBP.dropLast())) }
 syntheticBP[28]=0
 reject { _ = try HushResearch.inspectPresetBank(syntheticBP) }
 print("PASS: HUSH preset resource record inventory.")
+
+
+// Hardware-captured wire fixtures from walbertfreitas/cubebaby-editor,
+// tests/test_protocol.py (MIT); bank and preset contents below are synthetic.
+let cubeIdentityFrame=OTA.parse(bytes("F0 00 32 45 58 01 00 40 29 49 1C 0D 7A 54 65 50 3A 62 4A 09 0A 26 2C 1E 10 20 40 00 01 12 60 04 0A 15 2C 5C 40 11 43 07 F7"))!
+let cubeInfoFrame=OTA.parse(bytes("F0 00 32 0D 61 01 00 00 00 00 42 00 00 40 02 00 00 01 00 00 00 60 79 13 00 00 00 00 18 00 00 00 00 06 00 00 00 69 00 40 06 F7"))!
+check(try CubeBabyRead.request(bank:0,address:0x2100,count:20)==bytes("F0 00 32 0D 41 00 00 00 00 00 42 00 00 40 02 00 00 4A 01 F7"),"Cube Baby captured read request")
+check(try CubeBabyRead.block(cubeInfoFrame,bank:0,address:0x2100,count:20)==Data(CubeBabyRead.modelInfo),"Cube Baby captured model response")
+for bank in [-1,1,6,255] {reject{_=try CubeBabyRead.request(bank:bank,address:0,count:1)}}
+reject{_=try CubeBabyRead.request(bank:0,address:CubeBabyRead.size,count:1)}
+reject{_=try CubeBabyRead.request(bank:0,address:0,count:114)}
+reject{_=try CubeBabyRead.request(bank:5,address:47,count:2)}
+reject{_=try CubeBabyRead.block(cubeInfoFrame,bank:0,address:0x2101,count:20)}
+final class CubeFixture:DeviceTransport {
+    let port=DevicePort(source:31,destination:32,name:"USB2.0 Device")
+    var sent=[UInt8](), extra=false, wrongModel=false, corruptEcho=false, changePreset=false, presetReads=0
+    var image=(0..<CubeBabyRead.size).map{UInt8($0 % 251)}
+    init(){image.replaceSubrange(0x2100..<0x2114,with:CubeBabyRead.modelInfo)}
+    func ports()->[DevicePort]{extra ? [port,DevicePort(source:33,destination:34,name:"Another device")] : [port]}
+    func open(_ port:DevicePort)throws->DeviceLink {
+        guard port==self.port else{throw FXError("wrong endpoint")}
+        return CubeFixtureLink(self)
+    }
+}
+final class CubeFixtureLink:DeviceLink {
+    let t:CubeFixture;var q=[OTAFrame]()
+    init(_ t:CubeFixture){self.t=t}
+    func clear(){q=[]}
+    func close(){}
+    func read(_ seconds:TimeInterval)throws->OTAFrame?{q.isEmpty ? nil : q.removeFirst()}
+    func send(_ raw:[UInt8])throws {
+        guard let f=OTA.parse(raw),[OTA.identity,CubeBabyRead.command].contains(f.command) else{throw FXError("non-read command refused")}
+        t.sent.append(f.command)
+        if f.command==OTA.identity{q.append(cubeIdentityFrame);return}
+        guard f.payload.count==8 else{throw FXError("bad read")}
+        let bank=Int(f.payload[0]),address=OTA.le(f.payload,1,4),count=OTA.le(f.payload,5,3)
+        _=try CubeBabyRead.request(bank:bank,address:address,count:count)
+        var data=bank==0 ? Array(t.image[address..<address+count]) : (address..<address+count).map{UInt8($0)}
+        if t.wrongModel && bank==0 && address==0x2100{data[4]^=1}
+        if bank==5 {t.presetReads+=1;if t.changePreset && t.presetReads%2==0{data[0]^=1}}
+        var hdr=f.payload
+        if t.corruptEcho{hdr[1]^=1}
+        q.append(OTAFrame(command:f.command,payload:hdr+data))
+    }
+}
+let cube=CubeFixture()
+let cubeDevice=Detected(port:cube.port,identity:CubeBabyRead.identity)
+check(!OTA.allowed(cubeDevice.identity) && !TankGBackup.original(cubeDevice.identity),"Cube Baby does not inherit OTA or ROM backup")
+cube.extra=true;reject{_=try CubeBabyRead.capture(cube,cubeDevice,full:false,progress:{_,_ in})};check(cube.sent.isEmpty,"multiple devices denied before requests");cube.extra=false
+let cubeDetected=try Updater(cube,log:{_ in},progress:{_,_ in}).detect(cube.port)
+check(cubeDetected==cubeDevice,"Cube Baby specific identity auto-detection")
+let cubeUser=try CubeBabyRead.capture(cube,cubeDevice,full:false,progress:{_,_ in})
+check(cubeUser["presets.bin"]?.count==48 && cubeUser["irs.bin"]?.count==32768 && cubeUser["bank0-1.bin"]==nil,"Cube Baby user data only")
+let cubeFull=try CubeBabyRead.capture(cube,cubeDevice,full:true,progress:{_,_ in})
+check(cubeFull["bank0-1.bin"]==Data(cube.image) && cubeFull["bank0-1.bin"]==cubeFull["bank0-2.bin"],"Cube Baby full matching CPU-view reads")
+check(Set(cube.sent)==Set([OTA.identity,CubeBabyRead.command]),"Cube Baby exclusively identity/read requests")
+cube.wrongModel=true;reject{_=try CubeBabyRead.capture(cube,cubeDevice,full:false,progress:{_,_ in})};cube.wrongModel=false
+cube.corruptEcho=true;reject{_=try CubeBabyRead.capture(cube,cubeDevice,full:false,progress:{_,_ in})};cube.corruptEcho=false
+cube.changePreset=true;cube.presetReads=0;reject{_=try CubeBabyRead.capture(cube,cubeDevice,full:false,progress:{_,_ in})}
+print("PASS: Cube Baby AC captured frame fixtures, exact layout, user data and full dual capture, mismatch and forbidden-command gates.")

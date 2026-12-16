@@ -12,6 +12,7 @@ Native macOS firmware management for M-VAVE and compatible devices. This standal
 - Experimental native read-only physical backup for `TANK-Gv2_097` and `TANK-Bv2_099` / `TANK-B2_099`, with dual-pass comparison and SFC/JLFS validation. No Tank firmware write or restore support. GHR AMBIENT was tested upstream only on Tank-G v2 097; Tank-B is not a GHR installer/restore target. macOS hardware validation pending.
 - Original firmware backup and supported recovery routes, with explicit model-specific checks.
 - Read-only dual-pass 512 KiB SINCO pad extraction for SMC-PAD Pocket and STARRYPAD MINI.
+- Experimental Cube Baby AC V0.0.1 (`0x4FCE`) native USB MIDI backup: three presets, eight IR sectors and optional dual-read 512 KiB bank 0 memory view. No firmware write, erase, restore or ROM mode; not a verified physical recovery image.
 - Experimental AC636N USB MIDI-to-HID firmware installation and standard dual-bank Bluetooth RCSP update transport. Experimental UUID/address-bound single-bank reconnection implemented; hardware loader framing and pairing remain unverified.
 
 An accepted package or successful CI test is not a guarantee of flashability. Back up your device, use only compatible firmware, and do not disconnect during a write. CPU-view pad backups are not physical ROM recovery images.

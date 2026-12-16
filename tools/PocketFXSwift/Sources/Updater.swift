@@ -39,6 +39,11 @@ final class Updater {
     }
     func detect(_ port: DevicePort) throws -> Detected {
         let link = try transport.open(port); defer { link.close() }
+        if CubeBabyRead.portCandidate(port), transport.ports() == [port],
+           (try? CubeBabyRead.probe(link)) != nil {
+            log("\(port.name): Cube Baby AC V0.0.1, SINCO model 0x4FCE")
+            return Detected(port:port,identity:CubeBabyRead.identity)
+        }
         guard let id = try identity(link), !id.isEmpty else { throw FXError("No valid identity response. Check USB and close other MIDI apps.") }
         log("\(port.name): \(id)"); return Detected(port:port,identity:id)
     }
@@ -186,5 +191,124 @@ enum PadStockRead {
         guard a == b else { throw FXError("Pad flash views differ. Close editors and retry; no verified backup accepted.") }
         progress("Two matching 512 KiB SINCO reads verified",1)
         return (a,b)
+    }
+}
+
+
+// Read-only Cube Baby AC V0.0.1 profile. Protocol and observed model/layout values:
+// https://github.com/walbertfreitas/cubebaby-editor/blob/main/docs/PROTOCOL.md (MIT).
+// The reported capacity is from the vendor table, not a JEDEC physical measurement.
+// Only SINCO identity (0x11) and bounded read (0x23) commands are used.
+enum CubeBabyRead {
+    static let identity = "Cube Baby AC_001"
+    static let size = 0x80000, chunk = 113, irBase = 0x69000, irSize = 0x8000, presetSize = 48
+    static let command: UInt8 = 0x23
+    static let modelInfo: [UInt8] = [1,0,0,0,0xce,0x4f,0,0,0,0,3,0,0,0,6,0,0,0x90,6,0]
+    static func portCandidate(_ port: DevicePort) -> Bool {
+        port.name == "USB2.0 Device" || port.name.hasPrefix("USB2.0 Device MIDI ")
+    }
+    static func eligible(_ ports: [DevicePort], _ device: Detected) -> Bool {
+        device.identity == identity && portCandidate(device.port) && ports == [device.port]
+    }
+    static func request(bank: Int,address: Int,count: Int) throws -> [UInt8] {
+        let limit = bank == 0 ? size : bank == 5 ? presetSize : 0
+        guard count > 0, count <= chunk, address >= 0, address <= limit-count else {
+            throw FXError("Cube Baby read outside the reviewed bank or block size.")
+        }
+        let a = (0..<4).map { UInt8(truncatingIfNeeded:address >> ($0*8)) }
+        let n = (0..<3).map { UInt8(truncatingIfNeeded:count >> ($0*8)) }
+        return OTA.frame(command,[UInt8(bank)]+a+n)
+    }
+    static func block(_ frame: OTAFrame,bank: Int,address: Int,count: Int) throws -> Data {
+        guard frame.command == command, frame.payload.count == 8+count,
+              Int(frame.payload[0]) == bank, OTA.le(frame.payload,1,4) == address,
+              OTA.le(frame.payload,5,3) == count else {
+            throw FXError("Unexpected Cube Baby memory response. No verified backup accepted.")
+        }
+        return Data(frame.payload.dropFirst(8))
+    }
+    private static func transact(_ link: DeviceLink,_ bytes:[UInt8],_ cmd:UInt8) throws -> OTAFrame {
+        link.clear()
+        try link.send(bytes)
+        let end = ProcessInfo.processInfo.systemUptime+2
+        while ProcessInfo.processInfo.systemUptime < end {
+            guard let reply = try link.read(max(0,end-ProcessInfo.processInfo.systemUptime)) else {break}
+            if reply.command == cmd {return reply}
+        }
+        throw FXError("Cube Baby read command timed out. No verified backup accepted.")
+    }
+    static func probe(_ link: DeviceLink) throws -> [UInt8] {
+        let response = try transact(link,OTA.frame(OTA.identity),OTA.identity)
+        let signature = Array("SINCO-CubeBaby     ".utf8)
+        guard response.payload.count == signature.count+8,
+              Array(response.payload.prefix(signature.count)) == signature,
+              response.payload[signature.count] == 1 else {
+            throw FXError("Not the reviewed Cube Baby V0.0.1 identity.")
+        }
+        let f = try transact(link,request(bank:0,address:0x2100,count:20),command)
+        let info = try block(f,bank:0,address:0x2100,count:20)
+        guard Array(info) == modelInfo else {
+            throw FXError("Cube Baby AC model or flash geometry did not match 0x4FCE. Read stopped.")
+        }
+        return response.payload
+    }
+    static func capture(_ transport: DeviceTransport,_ device: Detected,full: Bool,
+                        progress: (String,Double)->Void) throws -> [String:Data] {
+        guard eligible(transport.ports(),device) else {
+            throw FXError("Identify exactly one Cube Baby AC and disconnect other MIDI hardware.")
+        }
+        let link = try transport.open(device.port); defer {link.close()}
+        let initial = try probe(link)
+        let deadline = ProcessInfo.processInfo.systemUptime + 1200
+        func recheck() throws {
+            guard eligible(transport.ports(),device), try probe(link) == initial else {
+                throw FXError("Cube Baby identity or connection changed.")
+            }
+        }
+        func read(_ bank:Int,_ start:Int,_ length:Int,_ label:String,_ base:Double,_ scale:Double) throws -> Data {
+            var data = Data();data.reserveCapacity(length)
+            var address = start
+            while address < start+length {
+                guard ProcessInfo.processInfo.systemUptime < deadline else {throw FXError("Cube Baby read exceeded its time limit.")}
+                let offset = address-start
+                if offset/chunk % 128 == 0 {
+                    guard eligible(transport.ports(),device) else {throw FXError("Cube Baby connection changed.")}
+                    progress(label+" · "+String(offset/1024)+" KiB",base+scale*Double(offset)/Double(length))
+                }
+                let count = min(chunk,start+length-address)
+                let f = try transact(link,request(bank:bank,address:address,count:count),command)
+                data.append(try block(f,bank:bank,address:address,count:count))
+                address += count
+            }
+            return data
+        }
+        func pair(_ bank:Int,_ start:Int,_ length:Int,_ label:String,_ base:Double,_ scale:Double) throws -> Data {
+            try recheck()
+            let a = try read(bank,start,length,label+" 1/2",base,scale/2)
+            try recheck()
+            let b = try read(bank,start,length,label+" 2/2",base+scale/2,scale/2)
+            try recheck()
+            guard a.count == length, a == b else {throw FXError("Cube Baby "+label+" reads differ.")}
+            return a
+        }
+        let userScale:Double = full ? 0.1 : 1
+        let presets = try pair(5,0,presetSize,"Presets",0,userScale*0.1)
+        let irs = try pair(0,irBase,irSize,"IR sectors",userScale*0.1,userScale*0.9)
+        var files = ["presets.bin":presets,"irs.bin":irs]
+        if full {
+            try recheck()
+            let a = try read(0,0,size,"Firmware bank 0 · 1/2",0.1,0.45)
+            try recheck()
+            let b = try read(0,0,size,"Firmware bank 0 · 2/2",0.55,0.45)
+            try recheck()
+            guard a.count == size, a == b, let first = a.first, a.contains(where:{$0 != first}),
+                  Data(a[0x2100..<0x2114]) == Data(modelInfo),
+                  Data(a[irBase..<irBase+irSize]) == irs else {
+                throw FXError("Cube Baby bank reads differ, are blank, or do not match independently read model info and IR sectors. No verified bank backup accepted.")
+            }
+            files["bank0-1.bin"] = a;files["bank0-2.bin"] = b
+        }
+        progress("Cube Baby matching reads complete",1)
+        return files
     }
 }
