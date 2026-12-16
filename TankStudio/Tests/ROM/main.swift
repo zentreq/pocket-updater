@@ -46,6 +46,7 @@ var wrong=plain;wrong[p.patches[0].address-p.ram]^=1;reject{_=try p.patched(wron
 final class FakeWL83:WL83Pipe {
     var ram=[UInt8](repeating:0,count:0x9000),rx=[[UInt8]](),pending:(Int,Int,Int)?
     var jumped=false,wrongInquiry=false,corrupt=false,reset=false
+    var pendingFlash=false,corruptProgram=false
     var flashID=0xef4017, secondaryID:Int?, flashType:UInt8=3
     var commands=[Int](),flash:[UInt8]
     init(_ boot:[UInt8]){flash=[UInt8](repeating:0x55,count:TankProPhysical.size);flash.replaceSubrange(0..<boot.count,with:boot)}
@@ -53,8 +54,16 @@ final class FakeWL83:WL83Pipe {
     func send(_ b:[UInt8],timeout:Int)throws{
         if let (address,count,tag)=pending{
             guard b.count==count else{throw FXError("bad simulated RAM payload")}
-            let off=address-p.ram
-            ram.replaceSubrange(off..<off+count,with:p.crypt(b));pending=nil;rx.append(csw(tag));return
+            if pendingFlash {
+                guard address>=PRCT.appStart,address+count<=PRCT.size, count==p.chunk else{throw FXError("bad simulated flash payload")}
+                for i in 0..<count{flash[address+i] &= b[i]}
+                if corruptProgram{flash[address]^=1}
+                pendingFlash=false
+            }else{
+                let off=address-p.ram
+                ram.replaceSubrange(off..<off+count,with:p.crypt(b))
+            }
+            pending=nil;rx.append(csw(tag));return
         }
         guard b.count==31,OTA.le(b,0,4)==0x43425355 else{throw FXError("bad simulated CBW")}
         let tag=OTA.le(b,4,4),count=OTA.le(b,8,4),c=Array(b[15..<15+Int(b[14])])
@@ -67,6 +76,7 @@ final class FakeWL83:WL83Pipe {
         let op=p.readBE(c,0,2),a=p.readBE(c,2,4),n=p.readBE(c,6,2)
         commands.append(op)
         if op==0xfb06 {pending=(a,n,tag);return}
+        if op==0xfb04 {pendingFlash=true;pending=(a,n,tag);return}
         var r=[UInt8](repeating:0,count:count)
         switch op{
         case 0xfd07:
@@ -77,6 +87,9 @@ final class FakeWL83:WL83Pipe {
         case 0xfc0b:r[0]=0xfc;r[1]=0x0b;r.replaceSubrange(2..<5,with:p.be((secondaryID ?? flashID)>>8,3))
         case 0xfc14:r[0]=0xfc;r[1]=0x14;r.replaceSubrange(2..<6,with:p.be(0x8000,4))
         case 0xfd05:guard jumped else{throw FXError("flash before jump")};r=Array(flash[a..<a+n])
+        case 0xfb01:
+            guard jumped,a>=PRCT.appStart,a<PRCT.size,a%p.chunk==0,count==16 else{throw FXError("bad simulated erase")}
+            flash.replaceSubrange(a..<a+p.chunk,with:[UInt8](repeating:255,count:p.chunk));r[0]=0xfb;r[1]=0x01
         case 0xfc0c:reset=true;return
         default:throw FXError("forbidden simulated opcode")
         }
@@ -142,3 +155,56 @@ var changed=flash;changed[0]^=1;try changed.write(to:folder.appendingPathCompone
 reject{_=try p.verifyFolder(folder)}
 print("PASS: Tank Pro WL83 stock config, MengLi transform, exact RAM patches, full 8 MiB dual-read simulation, write denylist and manifest verification.")
 
+
+ // PRCT install uses real WL83 CBW framing against the simulated NOR, with no pedal attached.
+let writerImage=try p.patched(plain,config:config,prctWriter:true)
+for patch in p.patches {
+    let o=patch.address-p.ram
+    check(Array(writerImage[o..<o+patch.before.count])==([0x1080b0,0x1080b6].contains(patch.address) ? patch.before:patch.after),"Only two write handlers restored")
+}
+func fixture(_ value:UInt8)->Data {
+    var app=[UInt8](repeating:0xff,count:PRCT.size-PRCT.appStart)
+    let area=0x200,codeAt=0x120,cfgAt=0x180
+    for i in codeAt..<cfgAt {app[i]=value}
+    for i in cfgAt..<area {app[i]=0x42}
+    func name(_ at:Int,_ s:String){let b=Array(s.utf8)+[0];app.replaceSubrange(at..<at+b.count,with:b)}
+    put(&app,4,4,0x18000120);put(&app,8,4,area);name(16,"app_area_head")
+    put(&app,36,4,codeAt);put(&app,40,4,cfgAt-codeAt);name(48,"app.bin")
+    let codeCRC=PRCT.crc(app[codeAt..<cfgAt]);put(&app,34,2,codeCRC)
+    let entryCRC=PRCT.crc(app[34..<64]);put(&app,32,2,entryCRC)
+    put(&app,68,4,cfgAt);put(&app,72,4,area-cfgAt);name(80,"cfg_tool.bin")
+    let cfgCRC=PRCT.crc(app[cfgAt..<area]);put(&app,66,2,cfgCRC)
+    let cfgEntryCRC=PRCT.crc(app[66..<96]);put(&app,64,2,cfgEntryCRC)
+    let fullCRC=PRCT.crc(app[32..<area]);put(&app,2,2,fullCRC)
+    let headCRC=PRCT.crc(app[2..<32]);put(&app,0,2,headCRC)
+    return Data(boot+PRCT.plain(app))
+}
+let stockFixture=fixture(0x33),custom=fixture(0x44)
+let stockRef=TankProPhysical.Stock(primary:stockFixture,config:config)
+let writerMock=FakeWL83(boot);writerMock.flashID=0xc84017
+writerMock.flash.replaceSubrange(0..<PRCT.size,with:stockFixture)
+let initialNOR=Data(writerMock.flash)
+let plan=try PRCTInstaller.prepare(first:initialNOR,second:initialNOR,deviceID:0xc84017,stock:stockRef,image:custom,expectedImageSHA:p.sha(custom))
+check(plan.changed==[0x5000] && plan.expected.prefix(PRCT.size)==custom && plan.expected.suffix(p.size-PRCT.size)==initialNOR.suffix(p.size-PRCT.size),"PRCT exact one-sector diff; protected bytes preserved")
+reject{_=try PRCTInstaller.prepare(first:initialNOR,second:initialNOR,deviceID:0xef4017,stock:stockRef,image:custom,expectedImageSHA:p.sha(custom))}
+reject{_=try PRCTInstaller.prepare(first:initialNOR,second:initialNOR,deviceID:0xc84017,stock:stockRef,image:custom,expectedImageSHA:"wrong")}
+var foreign=custom;foreign[0]^=1
+reject{_=try PRCTInstaller.prepare(first:initialNOR,second:initialNOR,deviceID:0xc84017,stock:stockRef,image:foreign,expectedImageSHA:p.sha(foreign))}
+var changedNOR=initialNOR;changedNOR[0x5000]^=1
+reject{_=try PRCTInstaller.prepare(first:changedNOR,second:changedNOR,deviceID:0xc84017,stock:stockRef,image:custom,expectedImageSHA:p.sha(custom))}
+reject{_=try PRCTInstaller.prepare(first:initialNOR,second:changedNOR,deviceID:0xc84017,stock:stockRef,image:custom,expectedImageSHA:p.sha(custom))}
+let wr=WL83Reader(writerMock,prctWriter:true)
+try wr.start(writerImage,progress:{_ in})
+reject{try wr.erasePRCT(0x5000)}
+reject{try PRCTInstaller.apply(plan,io:wr,persist:{"invalid"})}
+check(!writerMock.commands.contains(0xfb01),"no erase without persisted backup")
+reject{try WL83Reader.admit(p.cdb(0xfb02),count:16,outgoing:nil,phase:.loader,identified:true,upload:true,flashReady:true,buffer:4096,authorizedSector:0x5000)}
+try PRCTInstaller.apply(plan,io:wr,persist:{plan.beforeSHA})
+check(Data(writerMock.flash)==plan.expected && writerMock.commands.filter{$0==0xfb01}.count==1 && writerMock.commands.filter{$0==0xfb04}.count==1,"differential erase/program and final dual verification")
+try wr.reset();check(writerMock.reset,"verified install permits reset")
+let brokenWriter=FakeWL83(boot);brokenWriter.flashID=0xc84017;brokenWriter.flash=Array(initialNOR);brokenWriter.corruptProgram=true
+let failed=WL83Reader(brokenWriter,prctWriter:true);try failed.start(writerImage,progress:{_ in})
+reject{try PRCTInstaller.apply(plan,io:failed,persist:{plan.beforeSHA})}
+reject{try failed.reset()}
+check(!brokenWriter.reset && failed.mutationStarted && !failed.mutationFinished,"failed program readback prevents automatic reset")
+print("PASS: PRCT stock admission, durable checkpoint, bounded WL83 erase/program framing, immediate and full readback, failure stop (simulation only).")

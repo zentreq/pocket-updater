@@ -29,6 +29,8 @@ import SwiftUI
     @Published var stockOK=false
     @Published var loaderOK=false
     @Published var backupVerified=false
+    @Published var prctPlanBefore:String?
+    @Published var prctPlanText=""
     private var bound:Endpoint?
     func note(_ s:String){log.append(s);if log.count>200{log.removeFirst()};status=s}
     func refreshUSB() {
@@ -154,12 +156,12 @@ import SwiftUI
     }
     func selectStock(){
         guard let u=selectFile("Choose original Tank Pro v040 FWSC") else{return}
-        stockFile=u;stockOK=false;report=nil;reportText=""
+        stockFile=u;stockOK=false;report=nil;reportText="";prctPlanBefore=nil;prctPlanText=""
         run("Verify archived stock FWSC",work:{try TankProPhysical.stock(readLocal(u,max:2_000_000))},success:{_ in self.stockOK=true;self.note("Exact stock v040 firmware validated.")})
     }
     func selectLoader(){
         guard let u=selectFile("Choose reviewed wl83loader.bin") else{return}
-        loaderFile=u;loaderOK=false
+        loaderFile=u;loaderOK=false;prctPlanBefore=nil;prctPlanText=""
         run("Verify RAM loader",work:{
             let d=try readLocal(u,max:40_000);try require(d.count==TankProPhysical.loaderSize && digest(d)==TankProPhysical.loaderSHA,"Wrong loader SHA-256.")
             return true
@@ -167,14 +169,14 @@ import SwiftUI
     }
     func inspectImage(){
         guard let u=selectFile("Choose Lumen raw PRCT .bin or .prct") else{return}
-        imageFile=u;report=nil;reportText=""
+        imageFile=u;report=nil;reportText="";prctPlanBefore=nil;prctPlanText=""
         let stock=stockOK ? stockFile:nil
         run("Inspect PRCT",work:{
             let d=try readLocal(u,max:2_000_000)
             let ref:Data?
             if let f=stock{ref=try TankProPhysical.stock(readLocal(f,max:2_000_000)).primary}else{ref=nil}
             return try PRCT.inspect(d,reference:ref)
-        },success:{self.report=$0;self.reportText=$0.description;self.note("PRCT validation passed; firmware writing unavailable.")})
+        },success:{self.report=$0;self.reportText=$0.description;self.note("PRCT validation passed; run the live dry run before installation.")})
     }
     func enterROM(){
         do{
@@ -247,6 +249,56 @@ import SwiftUI
             let manifest=try JSONSerialization.jsonObject(with:Data(contentsOf:dir.appendingPathComponent("tank-pro-physical.json"))) as? [String:Any]
             return (hash,manifest?["stock_primary_matches"] as? Bool == true)
         },success:{ result in self.backupVerified=true;self.refreshUSB();self.note("Verified two identical 8 MiB NOR captures. \(result.1 ? "Stock primary matches." : "Stock primary does NOT match; do not treat as untouched stock.") SHA-256 "+result.0);NSWorkspace.shared.activateFileViewerSelecting([dir])})
+    }
+    func prctRecovery(install:Bool=false){
+        refreshUSB()
+        guard rom==1,normal==0,stockOK,loaderOK,let s=stockFile,let b=loaderFile,
+              let img=imageFile,let r=report,r.stockCompatible else{note("Require one WL83 ROM, verified stock, loader and compatible PRCT.");return}
+        let approvedBefore=prctPlanBefore
+        if install {
+            guard PRCTInstaller.hardwareWritesEnabled,let _=approvedBefore else{note(PRCTInstaller.lockReason);return}
+            let alert=NSAlert();alert.messageText="Experimental PRCT installation"
+            alert.informativeText="This erases and programs application sectors. A failure can brick your pedal. Confirm you have independently entered WL83 ROM from power-on (without MIDI or BOOT2PROBE), on this exact unit, and can do so again. Keep power connected. The NAND is not backed up."
+            alert.alertStyle = .critical
+            alert.addButton(withTitle:"Cancel");alert.addButton(withTitle:"I confirm independent ROM recovery")
+            guard alert.runModal() == .alertSecondButtonReturn else{return}
+        }
+        guard let parent=chooseFolder(install ? "Save fresh pre-write physical backup":"Save PRCT dry-run backup and plan") else{return}
+        let dir=parent.appendingPathComponent("Tank-Pro-PRCT-"+UUID().uuidString)
+        do{try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])}catch{note(error.localizedDescription);return}
+        let helper=Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/PocketTankProBackup")
+        backupFolder=dir;backupVerified=false;prctPlanBefore=nil;prctPlanText=""
+        run(install ? "PRCT installation · do not disconnect":"PRCT dry run · two full NOR reads",work:{
+            try require(FileManager.default.isExecutableFile(atPath:helper.path),"Native ROM helper not installed.")
+            func quote(_ s:String)->String {"'"+s.replacingOccurrences(of:"'",with:"'\\''")+"'"}
+            var args=[helper.path,install ? "--tank-pro-install-prct":"--tank-pro-prct-plan","--output",dir.path,"--loader",b.path,"--stock",s.path,"--image",img.path,"--sha256",r.sha]
+            if install {args += ["--expected-before",approvedBefore!,"--confirm-independent-rom"]}
+            let command=args.map(quote).joined(separator:" ")
+            let escaped=command.replacingOccurrences(of:"\\",with:"\\\\").replacingOccurrences(of:"\"",with:"\\\"")
+            let proc=Process(),out=Pipe(),err=Pipe()
+            proc.executableURL=URL(fileURLWithPath:"/usr/bin/osascript");proc.arguments=["-e","do shell script \""+escaped+"\" with administrator privileges"]
+            proc.standardOutput=out;proc.standardError=err;try proc.run()
+            let data=out.fileHandleForReading.readDataToEndOfFile()
+            let errors=err.fileHandleForReading.readDataToEndOfFile();proc.waitUntilExit()
+            guard proc.terminationStatus==0 else{throw StudioError.message("PRCT helper stopped. Review the saved folder. If an install was started, do not reset or disconnect until the diagnostic is reviewed. "+String(decoding:errors.suffix(1600),as:UTF8.self))}
+            let lines=String(decoding:data,as:UTF8.self).split(whereSeparator:{ $0.isNewline })
+            guard let last=lines.last,let obj=try? JSONSerialization.jsonObject(with:Data(last.utf8)) as? [String:Any],obj["event"] as? String=="helper_exit",obj["status"] as? Int==0 else{throw StudioError.message("Helper did not confirm success. Inspect saved folder.")}
+            let hash=try TankProPhysical.verifyFolder(dir)
+            guard let plan=try JSONSerialization.jsonObject(with:Data(contentsOf:dir.appendingPathComponent("prct-plan.json"))) as? [String:Any],
+                  plan["image_sha256"] as? String==r.sha,plan["before_sha256"] as? String==hash,
+                  let count=plan["changed_count"] as? Int,let target=plan["expected_sha256"] as? String else{throw StudioError.message("Invalid saved PRCT plan.")}
+            if install {
+                guard let result=try JSONSerialization.jsonObject(with:Data(contentsOf:dir.appendingPathComponent("prct-result.json"))) as? [String:Any],
+                      result["verified"] as? Bool==true,result["full_nor_sha256"] as? String==target else{throw StudioError.message("No verified final NOR result.")}
+            }
+            return (hash,count,target)
+        },success:{ result in
+            self.backupVerified=true;self.refreshUSB()
+            self.prctPlanBefore=install ? nil:result.0
+            self.prctPlanText=(install ? "Installation readback verified (boot not tested).":"Dry run complete — no write sent.")+"\nChanged 4 KiB sectors: \(result.1)\nBefore SHA-256: \(result.0)\nExpected full NOR SHA-256: \(result.2)"
+            self.note(install ? "Full NOR verified twice. Verify the pedal boots before reporting success.":"Dry run complete; fresh dual backup and sector plan saved.")
+            NSWorkspace.shared.activateFileViewerSelecting([dir])
+        })
     }
     func verifyBackup(){
         guard let dir=chooseFolder("Select existing Tank Pro physical backup folder") else{return}

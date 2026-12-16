@@ -189,7 +189,17 @@ struct StudioView: View {
                 if let f=model.imageFile{Text(f.lastPathComponent).font(.headline)}
                 if !model.reportText.isEmpty{Text(model.reportText).font(.system(.callout,design:.monospaced)).textSelection(.enabled)}
             }
-            card("Installation restricted"){Label("No raw NOR write or restoration in this build",systemImage:"lock.shield").foregroundStyle(.orange);Text("The provided Lumen image uses raw PRCT, not FWSC. Compatibility with your exact hardware and a stock restoration test must be established before enabling an experimental writer.")}
+            card("WL83 PRCT installation"){
+                Text("For GigaDevice C84017 / 8 MiB only. Select the reviewed loader and stock v040 in Recovery, then independently enter WL83 ROM. Dry run saves two complete reads and compares only validated application sectors.")
+                HStack{
+                    Button("Live dry run…"){model.prctRecovery()}.buttonStyle(.borderedProminent).disabled(model.busy || model.rom != 1 || model.normal != 0 || !model.stockOK || !model.loaderOK || model.report?.stockCompatible != true)
+                    Button("Install PRCT…"){model.prctRecovery(install:true)}.disabled(model.busy || !PRCTInstaller.hardwareWritesEnabled || model.prctPlanBefore == nil || model.rom != 1 || model.normal != 0 || model.report?.stockCompatible != true)
+                }
+                if !model.prctPlanText.isEmpty{Text(model.prctPlanText).font(.system(.caption,design:.monospaced)).textSelection(.enabled)}
+                if !PRCTInstaller.hardwareWritesEnabled{Label(PRCTInstaller.lockReason,systemImage:"lock.shield").foregroundStyle(.orange)}
+                else{Label("Experimental writer · independent ROM recovery required",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
+                Text("No bootloader, chip-key, OTP, whole-chip erase, or NAND write. Full readback does not prove that the new firmware boots.").font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
     var logPage:some View {
