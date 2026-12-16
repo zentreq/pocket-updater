@@ -379,7 +379,7 @@ final class Model: ObservableObject {
         let date=DateFormatter();date.dateFormat="yyyyMMdd-HHmmss"
         panel.nameFieldStringValue="Tank-"+(restore ? "restore-" : "GHR-install-")+date.string(from:Date())
         panel.message="Choose a new private rollback folder. The original backup is not modified."
-        guard panel.runModal()==.OK,let folder=panel.url,(restore ? canRestoreTank : canInstallGHR) else{return}
+        guard panel.runModal() == .OK,let folder=panel.url,(restore ? canRestoreTank : canInstallGHR) else{return}
         do {
             guard !FileManager.default.fileExists(atPath:folder.path) else{throw FXError("Choose a new rollback folder.")}
             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
