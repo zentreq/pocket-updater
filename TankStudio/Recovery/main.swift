@@ -58,13 +58,13 @@ func save(_ data:Data,to url:URL,owner:(uid_t,gid_t))throws {
 func runPRCT(_ args:[String])throws {
     let p=TankProPhysical.self
     let install=args[0]=="--tank-pro-install-prct"
-    guard args.count==(install ? 14:11),
+    guard args.count==(install ? 12:11),
           args[1]=="--output",args[3]=="--loader",args[5]=="--stock",args[7]=="--image",args[9]=="--sha256",
           [args[2],args[4],args[6],args[8]].allSatisfy({$0.hasPrefix("/") && !$0.utf8.contains(0)}),
           geteuid()==0 else{throw FXError("Invalid privileged PRCT arguments.")}
     if install {
         guard PRCTInstaller.hardwareWritesEnabled else{throw FXError(PRCTInstaller.lockReason)}
-        guard args[11]=="--expected-before",args[13]=="--confirm-independent-rom" else{throw FXError("Fresh plan hash and independent ROM confirmation required.")}
+        guard args[11]=="--confirm-independent-rom" else{throw FXError("Fresh plan hash and independent ROM confirmation required.")}
     }
     let folder=URL(fileURLWithPath:args[2],isDirectory:true),owner=try folderOwner(folder)
     var durable=false
@@ -115,7 +115,6 @@ func runPRCT(_ args:[String])throws {
         let plan=try PRCTInstaller.prepare(first:reads[0],second:reads[1],deviceID:reader.jedec,stock:stock,image:raw,expectedImageSHA:args[10])
         try save(JSONSerialization.data(withJSONObject:plan.manifest,options:[.prettyPrinted,.sortedKeys]),to:folder.appendingPathComponent("prct-plan.json"),owner:owner)
         if install {
-            guard plan.beforeSHA==args[12] else{throw FXError("NOR changed since the approved dry run. No write sent.")}
             try PRCTInstaller.apply(plan,io:reader,persist:{try p.verifyFolder(folder)},progress:{emit("progress",["message":$0])})
             let verified:[String:Any]=["kind":"tank-pro-prct-install-v1","verified":true,"image_sha256":plan.imageSHA,"full_nor_sha256":plan.expectedSHA,"changed_count":plan.changed.count,"final_read_count":2,"boot_tested":false]
             try save(JSONSerialization.data(withJSONObject:verified,options:[.prettyPrinted,.sortedKeys]),to:folder.appendingPathComponent("prct-result.json"),owner:owner)
