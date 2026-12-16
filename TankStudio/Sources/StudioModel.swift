@@ -1,0 +1,225 @@
+import Foundation
+import AppKit
+import SwiftUI
+
+@MainActor final class StudioModel: ObservableObject {
+    @Published var ports=[Endpoint](), selected:UInt32=0, status="Connect a single Tank Pro by USB."
+    @Published var mode="Not identified", log=[String](), busy=false, normal=0, rom=0
+    @Published var spec:RigInfo?, snapshot:RigSnapshot?, params=[Parameter](), presets=[Preset]()
+    @Published var selectedSlot:Int?, selectedPreset=0, selectedScene=0, saveName=""
+    @Published var parameterValues=[Int:Double]()
+    @Published var stockFile:URL?, loaderFile:URL?, imageFile:URL?, report:ImageReport?, reportText="", backupFolder:URL?
+    @Published var stockOK=false,loaderOK=false, backupVerified=false, confirmText=""
+    private var bound:Endpoint?
+    func note(_ s:String){log.append(s);if log.count>200{log.removeFirst()};status=s}
+    func refreshUSB() {
+        ports=endpoints();normal=usbCount(0x3654,0x7756);rom=usbCount(0x4c4a,0x2942)
+        if !ports.contains(where:{$0.id==selected}){selected=ports.count==1 ? ports[0].id:0}
+        if bound?.id != selected || normal != 1 {invalidate()}
+    }
+    func invalidate(){bound=nil;mode="Not identified";spec=nil;snapshot=nil;params=[];presets=[];selectedSlot=nil}
+    func scan(){
+        refreshUSB()
+        if rom==1 && normal==0 {mode="WL83 ROM";note("Detected 4C4A:2942. No normal-mode identity available.");return}
+        guard normal==1,rom==0,ports.count==1,let ep=ports.first,ep.id==selected else{note("Require one normal USB Tank Pro and one eligible MIDI pair. Disconnect other pedals.");return}
+        invalidate()
+        run("Identifying device",work:{
+            let l=try MIDILink(ep);defer{l.close()}
+            if let identity=try? l.stockIdentity(),["TANK PRO_040","TANK PRO_038"].contains(identity) {return (identity,nil as RigInfo?,nil as RigSnapshot?)}
+            let info=try Rig.hello(l);return ("Lumen",info,try Rig.read(l,info))
+        },success:{ value in
+            self.bound=ep;self.mode=value.0;self.spec=value.1;self.snapshot=value.2;self.note("Identified \(value.0).")
+        })
+    }
+    func run<T>(_ title:String,work:@escaping ()throws->T,success:@escaping(T)->Void){
+        guard !busy else{return};busy=true;note(title+"…")
+        DispatchQueue.global(qos:.userInitiated).async {
+            let result=Result{try work()}
+            DispatchQueue.main.async {
+                self.busy=false
+                switch result {case .success(let value):success(value);case .failure(let e): self.note("Stopped: "+e.localizedDescription)}
+            }
+        }
+    }
+    private func live()throws->Endpoint {
+        guard let ep=bound,normal==1,rom==0,selected==ep.id,usbCount(0x3654,0x7756)==1,usbCount(0x4c4a,0x2942)==0,endpoints()==[ep] else{throw StudioError.message("Identify one connected Tank Pro again.")}
+        return ep
+    }
+    private func lumenAction(_ title:String, op:UInt8?=nil,args:[UInt8]=[]){
+        do {
+            let ep=try live();guard mode=="Lumen",let old=spec else{throw StudioError.message("Lumen HELLO required.")}
+            run(title,work:{
+                let l=try MIDILink(ep);defer{l.close()}
+                let info=try Rig.hello(l);try require(info.firmware==old.firmware && info.slots==old.slots,"Firmware changed; reconnect.")
+                if let op=op{_ = try l.lumen(op,args)}
+                return try Rig.read(l,info)
+            },success:{ s in self.snapshot=s;self.selectedSlot=nil;self.params=[];self.note(title+" complete. Rig read back.") })
+        }catch{note(error.localizedDescription)}
+    }
+    func readRig(){lumenAction("Refresh live rig")}
+    func readParams(_ slot:RigSlot){
+        do {
+            let ep=try live();guard mode=="Lumen",let expected=spec else{return}
+            selectedSlot=slot.id;params=[];parameterValues=[:]
+            run("Reading slot \(slot.id+1) metadata",work:{
+                let l=try MIDILink(ep);defer{l.close()};let actual=try Rig.hello(l)
+                try require(actual.firmware==expected.firmware,"Device changed.")
+                return try Rig.parameters(l,slot)
+            },success:{ p in self.params=p;self.parameterValues=Dictionary(uniqueKeysWithValues:p.map{($0.id,Double($0.value))});self.note("Parameter ranges read from pedal.") })
+        }catch{note(error.localizedDescription)}
+    }
+    func apply(_ p:Parameter){
+        guard let id=selectedSlot,let value=parameterValues[p.id],let slot=snapshot?.slots.first(where:{$0.id==id}),let expected=spec else{return}
+        let n=Int(value.rounded())
+        guard (p.min...p.max).contains(n) else{return}
+        do{let ep=try live()
+            run("Set \(p.label)",work:{
+                let l=try MIDILink(ep);defer{l.close()};let info=try Rig.hello(l)
+                try require(info.firmware==expected.firmware,"Device changed.")
+                let fresh=try Rig.parameters(l,slot)
+                guard let f=fresh.first(where:{$0.id==p.id}),f.label==p.label,f.min==p.min,f.max==p.max else{throw StudioError.message("Parameter metadata changed.")}
+                _ = try l.lumen(18,[UInt8(id),UInt8(p.id),UInt8(n)])
+                let after=try Rig.read(l,info)
+                try require(after.slots[id].kind==slot.kind && after.slots[id].subtype==slot.subtype && after.slots[id].values[p.id]==n,"Parameter readback differs.")
+                return after
+            },success:{s in self.snapshot=s;self.params=[];self.selectedSlot=nil;self.note("Parameter applied and read back.")})
+        }catch{note(error.localizedDescription)}
+    }
+    func bypass(_ slot:RigSlot){
+        do{let ep=try live();guard let expected=spec else{return}
+            run("Toggle slot \(slot.id+1)",work:{
+                let l=try MIDILink(ep);defer{l.close()};let info=try Rig.hello(l)
+                try require(info.firmware==expected.firmware,"Device changed.")
+                let current=try l.lumen(2,[UInt8(slot.id)])
+                try require(current.count>=11 && current[0]==slot.id && current[1]==slot.kind && current[2]==slot.subtype && (current[3]==1)==slot.enabled,"Slot changed; refresh.")
+                _ = try l.lumen(19,[UInt8(slot.id),slot.enabled ? 0:1])
+                let after=try Rig.read(l,info)
+                try require(after.slots[slot.id].enabled != slot.enabled,"Bypass readback differs.")
+                return after
+            },success:{s in self.snapshot=s;self.params=[];self.selectedSlot=nil;self.note("Bypass changed and read back.")})
+        }catch{note(error.localizedDescription)}
+    }
+    func loadPreset(){guard let spec=spec,(0..<spec.presets).contains(selectedPreset) else{return};lumenAction("Load preset",op:21,args:[UInt8(selectedPreset)])}
+    func recallScene(){guard let spec=spec,(0..<spec.scenes).contains(selectedScene) else{return};lumenAction("Recall scene",op:23,args:[UInt8(selectedScene)])}
+    func savePreset(){
+        guard let spec=spec,(0..<spec.presets).contains(selectedPreset), saveName.utf8.count<=15,saveName.utf8.allSatisfy({(32...126).contains($0)}) else{note("Use at most 15 printable ASCII characters.");return}
+        lumenAction("Save preset",op:22,args:[UInt8(selectedPreset)]+Array(saveName.utf8))
+    }
+    func readPresets(){
+        do {let ep=try live();guard let info=spec else{return}
+            run("Read preset names",work:{
+                let l=try MIDILink(ep);defer{l.close()};let i=try Rig.hello(l)
+                try require(i.firmware==info.firmware && i.presets==info.presets,"Device changed.")
+                return try (0..<info.presets).map {index in
+                    let r=try l.lumen(6,[UInt8(index)])
+                    try require(r.count>=2 && r[0]==index && r[1]<=1,"Wrong preset reply.")
+                    return Preset(id:index,used:r[1]==1,name:Wire.text(Array(r.dropFirst(2))))
+                }
+            },success:{self.presets=$0;self.note("Preset catalog loaded.")})
+        }catch{note(error.localizedDescription)}
+    }
+    func selectFile(_ title:String)->URL? {
+        let p=NSOpenPanel();p.title=title;p.canChooseDirectories=false;p.allowsMultipleSelection=false
+        return p.runModal() == .OK ? p.url:nil
+    }
+    func chooseFolder(_ title:String)->URL?{
+        let p=NSOpenPanel();p.title=title;p.canChooseDirectories=true;p.canChooseFiles=false;p.canCreateDirectories=true;p.allowsMultipleSelection=false
+        return p.runModal() == .OK ? p.url:nil
+    }
+    func selectStock(){
+        guard let u=selectFile("Choose original Tank Pro v040 FWSC") else{return}
+        stockFile=u;stockOK=false;report=nil;reportText=""
+        run("Verify archived stock FWSC",work:{try TankProPhysical.stock(readLocal(u,max:2_000_000))},success:{_ in self.stockOK=true;self.note("Exact stock v040 firmware validated.")})
+    }
+    func selectLoader(){
+        guard let u=selectFile("Choose reviewed wl83loader.bin") else{return}
+        loaderFile=u;loaderOK=false
+        run("Verify RAM loader",work:{
+            let d=try readLocal(u,max:40_000);try require(d.count==TankProPhysical.loaderSize && digest(d)==TankProPhysical.loaderSHA,"Wrong loader SHA-256.")
+            return true
+        },success:{_ in self.loaderOK=true;self.note("Reviewed RAM loader SHA-256 matches.")})
+    }
+    func inspectImage(){
+        guard let u=selectFile("Choose Lumen raw PRCT .bin or .prct") else{return}
+        imageFile=u;report=nil;reportText=""
+        let stock=stockOK ? stockFile:nil
+        run("Inspect PRCT",work:{
+            let d=try readLocal(u,max:2_000_000)
+            let ref:Data?
+            if let f=stock{ref=try TankProPhysical.stock(readLocal(f,max:2_000_000)).primary}else{ref=nil}
+            return try PRCT.inspect(d,reference:ref)
+        },success:{self.report=$0;self.reportText=$0.description;self.note("PRCT validation passed; firmware writing unavailable.")})
+    }
+    func enterROM(){
+        do{
+            let ep=try live();try require(mode=="TANK PRO_040" && stockOK && loaderOK,"Only identified stock v040 with verified stock and loader can enter ROM.")
+            guard let s=stockFile,let b=loaderFile else{return}
+            run("Request ROM entry; no flash write",work:{
+                let stock=try TankProPhysical.stock(readLocal(s,max:2_000_000))
+                _=try TankProPhysical.image(readLocal(b,max:40_000),config:stock.config)
+                let l=try MIDILink(ep);defer{l.close()}
+                try require(try l.stockIdentity()=="TANK PRO_040","Stock identity changed.")
+                try require(usbCount(0x4c4a,0x2942)==0 && usbCount(0x3654,0x7756)==1,"Unexpected USB device count.")
+                try l.send(Wire.recovery)
+                for _ in 0..<80 {
+                    if usbCount(0x4c4a,0x2942)==1 && usbCount(0x3654,0x7756)==0{return true}
+                    Thread.sleep(forTimeInterval:0.25)
+                }
+                throw StudioError.message("ROM was not observed within 20 seconds. Do not retry blindly; power cycle and identify.")
+            },success:{_ in self.invalidate();self.refreshUSB();self.mode="WL83 ROM";self.note("ROM observed at 4C4A:2942. Do not format the USB disk.")})
+        }catch{note(error.localizedDescription)}
+    }
+    func logicalBackup(){
+        do{let ep=try live(),id=mode
+            try require(["TANK PRO_040","TANK PRO_038"].contains(id),"Stock identity required.")
+            guard let parent=chooseFolder("Select parent for private logical backup") else{return}
+            run("Read stock presets and settings twice",work:{
+                let l=try MIDILink(ep);defer{l.close()}
+                try require(try l.stockIdentity()==id,"Device changed.")
+                let regions:[(String,Int,Int)]=[("presets",0,46560),("settings",0x20000000,238),("preset-names",0x70200000,2040)]
+                var first=[String:Data](),second=[String:Data]()
+                for r in regions {first[r.0]=try l.region(4,r.1,r.2)}
+                for r in regions {second[r.0]=try l.region(4,r.1,r.2)}
+                try require(first==second,"Logical reads differ; no verified backup.")
+                try require(try l.stockIdentity()==id,"Identity changed after capture.")
+                let dir=parent.appendingPathComponent("Tank-Pro-logical-"+UUID().uuidString)
+                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+                var manifest=[String:String]()
+                for (n,d) in first {let f=dir.appendingPathComponent(n+".bin");try d.write(to:f,options:.withoutOverwriting);try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:f.path);try require(try Data(contentsOf:f)==d,"Backup disk verification failed.");manifest[n+".bin"]=digest(d)}
+                let info:[String:Any]=["identity":id,"kind":"logical-stock-preset-backup","matches":true,"physicalNOR":false,"sha256":manifest]
+                try JSONSerialization.data(withJSONObject:info,options:[.prettyPrinted,.sortedKeys]).write(to:dir.appendingPathComponent("manifest.json"),options:.withoutOverwriting)
+                return dir
+            },success:{self.note("Logical dual-read backup saved: "+$0.lastPathComponent);NSWorkspace.shared.activateFileViewerSelecting([$0])})
+        }catch{note(error.localizedDescription)}
+    }
+    func physicalBackup(){
+        refreshUSB()
+        guard rom==1,normal==0,stockOK,loaderOK,let s=stockFile,let b=loaderFile else{note("Require exactly one ROM, verified stock FWSC and reviewed loader.");return}
+        guard let parent=chooseFolder("Choose parent for private physical NOR backup") else{return}
+        let dir=parent.appendingPathComponent("Tank-Pro-NOR-"+UUID().uuidString)
+        do{try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])}catch{note(error.localizedDescription);return}
+        let helper=Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/PocketTankProBackup")
+        backupFolder=dir;backupVerified=false
+        run("Administrator NOR read · two 8 MiB passes",work:{
+            try require(FileManager.default.isExecutableFile(atPath:helper.path),"Native ROM helper not installed.")
+            func quote(_ s:String)->String {"'"+s.replacingOccurrences(of:"'",with:"'\\''")+"'"}
+            let command=([helper.path,"--tank-pro-dump","--output",dir.path,"--loader",b.path,"--stock",s.path].map(quote)).joined(separator:" ")
+            let escaped=command.replacingOccurrences(of:"\\",with:"\\\\").replacingOccurrences(of:"\"",with:"\\\"")
+            let proc=Process(),out=Pipe(),err=Pipe()
+            proc.executableURL=URL(fileURLWithPath:"/usr/bin/osascript");proc.arguments=["-e","do shell script \""+escaped+"\" with administrator privileges"]
+            proc.standardOutput=out;proc.standardError=err
+            try proc.run()
+            let data=out.fileHandleForReading.readDataToEndOfFile()
+            let errors=err.fileHandleForReading.readDataToEndOfFile();proc.waitUntilExit()
+            guard proc.terminationStatus==0 else{throw StudioError.message("Administrator helper did not complete: "+String(decoding:errors.suffix(1600),as:UTF8.self))}
+            let lines=String(decoding:data,as:UTF8.self).split(separator:"\n")
+            guard let last=lines.last,let obj=try? JSONSerialization.jsonObject(with:Data(last.utf8)) as? [String:Any],obj["event"] as? String=="helper_exit",obj["status"] as? Int==0 else{throw StudioError.message("Helper did not confirm success. Inspect backup folder; no verified backup.")}
+            return try TankProPhysical.verifyFolder(dir)
+        },success:{hash in self.backupVerified=true;self.refreshUSB();self.note("Verified two identical 8 MiB NOR captures. SHA-256 "+hash);NSWorkspace.shared.activateFileViewerSelecting([dir])})
+    }
+    func verifyBackup(){
+        guard let dir=chooseFolder("Select existing Tank Pro physical backup folder") else{return}
+        backupFolder=dir;backupVerified=false
+        run("Verify physical backup",work:{try TankProPhysical.verifyFolder(dir)},success:{hash in self.backupVerified=true;self.note("Verified backup SHA-256 "+hash)})
+    }
+}
