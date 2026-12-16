@@ -1,7 +1,7 @@
 name: Tank Studio arm64 (Intel build host)
 on:
   push:
-    branches: [tank-studio-macos]
+    branches: [main]
     paths:
       - 'TankStudio/**'
       - '.github/workflows/tank-studio.yml'
