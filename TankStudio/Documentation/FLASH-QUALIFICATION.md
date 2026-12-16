@@ -1,12 +1,12 @@
 # Tank Pro WL83 flashing qualification
 
-Status: **OFFLINE CODE REVIEW COMPLETE; PHYSICAL WRITE NOT QUALIFIED; LIVE FLASHING LOCKED**.
+Status: **OFFLINE CODE REVIEW COMPLETE; PHYSICAL WRITE NOT QUALIFIED; DEFAULT BUILD WRITE-LOCKED; EXPERIMENTAL BUILD OPT-IN AVAILABLE**.
 
 Reviewed on 2026-12-16 after merge of `tank-studio-macos` into `main`.
 
 ## Verified source-level controls
 
-- `Recovery/PRCTInstall.swift`: `hardwareWritesEnabled=false`; strict GigaDevice JEDEC `0xc84017` / 8 MiB, two matching nonblank physical NOR reads, exact stock primary and boot config, image SHA and protected-tail checks, changed sectors restricted to application region, durable verified backups required before mutation, read-before-erase, blank readback, program readback, two final full NOR reads and SHA checks.
+- `Recovery/PRCTInstall.swift`: `hardwareWritesEnabled=false` by default, `true` only with the compile-time `TANK_STUDIO_EXPERIMENTAL_FLASH` flag; strict GigaDevice JEDEC `0xc84017` / 8 MiB, two matching nonblank physical NOR reads, exact stock primary and boot config, image SHA and protected-tail checks, changed sectors restricted to application region, durable verified backups required before mutation, read-before-erase, blank readback, program readback, two final full NOR reads and SHA checks.
 - `Recovery/TankProPhysical.swift`: writer-specific RAM loader profile, command allowlist, sector authorization and payload matching; `mutationStarted` and `mutationFinished` track incomplete transactions; reset blocked after incomplete mutation.
 - `Recovery/main.swift`: helper checks privileged arguments, fresh captures and backup readback; on incomplete mutation emits keep-powered diagnostic and avoids USB reattachment.
 - `Sources/RecoveryAuthorization.swift`: validates privileged invocation and bundle integrity, requires administrator authorization.
@@ -29,3 +29,14 @@ User-supplied `TankPro-Lumen-v0.1.3.bin`: 1,294,336 bytes, SHA-256 `2db8dc8f01e4
 ## Release decision
 
 **NO-GO** for enabling `hardwareWritesEnabled` or offering live installation. The existing code is a candidate implementation, not hardware-qualified. Only flip the gate after independent evidence for all physical gates, with review of error handling and tested restoration. Do not publish raw physical NOR dumps or device identifiers.
+
+## Experimental build for supervised qualification (not a release)
+
+The standard GitHub Actions artifact remains **read-only**. On a Mac with Xcode command line tools, a deliberate local build can enable the existing guarded physical installer in **both the app and its privileged helper**:
+
+```bash
+cd TankStudio
+TANK_STUDIO_EXPERIMENTAL_FLASH=I_ACCEPT_HARDWARE_RISK bash build.sh
+```
+
+This produces a **dangerous experimental** application. It does **not** make WL83 erase/program or independent ROM re-entry qualified. It preserves fresh stock matching, exact image SHA and protected-tail checks, two durable NOR backups, dry-run-before-install SHA, one-shot sector authorization, per-sector readback, dual full-flash verification, administrator authorization and critical confirmation. Before testing any write, establish independent cold-power ROM recovery and a verified restoration path; avoid using the only working pedal as a first destructive test target. If any mutation fails, keep ROM powered and do not reset/disconnect until recovery is planned. The user must choose to accept this risk; no flashing was executed by this code change.
