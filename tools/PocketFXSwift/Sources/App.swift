@@ -463,10 +463,43 @@ final class Model: ObservableObject {
         }
     }
 
-    func requestTankProPhysical() {
+    func requestTankProRestore() {
+        guard !busy else{return}
+        let panel=NSOpenPanel();panel.title="Choose same-unit Tank Pro restore target";panel.canChooseDirectories=true;panel.canChooseFiles=false
+        panel.allowsMultipleSelection=false
+        panel.message="Select the original verified GigaDevice physical backup folder, not a single BIN or FWSC. Do not select a backup from another pedal."
+        guard panel.runModal() == .OK,let source=panel.url else{return}
+        do{_=try TankProNORRestore.load(source)}catch{fail(error);return}
+        let alert=NSAlert();alert.messageText="Restore Physical NOR — dry run"
+        alert.informativeText=TankProNORRestore.lockReason+"\n\nOnly use a backup from this exact physical pedal. A fresh comparison saves two read-only full captures before producing a sector plan. Alternatively compare two existing verified folders offline."
+        alert.addButton(withTitle:"Fresh Dual Read")
+        alert.addButton(withTitle:"Compare Existing Folders")
+        alert.addButton(withTitle:"Cancel")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:requestTankProPhysical(restoreTarget:source)
+        case .alertSecondButtonReturn:
+            let current=NSOpenPanel();current.title="Choose current verified NOR backup";current.canChooseDirectories=true;current.canChooseFiles=false;current.allowsMultipleSelection=false
+            guard current.runModal() == .OK,let existing=current.url else{return}
+            let output=NSSavePanel();output.title="Save offline sector comparison";output.nameFieldStringValue="restore-plan.json";output.directoryURL=FileManager.default.homeDirectoryForCurrentUser
+            guard output.runModal() == .OK,let report=output.url else{return}
+            busy=true;fraction=nil;status="Comparing complete NOR backups offline…"
+            work.async {
+                do {
+                    let plan=try TankProNORRestore.plan(current:TankProNORRestore.load(existing),target:TankProNORRestore.load(source))
+                    let data=try JSONSerialization.data(withJSONObject:plan.report(fresh:false),options:[.prettyPrinted,.sortedKeys])
+                    try data.write(to:report,options:[.withoutOverwriting])
+                    DispatchQueue.main.async{self.busy=false;self.fraction=1;self.status=plan.summary;self.append("Offline restore plan: "+report.path);NSWorkspace.shared.activateFileViewerSelecting([report])}
+                }catch{DispatchQueue.main.async{self.fail(error)}}
+            }
+        default:break
+        }
+    }
+
+    func requestTankProPhysical(restoreTarget:URL?=nil) {
         guard !busy else{return}
         let alert=NSAlert();alert.messageText="Back up Tank Pro physical NOR (8 MiB)?"
         alert.informativeText="This is a new, experimental macOS ROM reader, not the Tank B/G helper. Connect only your Tank Pro and enter the WL83 USB ROM bootloader (4C4A:2942) separately. Stock v040 has no verified automatic ROM-entry path. Pocket Updater does not send a mode-switch or install a probe. If you have not entered ROM, stop here; do not flash a probe just to obtain an untouched stock backup.\n\nYou will select the exact reviewed wl83loader.bin and original v040 stock FWSC. The stock file supplies only the compiled configuration; nothing is flashed. A patched, verified reader is uploaded to volatile RAM and reads the 8 MiB NOR twice (EF4017 Winbond or C84017 GigaDevice). Administrator access is required for raw USB. Ignore any macOS disk-initialization prompt. Keep power connected. No erase, program or restore. If a probe was already installed, its bytes will be in the dump."
+        if restoreTarget != nil {alert.messageText="Fresh dual-read restore comparison (no writes)?";alert.informativeText += "\n\nStrict GigaDevice C84017 only. Both captures will be retained and compared against the selected backup. Physical writing is locked."}
         alert.addButton(withTitle:"Continue — Already in ROM")
         alert.addButton(withTitle:"Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else{return}
@@ -501,7 +534,9 @@ final class Model: ObservableObject {
             do {
                 if let t=self.transport,!t.ports().isEmpty {throw FXError("Disconnect other USB MIDI hardware and ensure the Tank Pro is already in ROM mode, not normal MIDI.")}
                 let runner=try BackupRunner()
-                try runner.run(["--tank-pro-dump","--output",folder.path,"--loader",loader.path,"--stock",stock.path],administrator:true){object in
+                var arguments=[restoreTarget == nil ? "--tank-pro-dump":"--tank-pro-restore-plan","--output",folder.path,"--loader",loader.path,"--stock",stock.path]
+                if let source=restoreTarget {arguments += ["--source",source.path]}
+                try runner.run(arguments,administrator:true){object in
                     if object["event"] as? String=="progress" {
                         let message=object["message"] as? String ?? "Reading Tank Pro NOR…", progress=object["fraction"] as? Double
                         DispatchQueue.main.async{self.status=message;self.fraction=progress}
@@ -511,9 +546,16 @@ final class Model: ObservableObject {
                     }
                 }
                 let digest=try TankProPhysical.verifyFolder(folder)
+                var planSummary:String?=nil
+                if restoreTarget != nil {
+                    let data=try TankProPhysical.readFile(folder.appendingPathComponent("restore-plan.json"),maximum:262144)
+                    guard let obj=try JSONSerialization.jsonObject(with:data) as? [String:Any],let summary=obj["summary"] as? String else{throw FXError("Missing restore plan.")}
+                    planSummary=summary
+                }
+                let resultSummary=planSummary
                 DispatchQueue.main.async {
                     self.busy=false;self.fraction=1;AppDelegate.updating=false;self.tankProPhysicalFolder=folder
-                    self.status="Two matching 8 MiB physical NOR reads verified. Scan to check the pedal restarted."
+                    self.status=resultSummary ?? "Two matching 8 MiB physical NOR reads verified. Scan to check the pedal restarted."
                     self.append("Tank Pro physical flash SHA-256 "+digest+" · "+folder.path)
                     NSWorkspace.shared.open(folder)
                 }
@@ -1260,11 +1302,13 @@ struct ContentView: View {
         VStack(alignment:.leading,spacing:9) {
                 Divider()
                 Text("Physical NOR · WL83 ROM (8 MiB)").font(pocketFont(13,"SemiBold"))
-                Text("Requires the pedal already in ROM 4C4A:2942, the reviewed vendor wl83loader.bin, and your archived stock v040 FWSC. Supports EF4017 Winbond and C84017 GigaDevice NOR. Administrator USB capture; two independent full raw reads. No automatic ROM entry, NAND backup, flash write or restore.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                Text("Requires the pedal already in ROM 4C4A:2942, the reviewed vendor wl83loader.bin, and your archived stock v040 FWSC. Supports EF4017 Winbond and C84017 GigaDevice NOR. Administrator USB capture; two independent full raw reads. No automatic ROM entry or NAND backup. Restore dry run supports only GigaDevice C84017; live writes are locked.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
                 HStack {
                     Button("Back Up Physical NOR…"){model.requestTankProPhysical()}.buttonStyle(.borderedProminent).disabled(model.busy)
                     Button("Verify Physical Backup…"){model.verifyTankProPhysical()}.disabled(model.busy)
                 }
+                Button("Restore Physical NOR…"){model.requestTankProRestore()}.disabled(model.busy)
+                Text("Dry run only · sector comparison and fresh backup; physical writes locked.").font(pocketFont(11)).foregroundColor(.secondary)
                 if let folder=model.tankProPhysicalFolder {Button("Show Physical Backup in Finder"){NSWorkspace.shared.open(folder)}}
         }
     }

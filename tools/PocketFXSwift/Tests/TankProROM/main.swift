@@ -141,3 +141,92 @@ meta["jedec"]="c84017";try JSONSerialization.data(withJSONObject:meta).write(to:
 var changed=flash;changed[0]^=1;try changed.write(to:folder.appendingPathComponent("flash-2.bin"))
 reject{_=try p.verifyFolder(folder)}
 print("PASS: Tank Pro WL83 stock config, MengLi transform, exact RAM patches, full 8 MiB dual-read simulation, write denylist and manifest verification.")
+
+
+// Differential restoration is exercised only against an in-memory NOR transport.
+// The live WL83 reader retains its independent erase/program/OTP denylist.
+let r=TankProNORRestore.self
+check(!r.hardwareWritesEnabled,"live writes must remain locked")
+reject{try r.requireHardwareWrite()}
+let source=Data(boot)+Data(repeating:0xff,count:p.size-boot.count)
+var desired=source
+for address in [0x5000,0x66000,0xa4000] {desired[address]=0x42}
+let orig=try r.verifiedPair(source,source,deviceID:r.jedec,config:config)
+let target=try r.verifiedPair(desired,desired,deviceID:r.jedec,config:config)
+let diff=try r.plan(current:orig,target:target)
+check(diff.changed == [0x5000,0x66000,0xa4000] && diff.blocked.isEmpty,"exact differential plan")
+check(try r.plan(current:orig,target:orig).changed.isEmpty,"identical plan")
+for address in [0,0x4000,0x13c000,0x200000,0x203000,0x7ff000] {
+    check(!r.writable(address),"protected region must not be writable")
+}
+check(!r.writable(-4096) && !r.writable(0x5001) && !r.writable(p.size),"out-of-bounds or unaligned")
+reject{_=try r.verifiedPair(source,desired,deviceID:r.jedec)}
+reject{_=try r.verifiedPair(source,source,deviceID:0xef4017)}
+reject{_=try r.verifiedPair(Data(source.dropLast()),Data(source.dropLast()),deviceID:r.jedec)}
+final class FakeRestore:TankProRestoreIO {
+    var restoreJEDEC=0xc84017,restoreCapacity=TankProPhysical.size
+    var image:Data,erased=[Int](),programmed=[Int](),reads=0,authorized=false
+    var corruptErase=false,corruptProgram=false,corruptFinal=false,corruptSecond=false
+    init(_ image:Data){self.image=image}
+    func readSector(_ address:Int)throws->Data {
+        reads += 1
+        var b=Data(image[address..<address+TankProPhysical.chunk])
+        if corruptSecond && reads==2049 {b[0]^=1}
+        if corruptFinal && programmed.count==3 && address==0 {b[0]^=1}
+        return b
+    }
+    func authorize(_ plan:TankProNORRestore.Plan,target:TankProNORRestore.Snapshot)throws {
+        authorized=true
+        check(plan.blocked.isEmpty,"authorization with protected changes")
+    }
+    func eraseSector(_ address:Int)throws {
+        check(authorized && r.writable(address),"invalid sector erase")
+        erased.append(address)
+        image.replaceSubrange(address..<address+p.chunk,with:Data(repeating:0xff,count:p.chunk))
+        if corruptErase {image[address]=0}
+    }
+    func programSector(_ address:Int,bytes:Data)throws {
+        check(authorized && erased.last==address && bytes.count==p.chunk,"program without erase")
+        let old=image[address..<address+p.chunk]
+        check(zip(old,bytes).allSatisfy{($0.0 & $0.1) == $0.1},"invalid NOR 0->1 programming")
+        programmed.append(address);image.replaceSubrange(address..<address+p.chunk,with:bytes)
+        if corruptProgram {image[address]^=1}
+    }
+}
+func persisted(_ a:Data,_ b:Data,_ plan:TankProNORRestore.Plan)throws->String {
+    check(a==source && b==source,"fresh rollback not both saved before writes")
+    return p.sha(a)
+}
+let good=FakeRestore(source)
+_ = try r.execute(good,target:target,stockConfig:config,persist:persisted,willWrite:{_ in check(good.authorized,"write before authorization")})
+check(good.image==desired && good.erased==diff.changed && good.programmed==diff.changed,"differential restoration and full verification")
+let same=FakeRestore(source)
+_ = try r.execute(same,target:orig,stockConfig:config,persist:persisted)
+check(same.erased.isEmpty && same.programmed.isEmpty && !same.authorized,"no-op must not authorize")
+let wrongChip=FakeRestore(source);wrongChip.restoreJEDEC=0xef4017
+reject{_=try r.execute(wrongChip,target:target,stockConfig:config,persist:persisted)}
+check(wrongChip.reads==0 && wrongChip.erased.isEmpty,"wrong JEDEC blocked before reads")
+let wrongCapacity=FakeRestore(source);wrongCapacity.restoreCapacity=0x1000000
+reject{_=try r.execute(wrongCapacity,target:target,stockConfig:config,persist:persisted)}
+check(wrongCapacity.reads==0,"wrong capacity blocked before reads")
+var protected=desired;protected[0x7ff000]=0x12
+let badTarget=try r.verifiedPair(protected,protected,deviceID:r.jedec,config:config)
+let blocked=FakeRestore(source)
+reject{_=try r.execute(blocked,target:badTarget,stockConfig:config,persist:persisted)}
+check(blocked.erased.isEmpty && !blocked.authorized,"protected difference blocks all writes")
+let noBackup=FakeRestore(source)
+reject{_=try r.execute(noBackup,target:target,stockConfig:config,persist:{_,_,_ in "bad"})}
+check(!noBackup.authorized && noBackup.erased.isEmpty,"rollback verification precedes authorization")
+let mismatched=FakeRestore(source);mismatched.corruptSecond=true
+reject{_=try r.execute(mismatched,target:target,stockConfig:config,persist:persisted)}
+check(!mismatched.authorized && mismatched.erased.isEmpty,"dual-read mismatch stops writes")
+let eraseError=FakeRestore(source);eraseError.corruptErase=true
+reject{_=try r.execute(eraseError,target:target,stockConfig:config,persist:persisted)}
+check(eraseError.erased==[0x5000] && eraseError.programmed.isEmpty,"erase readback stops immediately")
+let programError=FakeRestore(source);programError.corruptProgram=true
+reject{_=try r.execute(programError,target:target,stockConfig:config,persist:persisted)}
+check(programError.erased==[0x5000] && programError.programmed==[0x5000],"program readback stops immediately")
+let finalError=FakeRestore(source);finalError.corruptFinal=true
+reject{_=try r.execute(finalError,target:target,stockConfig:config,persist:persisted)}
+check(finalError.erased==diff.changed,"full final verification detects corruption outside changed sectors")
+print("PASS: Tank Pro differential restore planner, strict geometry, protected regions, persistence gate, immediate and full readback simulation; no live writes.")

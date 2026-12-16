@@ -262,8 +262,9 @@ struct BackupRunner {
     let tankProNative: URL
 
     static func validateAdministratorArguments(_ arguments: [String]) throws {
-        if arguments.first=="--tank-pro-dump" {
-            guard arguments.count==7,arguments[1]=="--output",arguments[3]=="--loader",arguments[5]=="--stock",
+        if ["--tank-pro-dump","--tank-pro-restore-plan"].contains(arguments.first ?? "") {
+            let planning=arguments.first=="--tank-pro-restore-plan"
+            guard arguments.count==(planning ? 9:7),(!planning || (arguments[7]=="--source" && arguments[8].hasPrefix("/") && !arguments[8].utf8.contains(0))),arguments[1]=="--output",arguments[3]=="--loader",arguments[5]=="--stock",
                   [arguments[2],arguments[4],arguments[6]].allSatisfy({$0.hasPrefix("/") && !$0.utf8.contains(0)}) else {
                 throw FXError("Invalid Tank Pro read-only ROM backup authorization.")
             }
@@ -406,7 +407,7 @@ struct BackupRunner {
         if administrator || nativeUSB {
             let fm1 = arguments.first?.hasPrefix("--fm1-") == true
             if fm1 && ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 14 {throw FXError("Integrated FM-1 backup requires macOS 14 or newer.")}
-            executable = arguments.first=="--tank-pro-dump" ? tankProNative : (fm1 ? fm1Native : native)
+            executable = ["--tank-pro-dump","--tank-pro-restore-plan"].contains(arguments.first ?? "") ? tankProNative : (fm1 ? fm1Native : native)
             guard FileManager.default.isExecutableFile(atPath:executable.path) else { throw FXError("Native USB backup support is missing. Reinstall this app.") }
             helperArguments = arguments
         } else {

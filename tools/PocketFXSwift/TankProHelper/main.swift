@@ -57,7 +57,9 @@ let p=TankProPhysical.self
 var diagnostic:(URL,(uid_t,gid_t))?
 do {
     let args=Array(CommandLine.arguments.dropFirst())
-    guard args.count==7,args[0]=="--tank-pro-dump",args[1]=="--output",args[3]=="--loader",args[5]=="--stock",
+    let planning=args.first=="--tank-pro-restore-plan"
+    guard args.count==(planning ? 9:7), (planning || args.first=="--tank-pro-dump"),args[1]=="--output",args[3]=="--loader",args[5]=="--stock",
+          (!planning || (args[7]=="--source" && args[8].hasPrefix("/") && !args[8].utf8.contains(0))),
           [args[2],args[4],args[6]].allSatisfy({$0.hasPrefix("/") && !$0.utf8.contains(0)}),
           geteuid()==0 else{throw FXError("Tank Pro physical backup requires explicit administrator authorization, output folder, exact WL83 loader and stock v040 FWSC.")}
     let folder=URL(fileURLWithPath:args[2],isDirectory:true),owner=try folderOwner(folder)
@@ -65,6 +67,14 @@ do {
     // All user files are read through bounded, O_NOFOLLOW file descriptors and exact SHA pins.
     let stock=try p.stock(p.readFile(URL(fileURLWithPath:args[6]),exact:p.stockSize,maximum:p.stockSize))
     let loader=try p.readFile(URL(fileURLWithPath:args[4]),exact:p.loaderSize,maximum:p.loaderSize)
+    let restoreTarget:TankProNORRestore.Snapshot?
+    if planning {
+        let source=URL(fileURLWithPath:args[8],isDirectory:true)
+        guard source.standardizedFileURL != folder.standardizedFileURL else{throw FXError("Source and fresh backup folders must differ.")}
+        let target=try TankProNORRestore.load(source)
+        guard try p.bootConfig(Array(target.bytes.prefix(0x5000)))==stock.config else{throw FXError("Selected backup boot configuration differs from reviewed stock.")}
+        restoreTarget=target
+    }else{restoreTarget=nil}
     let image=try p.image(loader,config:stock.config)
     emit("progress",["message":"Validated stock FWSC and pinned WL83 RAM loader. Waiting for USB ROM…","fraction":0.0])
     let executable=URL(fileURLWithPath:CommandLine.arguments[0])
@@ -82,6 +92,7 @@ do {
             }
         }
         try reader.start(image){emit("progress",["message":$0,"fraction":0.0])}
+        if planning && reader.jedec != TankProNORRestore.jedec {throw FXError("Restore planning requires GigaDevice C84017 / 8 MiB, before flash reads.")}
         buffer=reader.buffer
         capturedJEDEC=String(format:"%06x",reader.jedec)
         for pass in 1...2 {
@@ -116,6 +127,12 @@ do {
     try save(Data("Private verified Tank Pro NOR backup. Contains the firmware actually installed at the time of capture (including any boot-entry probe if installed). No restoration support; not Tank B/G compatible. Keep an offline copy. Looper NAND is not included.\n".utf8),to:folder.appendingPathComponent("KEEP THIS FOLDER.txt"),owner:owner)
     try save(JSONSerialization.data(withJSONObject:meta,options:[.prettyPrinted,.sortedKeys]),to:folder.appendingPathComponent("tank-pro-physical.json"),owner:owner)
     guard try p.verifyFolder(folder)==hash else{throw FXError("Local verification failed.")}
+    if let target=restoreTarget {
+        let fresh=try TankProNORRestore.load(folder)
+        let plan=try TankProNORRestore.plan(current:fresh,target:target)
+        try save(JSONSerialization.data(withJSONObject:plan.report(fresh:true),options:[.prettyPrinted,.sortedKeys]),to:folder.appendingPathComponent("restore-plan.json"),owner:owner)
+        emit("restore_plan",["message":plan.summary,"changed":plan.changed.count,"blocked":plan.blocked.count])
+    }
     emit("complete",["folder":folder.path,"sha256":hash,"flash_size":p.size,"stock_primary_matches":matchesStock,"reset_requested":resetRequested])
     emit("helper_exit",["status":0])
 } catch {

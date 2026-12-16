@@ -4,7 +4,7 @@
 
 Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
-**Current version: 0.3.47 (experimental Tank Pro physical NOR backup, GigaDevice support).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
+**Current version: 0.3.48 (experimental Tank Pro NOR restore planning; physical writes locked).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
 
 ## Features
 
@@ -125,6 +125,18 @@ A Tank Pro equipped with GigaDevice GD25Q64ESIG NOR booted the experimental v040
 
 **Return to stock (2026-12-16):** After the verified BOOT2PROBE physical capture, the owner reinstalled the original `TANK PRO_v040.fwsc` using M-UPGRADE v3.11.1211 on macOS, with the I+O+P same-version force mode. The updater proceeded through restart/interface detection and then displayed “Upgrade complete. Verified TANK PRO_040” with the device connected in normal mode. This is a successful vendor firmware rollback to v040 following the experimental probe, not raw physical NAND/NOR restoration, independent byte-for-byte stock readback, or a test of flash recovery from a bricked device. Tests of audio, individual presets and a post-rollback cold boot remain outstanding.
 
+
+### Tank Pro — Restore Physical NOR (experimental dry run, native Apple Silicon)
+
+Under **Backups → Tank Pro**, choose **Restore Physical NOR…**. Select the original verified backup *folder* from your own physical pedal, containing both `flash-1.bin`, `flash-2.bin` and `tank-pro-physical.json`. A standalone BIN or FWSC is not accepted. The restore planner is restricted to GD25Q64E / JEDEC C84017 / 8,388,608 bytes. Normal read-only backup still supports the previously reviewed Winbond chip.
+
+- **Compare Existing Folders** requires no pedal or administrator authorization; compare two validated complete captures and save a private JSON report. Use the actual installed firmware when interpreting changes: a BOOT2PROBE dump is not a stock dump.
+- **Fresh Dual Read** starts only when the pedal already enumerates as WL83 ROM (4C4A:2942). Select the pinned vendor loader and exact stock v040 FWSC, then authorize the unchanged fully patched read-only helper. Two independent complete reads are saved, verified, and compared to the selected target. The fresh backup directory contains `restore-plan.json` with current/target SHA-256, changed and protected 4 KiB sector addresses, and whether a fresh dual read was performed.
+- Compare all 2,048 sectors. A difference in any protected sector blocks the entire restoration, not just that sector. Conservative allowlist: aligned sectors within `0x005000–0x13bfff` or `0x204000–0x7fefff` only. All other sectors are read-only, including bootloader/config, intervening device-specific system regions and the final chip-key sector. This is a conservative v040 layout assumption pending independent recovery and write qualification; no unique-device identity is proven by the ROM.
+- The Swift transaction engine is exercised using a simulated NOR transport: strict JEDEC and capacity, fresh matching full reads, an independently verified saved rollback prerequisite, differential sector erase/program, blank-check after erase, immediate byte comparison after program, and two full final reads against the target. Failure stops at once; no whole-chip erase, OTP operations, blind retries or automatic rollback. No physical transport implements its erase/program interface in this build.
+- **Live erase/program is intentionally unavailable.** The current RAM loader still has all seven safety patches (including erase/program and key/OTP handlers); the host's read-only command whitelist is unchanged. Before adding an actual write transport, verify an independent ROM-entry/recovery method with stock firmware and qualify the exact WL83 GigaDevice erase/program protocol on sacrificial hardware. Installing BOOT2PROBE and restoring via the vendor FWSC updater does not establish recovery from an interrupted physical erase. No preference or CLI switch unlocks live writing.
+
+Keep raw dumps and reports private. Never publish unit-specific NOR images. Native ARM64 CI rejects non-ARM64 runners and verifies the architecture of the app, helpers and libusb. Use the `tank-pro-nor-restore` development branch, not main, until build and hardware qualification.
 
 ### Tank Pro — 8 MiB physical NOR backup (experimental, macOS)
 
