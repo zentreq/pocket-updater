@@ -11,18 +11,37 @@ permissions:
 jobs:
   cross-build:
     runs-on: macos-15-intel
-    timeout-minutes: 20
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [standard, experimental]
+    name: Build ${{ matrix.variant }} arm64
+    env:
+      TANK_STUDIO_EXPERIMENTAL_FLASH: ${{ matrix.variant == 'experimental' && 'I_ACCEPT_HARDWARE_RISK' || '' }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - name: Build and verify
         working-directory: TankStudio
         run: bash build.sh
+      - name: Mark experimental artifact
+        if: matrix.variant == 'experimental'
+        run: |
+          cat > TankStudio/build/EXPERIMENTAL-FLASHING-WARNING.txt <<'EOF'
+          EXPERIMENTAL HARDWARE-WRITE BUILD — NOT QUALIFIED
+          This build enables real NOR erase/program on a Tank Pro.
+          A failure can render the pedal unbootable.
+          Before flashing, independently verify cold-power WL83 ROM recovery
+          and a viable restore path. Keep the pedal powered after a failed write.
+          The standard artifact is read-only. Do not treat CI as hardware testing.
+          EOF
       - name: Upload compiled arm64 application
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Tank-Studio-0.5-arm64
+          name: Tank-Studio-0.5-arm64-${{ matrix.variant }}
           path: |
             TankStudio/build/Tank-Studio-0.5-arm64.zip
             TankStudio/build/Tank-Studio-0.5-arm64.zip.sha256
+            TankStudio/build/EXPERIMENTAL-FLASHING-WARNING.txt
           if-no-files-found: error
           retention-days: 30
