@@ -276,9 +276,8 @@ import SwiftUI
         refreshUSB()
         guard rom==1,normal==0,stockOK,loaderOK,let s=stockFile,let b=loaderFile,
               let img=imageFile,let r=report,r.stockCompatible else{note("Require one WL83 ROM, verified stock, loader and compatible PRCT.");return}
-        let approvedBefore=prctPlanBefore
         if install {
-            guard PRCTInstaller.hardwareWritesEnabled,let _=approvedBefore else{note(PRCTInstaller.lockReason);return}
+            guard PRCTInstaller.hardwareWritesEnabled else{note(PRCTInstaller.lockReason);return}
             let alert=NSAlert();alert.messageText="Experimental PRCT installation"
             alert.informativeText="This erases and programs application sectors. A failure can brick your pedal. Confirm you have independently entered WL83 ROM from power-on (without MIDI or BOOT2PROBE), on this exact unit, and can do so again. Keep power connected. The NAND is not backed up."
             alert.alertStyle = .critical
@@ -289,7 +288,7 @@ import SwiftUI
         backupFolder=dir;backupVerified=false;prctPlanBefore=nil;prctPlanText=""
         run(install ? "PRCT installation · do not disconnect":"Authorise read-only PRCT dry run",work:{
             var args=[install ? "--tank-pro-install-prct":"--tank-pro-prct-plan","--output",dir.path,"--loader",b.path,"--stock",s.path,"--image",img.path,"--sha256",r.sha]
-            if install {args += ["--expected-before",approvedBefore!,"--confirm-independent-rom"]}
+            if install {args += ["--confirm-independent-rom"]}
             do {
                 try RecoveryAuthorization.run(args){object in
                     DispatchQueue.main.async{self.publishRecoveryEvent(object)}
