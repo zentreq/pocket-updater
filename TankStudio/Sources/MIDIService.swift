@@ -148,7 +148,7 @@ enum Rig {
             let declared = validHeader ? Int(r[4]) : 0
             let validSlot = validHeader && r[0] == UInt8(i) && r[3] <= 1 && declared <= 6 && r.count >= 5 + declared
             try require(validSlot,
-                        "Invalid slot reply for slot \(i): length=\(r.count), declared values=\(declared), bytes=\(r.map { String(format: \"%02X\", $0) }.joined(separator: \" \"))")
+                        "Invalid slot reply for slot \(i): length=\(r.count), declared values=\(declared), bytes=\(r.map { String(format: "%02X", $0) }.joined(separator: " "))"
             var label="Empty"
             if r[1] != 0 {
                 let m=try l.lumen(4,[r[1],r[2]])
