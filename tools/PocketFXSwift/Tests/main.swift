@@ -570,3 +570,90 @@ retained.removeAll()
 reject{_=try CubeBabyRead.capture(cube,cubeDevice,full:true,preserve:{name,data in retained[name]=data},progress:{_,_ in})}
 check(retained["bank0-1.bin"]==Data(cube.image) && retained["bank0-2.bin"]==retained["bank0-1.bin"],"failed direct model cross-check retains both matching bank captures")
 print("PASS: Cube Baby AC captured frame fixtures, exact layout, user data and full dual capture, mismatch, preservation and forbidden-command gates.")
+
+
+// Tank Pro independent protocol fixture; no real hardware or private firmware.
+func proReply(_ header:[UInt8],_ data:[UInt8],command:UInt8=0x23)->[UInt8] {
+    let payload=header+data
+    let h:[UInt8]=[0,0x59,command,UInt8(truncatingIfNeeded:payload.count),UInt8(payload.count>>8),0]
+    let checksum=UInt8(truncatingIfNeeded: ~payload.reduce(0){$0+Int($1)})
+    return [0xf0]+OTA.pack(h+payload+[checksum])+[0xf7]
+}
+let proHeader=OTA.parse(try TankProRead.request(.usr,offset:0x1000,count:1024))!.payload
+check(proHeader==[5,0,0x10,0,0x70,0,4,0],"Pro USR selector and 1024-byte read")
+let proData=(0..<1024).map{UInt8(truncatingIfNeeded:$0)}
+let largeProFrame=proReply(proHeader,proData)
+check(largeProFrame.count==1190,"Pro maximal wire frame")
+let largeParsed=OTA.parse(largeProFrame)!
+check(try TankProRead.block(largeParsed,.usr,offset:0x1000,count:1024)==Data(proData),"Pro large response")
+check(OTA.parse(proReply(proHeader,proData,command:0x30))==nil,"large OTA transfer frame refused")
+var wrongCount=proHeader;wrongCount[5]=1
+check(OTA.parse(proReply(wrongCount,proData))==nil,"large wrong count refused")
+reject{_=try TankProRead.block(largeParsed,.usr,offset:0x2000,count:1024)}
+reject{_=try TankProRead.request(.usr,offset:0x2BB000,count:1)}
+reject{_=try TankProRead.request(.drumnote,offset:0,count:1025)}
+reject{_=try TankProRead.request(.presets,offset:-1,count:1)}
+reject{_=try TankProRead.request(.nam,offset:Int.max,count:1)}
+check(OTA.parse(try TankProRead.request(.drumuser,offset:0,count:1024))?.payload == [6,0,0,0,0x10,0,4,0],"Pro drumuser selector")
+check(OTA.parse(try TankProRead.request(.drumnote,offset:0,count:1024))?.payload == [6,0,0,0,0x20,0,4,0],"Pro drumnote selector")
+check(TankProRead.knownIdentity("TANK PRO_040") && TankProRead.knownIdentity("TANK PRO_038") && !TankProRead.knownIdentity("TANK PRO_036") && !TankProRead.knownIdentity("ota-TANK PRO_040") && !TankProRead.knownIdentity("TANK-Gv2_099"),"Pro exact read identities")
+check(!OTA.allowed("TANK PRO_040") && !OTA.fm1("TANK PRO_040") && !TankGBackup.original("TANK PRO_040"),"Pro excluded from other firmware writers and ROM helper")
+check(TankProStock.identity(size:1326740,sha256:"6776a69fdef4c502d9e4ce415651e648897d1872e27b7556903cb2d7733f92ec")=="TANK PRO_040","Pro archived v040 hash")
+check(TankProStock.identity(size:1314452,sha256:"fa0fce51d11eba39fad639f45e6c3f9fadc2cf728092b9fbf6d0909dab98f7c1")=="TANK PRO_036","Pro archived v036 hash")
+check(TankProStock.identity(size:1326740,sha256:"fa0fce51d11eba39fad639f45e6c3f9fadc2cf728092b9fbf6d0909dab98f7c1")==nil,"Pro mixed file/hash refused")
+final class ProFixture: DeviceTransport {
+    let port=DevicePort(source:101,destination:102,name:"TANK PRO")
+    var id="TANK PRO_040", extra=false, mismatch=false, corruptEcho=false, opens=0
+    var sent=Set<UInt8>()
+    func ports()->[DevicePort]{extra ? [port,DevicePort(source:1,destination:2,name:"Other")] : [port]}
+    func open(_ port:DevicePort)throws->DeviceLink{opens+=1;return ProLink(self,pass:opens)}
+}
+final class ProLink: DeviceLink {
+    let t:ProFixture, pass:Int
+    var q=[OTAFrame]()
+    init(_ t:ProFixture,pass:Int){self.t=t;self.pass=pass}
+    func clear(){q=[]}
+    func close(){}
+    func read(_ seconds:TimeInterval)throws->OTAFrame?{q.isEmpty ? nil : q.removeFirst()}
+    func send(_ bytes:[UInt8])throws {
+        guard let f=OTA.parse(bytes),[OTA.identity,TankProRead.command].contains(f.command) else{throw FXError("Pro fixture refuses non-read command")}
+        t.sent.insert(f.command)
+        if f.command == OTA.identity {
+            q.append(OTAFrame(command:OTA.identity,payload:Array(t.id.utf8)+[0]));return
+        }
+        guard f.payload.count==8 else{throw FXError("Pro fixture invalid read")}
+        let address=OTA.le(f.payload,1,4), n=OTA.le(f.payload,5,3)
+        guard let region=TankProRead.Region.allCases.first(where:{$0.area==f.payload[0] && address >= $0.base && address < $0.base+$0.size}) else{throw FXError("Pro fixture unknown region")}
+        let offset=address-region.base
+        _=try TankProRead.request(region,offset:offset,count:n)
+        // Blank unpopulated drumuser slots are valid; presets and USR are patterned.
+        var data=(0..<n).map {region == .drumuser ? UInt8(255) : UInt8(truncatingIfNeeded:offset+$0)}
+        if t.mismatch && pass%2==0 && region == .presets && offset==0 {data[0]^=1}
+        var echo=f.payload
+        if t.corruptEcho {echo[1]^=1}
+        q.append(OTAFrame(command:TankProRead.command,payload:echo+data))
+    }
+}
+let pro=ProFixture()
+let proDevice=Detected(port:pro.port,identity:pro.id)
+pro.extra=true
+reject{_=try TankProRead.capture(pro,proDevice,full:false,preserve:{_,_ in},progress:{_,_ in})}
+check(pro.sent.isEmpty,"Pro multi-device denied before sending");pro.extra=false
+var proFiles=[String:Data]()
+let proFull=try TankProRead.capture(pro,proDevice,full:true,preserve:{name,data in proFiles[name]=data},progress:{_,_ in})
+check(proFull.hashesNeeded==12 && proFull.savedPresetsMatchRAM==true,"Pro full manifest shape")
+for r in TankProRead.Region.allCases {
+    check(proFiles[r.name+"-1.bin"]?.count==r.size && proFiles[r.name+"-1.bin"]==proFiles[r.name+"-2.bin"],"Pro dual reads \(r.name)")
+}
+check(pro.sent==Set([OTA.identity,TankProRead.command]),"Pro sends only identity and read commands")
+proFiles.removeAll()
+let proQuick=try TankProRead.capture(pro,proDevice,full:false,preserve:{name,data in proFiles[name]=data},progress:{_,_ in})
+check(proQuick.hashesNeeded==6 && proQuick.savedPresetsMatchRAM==nil && proFiles["usr-1.bin"]==nil,"Pro quick backup excludes long regions")
+proFiles.removeAll();pro.mismatch=true
+reject{_=try TankProRead.capture(pro,proDevice,full:false,preserve:{name,data in proFiles[name]=data},progress:{_,_ in})}
+check(proFiles["presets-1.bin"] != nil && proFiles["presets-2.bin"] != nil && proFiles["presets-1.bin"] != proFiles["presets-2.bin"],"Pro mismatch retains both completed reads")
+pro.mismatch=false;pro.corruptEcho=true
+reject{_=try TankProRead.capture(pro,proDevice,full:false,preserve:{_,_ in},progress:{_,_ in})}
+pro.corruptEcho=false;pro.id="TANK-Gv2_099"
+reject{_=try TankProRead.capture(pro,proDevice,full:false,preserve:{_,_ in},progress:{_,_ in})}
+print("PASS: Tank Pro exact identities, bounded 1 KiB reads, quick/full dual-pass backups, diagnostic retention, stock hash pins and no write admission.")

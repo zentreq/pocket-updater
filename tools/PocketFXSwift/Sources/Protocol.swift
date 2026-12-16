@@ -28,7 +28,7 @@ enum OTA {
         return [0xf0] + pack(header + payload + [check]) + [0xf7]
     }
     static func parse(_ bytes: [UInt8]) -> OTAFrame? {
-        guard (10...608).contains(bytes.count), bytes.first == 0xf0, bytes.last == 0xf7 else { return nil }
+        guard (10...1190).contains(bytes.count), bytes.first == 0xf0, bytes.last == 0xf7 else { return nil }
         var raw = [UInt8](), n = 0, acc = 0
         for b in bytes.dropFirst().dropLast() {
             guard b < 128 else { return nil }; acc |= Int(b) << n; n += 7
@@ -36,6 +36,12 @@ enum OTA {
         }
         guard n < 7, acc == 0, raw.count >= 7, raw[0] == 0, raw[1] == 0x59,
               le(raw,3,3) == raw.count-7, raw.dropFirst(6).reduce(0, { $0 + Int($1) }) & 255 == 255 else { return nil }
+        // Only a bounded SINCO read reply may exceed the original OTA frame limit.
+        // Outgoing OTA requests/replies retain their existing 520-byte payload cap.
+        if bytes.count > 608 {
+            guard raw[2] == 0x23, (16...1039).contains(raw.count),
+                  (1...1024).contains(le(raw,11,3)), le(raw,11,3) == raw.count-15 else { return nil }
+        }
         return OTAFrame(command: raw[2], payload: Array(raw[6..<(raw.count-1)]))
     }
     static func le(_ b: [UInt8], _ at: Int, _ count: Int) -> Int { (0..<count).reduce(0) { $0 | (Int(b[at+$1]) << (8*$1)) } }

@@ -41,12 +41,28 @@ final class Model: ObservableObject {
     @Published var fm1Recovery: FM1Recovery?
     @Published var fm1Backup: FM1BackupEvidence?
     var canBackUpFM1:Bool { guard let d=detected else {return false};return !busy && OTA.fm1Normal(d.identity) && ports == [d.port] && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 14 }
+    @Published var tankProBackupFolder: URL?
+    @Published var tankProStockResult = ""
+    var canBackUpTankPro: Bool {
+        guard let d=detected else{return false}
+        return !busy && TankProRead.eligible(ports,d)
+    }
     @Published var cubeBackupFolder: URL?
     var canBackUpCube:Bool { guard let d=detected else{return false};return !busy && CubeBabyRead.eligible(ports,d) }
     @Published var padBackupFolder: URL?
     var canBackUpPad: Bool {
         guard !busy,let d=detected else{return false}
         return PadStockRead.eligible(ports,d)
+    }
+    func supportLabel(_ d: Detected) -> String {
+        if TankProRead.knownIdentity(d.identity) {return "Tank Pro · experimental read-only user backup"}
+        if CubeBabyRead.eligible(ports,d) {return "Cube Baby AC · experimental read-only backup"}
+        if HushResearch.isHushIdentity(d.identity) {return "HUSH-I Pro · identity only, no writes"}
+        if PadStockRead.knownIdentity(d.identity) {return "Pad · read-only backup (private port required)"}
+        if OTA.fm1(d.identity) {return "FM-1 · experimental OTA"}
+        if TankGBackup.supported(d.identity) {return "Tank v2 · backup and experimental GHR app-only install"}
+        if OTA.allowed(d.identity) {return OTA.family(d.identity)=="URM Tour FX" ? "Experimental Fame support":"Pocket AMP"}
+        return "Not supported"
     }
     @Published var backupConfirmed = false
     private let work = DispatchQueue(label:"PocketFX.MIDI",qos:.userInitiated)
@@ -64,6 +80,7 @@ final class Model: ObservableObject {
         if busy { return "An operation is in progress." }
         guard let d = detected else { return ports.isEmpty ? "No eligible USB MIDI port. Connect the device in normal USB MIDI mode, then Scan." : "Identify the connected device (Scan or Identify)." }
         guard ports == [d.port] else { return "Disconnect other MIDI hardware and scan again." }
+        if OTA.family(d.identity) == "TANK PRO" { return "Tank Pro firmware writes are not qualified. Use its read-only backup and stock file verification tools." }
         guard let p = package else { return hasFirmwareInput ? "Verify the firmware's expected SHA-256 before installing." : "Choose firmware or load a GitHub release." }
         guard p.trusted else { return "Firmware is not approved. Reopen it and verify its checksum." }
         guard p.permits(d.identity) else { return "This firmware cannot be installed from the detected identity." }
@@ -107,7 +124,7 @@ final class Model: ObservableObject {
         work.async {
             do {
                 guard let t=self.transport else { throw FXError("Scan devices first.") }; let d = try self.updater(t).detect(p)
-                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=CubeBabyRead.eligible(self.ports,d) ? "Cube Baby AC identified. Read-only backup available in Backups." : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (TankGBackup.original(d.identity) || OTA.fm1(d.identity)) ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
+                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=TankProRead.eligible(self.ports,d) ? "Tank Pro identified. Read-only user backups available in Backups." : CubeBabyRead.eligible(self.ports,d) ? "Cube Baby AC identified. Read-only backup available in Backups." : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (TankGBackup.original(d.identity) || OTA.fm1(d.identity)) ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
             } catch { DispatchQueue.main.async { self.fail(error) } }
         }
     }
@@ -442,6 +459,94 @@ final class Model: ObservableObject {
                     if entered{self.detected=nil;self.append("Tank operation stopped in ROM mode. Keep power and USB connected; do not power-cycle after a failed write. Select the same original backup and use Restore Original Application. Rollback/report: "+folder.path)}
                 }
             }
+        }
+    }
+
+    func requestTankProBackup(full: Bool) {
+        guard canBackUpTankPro,let d=detected else{return}
+        let alert=NSAlert();alert.messageText=full ? "Read Tank Pro user storage?" : "Back Up Tank Pro Presets?"
+        alert.informativeText="Connect only your Tank Pro v038/v040 by USB. Close M-EFCS, M-UPGRADE, DAWs and other MIDI tools. Save any edits on the pedal first and leave its controls untouched. This uses identity and read commands only. "+(full ? "Reads the 120 presets, active NAM, 2,796 KiB USR and all three EXT_RESERVED drum/style files twice. Allow roughly 10–15 minutes or more. This is not a physical NOR image and does not include looper NAND." : "Reads the 120 presets, active NAM model and styleuser drum patterns twice. This is not a full user-storage or firmware image.")
+        alert.addButton(withTitle:"Read Only");alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        let panel=NSSavePanel();panel.title="Save Tank Pro Backup";panel.prompt="Read and Save"
+        let date=DateFormatter();date.dateFormat="yyyyMMdd-HHmmss"
+        panel.nameFieldStringValue="Tank-Pro-"+(full ? "User-Storage-" : "Quick-")+date.string(from:Date())
+        panel.message="Choose a new private backup folder."
+        guard panel.runModal() == .OK,let folder=panel.url,canBackUpTankPro else{return}
+        guard !FileManager.default.fileExists(atPath:folder.path) else{status="Choose a new folder; existing backups are never overwritten.";return}
+        busy=true;tankProBackupFolder=nil;AppDelegate.updating=true;fraction=0;status="Starting Tank Pro read-only backup…"
+        work.async {
+            var assertion:IOPMAssertionID=0
+            let result=IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep as CFString,IOPMAssertionLevel(kIOPMAssertionLevelOn),"Pocket Updater Tank Pro read" as CFString,&assertion)
+            guard result == kIOReturnSuccess else{DispatchQueue.main.async{self.fail(FXError("Could not prevent sleep; backup not started."))};return}
+            defer{IOPMAssertionRelease(assertion)}
+            var created=false
+            do {
+                guard let t=self.transport else{throw FXError("Scan devices first.")}
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+                created=true
+                var hashes=[String:String]()
+                let capture=try TankProRead.capture(t,d,full:full,preserve:{name,data in
+                    let url=folder.appendingPathComponent(name)
+                    try data.write(to:url,options:.withoutOverwriting)
+                    guard try Data(contentsOf:url)==data else{throw FXError("Saved Tank Pro file failed readback.")}
+                    hashes[name]=self.backupHash(data)
+                }){message,fraction in
+                    DispatchQueue.main.async{self.status=message;self.fraction=fraction}
+                }
+                guard hashes.count==capture.hashesNeeded else{throw FXError("Incomplete saved capture.")}
+                var meta:[String:Any]=["format":"tank-pro-user-read-v1","identity":d.identity,
+                    "capture":full ? "usr-ext-and-active-data" : "quick-user-data",
+                    "regions":Dictionary(uniqueKeysWithValues:TankProRead.regions(full:full).map{($0.name,$0.size)}),
+                    "raw_recovery_image":false,"restore_supported":false,"looper_nand_included":false,
+                    "unique_unit_id_verified":false,"read_count":2,"reads_match":true,"sha256":hashes,"captured_at":ISO8601DateFormatter().string(from:Date())]
+                if let match=capture.savedPresetsMatchRAM {meta["saved_presets_match_ram"]=match}
+                let sums=hashes.sorted{$0.key<$1.key}.map{$0.value+" *"+$0.key}.joined(separator:"\n")+"\n"
+                try Data(sums.utf8).write(to:folder.appendingPathComponent("SHA256SUMS.txt"),options:.withoutOverwriting)
+                try JSONSerialization.data(withJSONObject:meta,options:[.prettyPrinted,.sortedKeys]).write(to:folder.appendingPathComponent("tank-pro-backup.json"),options:.withoutOverwriting)
+                DispatchQueue.main.async {
+                    self.tankProBackupFolder=folder;self.busy=false;self.fraction=1;AppDelegate.updating=false
+                    self.status="Tank Pro matching user data saved. Not a raw recovery image."
+                    self.append("Tank Pro · verified matching reads · "+folder.path)
+                    if capture.savedPresetsMatchRAM == false {self.append("Saved USR presets differ from live RAM presets; both retained. Save edits and repeat if needed.")}
+                    NSWorkspace.shared.open(folder)
+                }
+            } catch {
+                if created {
+                    let explanation="UNVERIFIED diagnostic capture. Not a recovery image.\n"+error.localizedDescription+"\n"
+                    try? Data(explanation.utf8).write(to:folder.appendingPathComponent("UNVERIFIED.txt"),options:.withoutOverwriting)
+                }
+                let retained=created
+                DispatchQueue.main.async{self.fail(error)
+                    if retained {
+                        self.tankProBackupFolder=folder
+                        self.append("No verified Tank Pro backup accepted. Completed reads and diagnostic retained at "+folder.path)
+                        NSWorkspace.shared.open(folder)
+                    }
+                }
+            }
+        }
+    }
+
+    func inspectTankProStock() {
+        guard !busy else{return}
+        let panel=NSOpenPanel();panel.title="Verify Tank Pro stock FWSC";panel.allowsMultipleSelection=false
+        panel.canChooseDirectories=false;panel.canChooseFiles=true
+        guard panel.runModal() == .OK,let url=panel.url else{return}
+        busy=true;fraction=nil;tankProStockResult="";status="Checking Tank Pro stock firmware SHA-256…"
+        work.async {
+            do {
+                let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? -1
+                guard size == 1314452 || size == 1326740 else{throw FXError("Not a recognized Tank Pro stock FWSC size. No write permission granted.")}
+                let data=try Data(contentsOf:url)
+                let digest=self.backupHash(data)
+                guard let id=TankProStock.identity(size:data.count,sha256:digest) else{throw FXError("Tank Pro stock checksum not recognized. SHA-256: "+digest)}
+                DispatchQueue.main.async {
+                    self.busy=false;self.tankProStockResult=id+" · exact stock SHA-256 match\n"+digest
+                    self.status="Recognized Tank Pro stock file. Verification only; installation not enabled."
+                    self.append(self.tankProStockResult)
+                }
+            } catch {DispatchQueue.main.async{self.fail(error)}}
         }
     }
 
@@ -906,7 +1011,7 @@ struct ContentView: View {
                     HStack { Button("Scan Again") {model.scan()}.disabled(model.busy); Button("Diagnostics") {page=1} }
                 }
                 else { HStack { Picker("MIDI port",selection:$model.selected) { ForEach(model.ports,id:\.source) { p in Text(p.name).tag(p.source) } }.onChange(of:model.selected) { _ in model.detected=nil;model.consent=false;model.backupConfirmed=false };Button("Identify") { model.identify() } }.disabled(model.busy) }
-                if let d=model.detected { ValueRow(key:"Identity",value:d.identity);ValueRow(key:"Update support",value:CubeBabyRead.eligible(model.ports,d) ? "Cube Baby AC · experimental read-only backup" : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro · identity only, no writes" : PadStockRead.knownIdentity(d.identity) ? "Pad · read-only backup (private port required)" : OTA.fm1(d.identity) ? "FM-1 · experimental OTA" : TankGBackup.supported(d.identity) ? "Tank v2 · backup and experimental GHR app-only install" : (OTA.allowed(d.identity) ? (OTA.family(d.identity)=="URM Tour FX" ? "Experimental Fame support":"Pocket AMP") : "Not supported")) }
+                if let d=model.detected { ValueRow(key:"Identity",value:d.identity);ValueRow(key:"Update support",value:model.supportLabel(d)) }
             }
             Card(title:"Firmware",symbol:"doc") {
                 Text("Open an FWSC or ZIP, or paste a public GitHub release link to download firmware and its SHA-256.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -984,6 +1089,9 @@ struct ContentView: View {
             Button("Verify Existing Backup…") {model.verifyBackup()}.disabled(model.busy)
         }
 
+        if model.detected == nil || model.detected.map({OTA.family($0.identity) == "TANK PRO"}) == true || model.tankProBackupFolder != nil {
+            tankProCard
+        }
         if model.detected == nil || model.detected?.identity == CubeBabyRead.identity || model.cubeBackupFolder != nil {
             Card(title:"Cube Baby AC backup (read-only)",symbol:"externaldrive") {
                 Text("USB MIDI · Cube Baby AC V0.0.1 / model 0x4FCE. Back up presets and IRs first. Firmware memory extraction reads the expected 512 KiB bank twice; this is not a verified raw recovery image. No administrator access, ROM mode, erase, write or restore.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -1052,6 +1160,18 @@ struct ContentView: View {
         }
         }
         }
+    }
+    private var tankProCard: some View {
+            Card(title:"Tank Pro backup (read-only)",symbol:"externaldrive") {
+                Text("AC792N / WL83 · normal USB MIDI identity TANK PRO_038 or TANK PRO_040. Quick backup reads presets, active NAM and styleuser; full user storage also reads USR and the remaining EXT_RESERVED drum files. Two matching reads and SHA-256. No physical NOR or looper NAND dump, ROM mode, restore or firmware write.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                HStack {
+                    Button("Quick Backup…"){model.requestTankProBackup(full:false)}.buttonStyle(.borderedProminent).disabled(!model.canBackUpTankPro)
+                    Button("Back Up User Storage…"){model.requestTankProBackup(full:true)}.disabled(!model.canBackUpTankPro)
+                }
+                if let folder=model.tankProBackupFolder {Button("Show Tank Pro Backup in Finder"){NSWorkspace.shared.open(folder)}}
+                Button("Verify Stock v036/v040 FWSC…"){model.inspectTankProStock()}.disabled(model.busy)
+                if !model.tankProStockResult.isEmpty {Text(model.tankProStockResult).font(pocketFont(11)).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)}
+            }
     }
     private var tankGHRCard: some View {
             Card(title:"Experimental Tank v2 GHR application",symbol:"exclamationmark.triangle") {

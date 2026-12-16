@@ -4,7 +4,7 @@
 
 Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
-**Current version: 0.3.42 (post-update readback and phase telemetry).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
+**Current version: 0.3.45 (experimental Tank Pro read-only support).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
 
 ## Features
 
@@ -90,3 +90,15 @@ Native CoreMIDI hardware probe: explicit endpoint inventory, selected-source MID
 
 ### 0.3.42
 Performance Lab: one/two-pad MIDI merge to a separate instrument, synchronized binary LED patterns and reactive feedback as separate modes. Explicit mapped note and palette confirmation. Standard MIDI only; no persistent writes. Fix 0.3.41 Hardware Probe app compile error. CI/hardware pending.
+
+
+### Tank Pro (AC792N/WL83) — experimental read-only macOS support
+
+The normal USB identifier 3654:7756 is **not** unique to Tank Pro. Scan/Identify must return exactly `TANK PRO_038` or `TANK PRO_040` from the single connected MIDI port. v036 is recognized only by the offline stock-file checksum verifier, not by the live reader. Close M-EFCS and M-UPGRADE and save pedal edits before starting; do not change presets or controls during either capture.
+
+In **Backups → Tank Pro**:
+- **Quick Backup**: 120 preset records (46,560 bytes), current NAM slot (16 KiB), styleuser drum patterns (128 KiB).
+- **Back Up User Storage**: the above plus USR (2,796 KiB, including stored models, cab IRs and saved presets), drumuser (128 KiB) and drumnote (3 MiB). Each region is read independently twice; allow roughly 10–15 minutes or more for the full capture. Read requests are limited to 1 KiB, with echo, bounds and response checksum verification. The local folder contains both passes, manifest, and SHA-256 sums. If a region differs or another validation fails, completed files are retained with an UNVERIFIED diagnostic, not accepted as a verified backup. The USR preset table and live RAM presets can differ when edits are not saved; both are retained and their match status is recorded.
+- **Verify Stock v036/v040 FWSC**: exact size and SHA-256 match against recorded stock files. Does not import the file for writing; firmware is obtained separately.
+
+This is **not** an 8 MiB physical NOR backup or a looper NAND backup, not a recovery image, and provides no firmware or user-data restoration, bootloader entry, erase, or write command. Do not use any Tank G/B v1/v2 firmware or WL82 helper on Tank Pro. The different WL83 ROM path requires independent validation before implementation. Upstream device-tested protocol reference (MIT): [mvave-re Tank Pro](https://github.com/unlikelytheorist/mvave-re/tree/e09e4109bdf192529577d6fa2e14bb1d5dd6f217/tank-pro). Pocket Updater's implementation is new and has not been hardware-tested.

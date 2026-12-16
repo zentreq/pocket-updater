@@ -330,3 +330,162 @@ enum CubeBabyRead {
         return files
     }
 }
+
+
+// Tank Pro (AC792N/WL83) is a separate, read-only SINCO profile.
+// Protocol and bounds: unlikelytheorist/mvave-re, MIT, e09e4109bdf192529577d6fa2e14bb1d5dd6f217,
+// tank-pro/README.md and tank_pro_tool.py. Live reads demonstrated on 038/040.
+// USB 3654:7756 is also used by other models; only the exact live identity admits reads.
+enum TankProRead {
+    static let command: UInt8 = 0x23
+    static let chunk = 0x400
+    static let usrPresetOffset = 0x21C000
+    enum Region: CaseIterable, Hashable {
+        case presets, nam, styleuser, usr, drumuser, drumnote
+        var name: String {
+            switch self {
+            case .presets: return "presets"
+            case .nam: return "active-nam"
+            case .styleuser: return "styleuser"
+            case .usr: return "usr"
+            case .drumuser: return "drumuser"
+            case .drumnote: return "drumnote"
+            }
+        }
+        var area: UInt8 {
+            switch self {
+            case .presets: return 4
+            case .nam, .usr: return 5
+            case .styleuser, .drumuser, .drumnote: return 6
+            }
+        }
+        var base: Int {
+            switch self {
+            case .usr: return 0x70000000
+            case .drumuser: return 0x10000000
+            case .drumnote: return 0x20000000
+            default: return 0
+            }
+        }
+        var size: Int {
+            switch self {
+            case .presets: return 120 * 0x184
+            case .nam: return 0x4000
+            case .styleuser, .drumuser: return 0x20000
+            case .usr: return 0x2BB000
+            case .drumnote: return 0x300000
+            }
+        }
+    }
+    static func knownIdentity(_ id: String) -> Bool {
+        id == "TANK PRO_038" || id == "TANK PRO_040"
+    }
+    static func eligible(_ ports: [DevicePort], _ device: Detected) -> Bool {
+        knownIdentity(device.identity) && ports == [device.port]
+    }
+    static func regions(full: Bool) -> [Region] {
+        full ? Region.allCases : [.presets,.nam,.styleuser]
+    }
+    static func request(_ region: Region, offset: Int, count: Int) throws -> [UInt8] {
+        guard (1...chunk).contains(count), offset >= 0, offset <= region.size-count else {
+            throw FXError("Tank Pro read exceeds its documented region.")
+        }
+        let address = region.base + offset
+        let a = (0..<4).map { UInt8(truncatingIfNeeded:address >> (8*$0)) }
+        let n = (0..<3).map { UInt8(truncatingIfNeeded:count >> (8*$0)) }
+        return OTA.frame(command,[region.area]+a+n)
+    }
+    static func block(_ frame: OTAFrame, _ region: Region, offset: Int, count: Int) throws -> Data {
+        guard (1...chunk).contains(count), offset >= 0, offset <= region.size-count,
+              frame.command == command, frame.payload.count == 8+count,
+              frame.payload[0] == region.area, OTA.le(frame.payload,1,4) == region.base+offset,
+              OTA.le(frame.payload,5,3) == count else {
+            throw FXError("Tank Pro read response did not match \(region.name) at \(String(format:"0x%X",offset)). No verified backup accepted.")
+        }
+        return Data(frame.payload.dropFirst(8))
+    }
+    struct Result {
+        let hashesNeeded: Int
+        // RAM presets may have unsaved edits; retain both independent views.
+        let savedPresetsMatchRAM: Bool?
+    }
+    static func capture(_ transport: DeviceTransport, _ device: Detected, full: Bool,
+                        preserve: (String,Data) throws -> Void,
+                        progress: (String,Double)->Void) throws -> Result {
+        guard eligible(transport.ports(),device) else {
+            throw FXError("Identify exactly one Tank Pro v038/v040 in normal mode. Disconnect other MIDI hardware.")
+        }
+        let selected = regions(full:full)
+        let total = 2 * selected.reduce(0) { $0 + $1.size }
+        var done = 0
+        var first = [Region:Data]()
+        let u = Updater(transport,log:{_ in},progress:{_,_ in})
+        func pass(_ index: Int) throws {
+            guard eligible(transport.ports(),device) else { throw FXError("Tank Pro connection changed.") }
+            let link = try transport.open(device.port); defer { link.close() }
+            func recheck() throws {
+                guard eligible(transport.ports(),device), try u.identity(link) == device.identity else {
+                    throw FXError("Tank Pro identity or MIDI connection changed.")
+                }
+            }
+            try recheck()
+            for region in selected {
+                var data = Data(); data.reserveCapacity(region.size)
+                for offset in stride(from:0,to:region.size,by:chunk) {
+                    if offset % 0x4000 == 0 {
+                        guard eligible(transport.ports(),device) else { throw FXError("Tank Pro connection changed.") }
+                        progress("Tank Pro \(region.name) · pass \(index)/2 · \(offset/1024)/\(region.size/1024) KiB",Double(done)/Double(total))
+                    }
+                    let n = min(chunk,region.size-offset)
+                    let packet = try request(region,offset:offset,count:n)
+                    var answer: OTAFrame?
+                    for _ in 0..<3 {
+                        link.clear()
+                        try link.send(packet)
+                        let until = ProcessInfo.processInfo.systemUptime+2.0
+                        while ProcessInfo.processInfo.systemUptime < until {
+                            guard let reply = try link.read(max(0,until-ProcessInfo.processInfo.systemUptime)) else { break }
+                            if reply.command == command { answer=reply; break }
+                        }
+                        if answer != nil { break }
+                    }
+                    guard let reply = answer else {
+                        throw FXError("Tank Pro timed out reading \(region.name) at \(String(format:"0x%X",offset)).")
+                    }
+                    data.append(try block(reply,region,offset:offset,count:n))
+                    done += n
+                }
+                try preserve("\(region.name)-\(index).bin",data)
+                if region == .presets || region == .usr {
+                    guard let initial=data.first, data.contains(where:{$0 != initial}) else {
+                        throw FXError("Tank Pro \(region.name) was uniformly blank. No verified backup accepted.")
+                    }
+                }
+                if index == 1 { first[region]=data }
+                else if first[region] != data {
+                    throw FXError("Tank Pro \(region.name) reads differ. Close editors and avoid editing the pedal. Both completed reads retained.")
+                }
+            }
+            try recheck()
+        }
+        try pass(1); try pass(2)
+        var match: Bool?
+        if let usr=first[.usr], let ram=first[.presets] {
+            match = usr.subdata(in:usrPresetOffset..<usrPresetOffset+ram.count) == ram
+        }
+        progress("Tank Pro user data: two matching reads",1)
+        return Result(hashesNeeded:selected.count*2,savedPresetsMatchRAM:match)
+    }
+}
+
+// Offline exact-file identification. Never produces a FirmwarePackage or a write permit.
+// Stock archive digests only; no proprietary firmware or device serial is distributed.
+enum TankProStock {
+    static func identity(size: Int, sha256: String) -> String? {
+        switch (size,sha256.lowercased()) {
+        case (1314452,"fa0fce51d11eba39fad639f45e6c3f9fadc2cf728092b9fbf6d0909dab98f7c1"): return "TANK PRO_036"
+        case (1326740,"6776a69fdef4c502d9e4ce415651e648897d1872e27b7556903cb2d7733f92ec"): return "TANK PRO_040"
+        default: return nil
+        }
+    }
+}
