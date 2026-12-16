@@ -141,6 +141,6 @@ struct PerformanceLabView:View {
                 if two{maps.append(try PerformanceMap(channel:channelB,notes:notesB,velocity:velocityB))}
             }
             lab.start(mode:mode,sourceIDs:ins,outputIDs:outs,maps:maps,pattern:pattern,interval:interval,clockSource:clock==0 || (!two && clock==2) ? nil:clock-1)
-        }catch{error=error.localizedDescription}
+        }catch{self.error=error.localizedDescription}
     }
 }
