@@ -2,7 +2,7 @@
 Independent SwiftUI companion for the M-VAVE Tank Pro, an interoperability project. No Lumen executable, firmware image, vendor visual assets, or proprietary implementation code is included. macOS 14+; native arm64. Use privately; hardware validation remains outstanding.
 
 ## Build
-Install Xcode command line tools (`xcode-select --install`) and Homebrew libusb (`brew install libusb`). Then run `bash build.sh`. The output is `build/Tank Studio.app`, ad hoc signed, not notarized. Choose Open from Finder if macOS requires confirmation. No Windows, Electron, Python, or Rosetta.
+Install Xcode command line tools (`xcode-select --install`) and Python 3 for the build-time dependency fetch. Then run `bash build.sh`. The script downloads the pinned arm64 libusb wheel and includes its matching upstream source and licence; no Homebrew libusb installation is required. It supports Intel or Apple Silicon macOS build hosts; the delivered executable, backup helper and libusb library are always verified arm64. The output is `build/Tank Studio.app`, ad hoc signed, not notarized. Choose Open from Finder if macOS requires confirmation. No Windows, Electron, Python runtime, or Rosetta is required by the delivered app. On Intel CI, offline tests execute on the host and the arm64 bundle is cross-compiled and architecture/signature checked; no arm64 runtime or pedal hardware test is claimed.
 
 ## Workflows
 1. Connect a single Tank Pro directly via USB, close all other MIDI software, save any unsaved pedal changes. Choose Scan & identify.

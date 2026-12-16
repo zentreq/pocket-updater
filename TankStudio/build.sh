@@ -1,26 +1,29 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-[[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || { echo "An Apple Silicon Mac is required."; exit 1; }
+[[ "$(uname -s)" == Darwin ]] || { echo "macOS with Xcode command line tools is required."; exit 1; }
+host="$(uname -m)"
+[[ "$host" == arm64 || "$host" == x86_64 ]] || { echo "Unsupported macOS host: $host"; exit 1; }
+echo "Host: $host; output target: arm64. Offline Swift tests run on the host."
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
-usb="$(brew --prefix libusb)"
-[[ -f "$usb/include/libusb-1.0/libusb.h" && -f "$usb/lib/libusb-1.0.dylib" ]] || { echo "Install libusb with brew install libusb"; exit 1; }
 mkdir -p build
 xcrun swiftc -swift-version 5 -O Sources/ProtocolCore.swift Recovery/Protocol.swift Recovery/TankProPhysical.swift Tests/Studio/main.swift -o build/studio-tests
 build/studio-tests "$@"
 xcrun swiftc -swift-version 5 -O Recovery/Protocol.swift Recovery/TankProPhysical.swift Tests/ROM/main.swift -o build/rom-tests
 build/rom-tests
+usb="$PWD/build/arm64-libusb"
+python3 Recovery/fetch_libusb.py "$usb"
 app="build/Tank Studio.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Backup"
 xcrun swiftc -swift-version 5 -parse-as-library -O -sdk "$sdk" -target arm64-apple-macos14.0 Sources/*.swift Recovery/Protocol.swift Recovery/TankProPhysical.swift -framework SwiftUI -framework AppKit -framework CoreMIDI -framework IOKit -framework CryptoKit -o "$app/Contents/MacOS/TankStudio"
-xcrun clang -O2 -arch arm64 -isysroot "$sdk" -mmacosx-version-min=14.0 -I"$usb/include/libusb-1.0" -c Recovery/WL83USB.c -o build/wl83.o
+xcrun clang -O2 -arch arm64 -isysroot "$sdk" -mmacosx-version-min=14.0 -I"$usb" -c Recovery/WL83USB.c -o build/wl83.o
 xcrun swiftc -swift-version 5 -O -sdk "$sdk" -target arm64-apple-macos14.0 -import-objc-header Recovery/WL83USB.h Recovery/Protocol.swift Recovery/TankProPhysical.swift Recovery/main.swift build/wl83.o -framework CryptoKit -o "$app/Contents/MacOS/PocketTankProBackup"
-cp -L "$usb/lib/libusb-1.0.dylib" "$app/Contents/Resources/Backup/libusb-1.0.dylib"
+cp "$usb/libusb-1.0.dylib" "$usb/COPYING" "$usb/libusb-1.0.30.tar.gz" "$usb/DEPENDENCIES.json" "$app/Contents/Resources/Backup/"
 cp Info.plist "$app/Contents/Info.plist"
 cp README.md Documentation/ANALYSIS.md LICENSE "$app/Contents/Resources/"
-brew info --json=v2 libusb > "$app/Contents/Resources/Backup/libusb-formula.json"
-for license in "$usb/COPYING" "$usb/LICENSE" "$usb/share/doc/libusb/COPYING"; do
-  [[ ! -f "$license" ]] || cp "$license" "$app/Contents/Resources/Backup/COPYING"
+for binary in "$app/Contents/MacOS/TankStudio" "$app/Contents/MacOS/PocketTankProBackup" "$app/Contents/Resources/Backup/libusb-1.0.dylib"; do
+  [[ "$(xcrun lipo -archs "$binary")" == arm64 ]] || { echo "Non-arm64 binary: $binary"; exit 1; }
+  xcrun otool -L "$binary"
 done
 codesign --force --sign - "$app/Contents/Resources/Backup/libusb-1.0.dylib"
 codesign --force --sign - "$app/Contents/MacOS/PocketTankProBackup"

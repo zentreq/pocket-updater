@@ -1,4 +1,4 @@
-name: Tank Studio arm64
+name: Tank Studio arm64 (Intel build host)
 on:
   push:
     branches: [tank-studio-macos]
@@ -9,13 +9,11 @@ on:
 permissions:
   contents: read
 jobs:
-  native:
-    runs-on: macos-15
+  cross-build:
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - name: Install native USB dependency
-        run: brew list libusb || brew install libusb
       - name: Build and verify
         working-directory: TankStudio
         run: bash build.sh
