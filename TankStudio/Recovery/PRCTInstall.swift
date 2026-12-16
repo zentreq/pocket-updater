@@ -6,8 +6,12 @@ import Foundation
 enum PRCTInstaller {
     static let jedec=0xc84017, size=TankProPhysical.size, sector=TankProPhysical.chunk
     // Release gate: hardware framing and independent ROM re-entry must be qualified.
-    static let hardwareWritesEnabled = ProcessInfo.processInfo.environment["TANK_STUDIO_EXPERIMENTAL_FLASH"] == "I_ACCEPT_HARDWARE_RISK"
-    static let lockReason="Experimental physical writes are disabled. They require a deliberate TANK_STUDIO_EXPERIMENTAL_FLASH=I_ACCEPT_HARDWARE_RISK launch, independent ROM re-entry, and a fresh matching dry run."
+    #if TANK_STUDIO_EXPERIMENTAL_FLASH
+    static let hardwareWritesEnabled = true
+    #else
+    static let hardwareWritesEnabled = false
+    #endif
+    static let lockReason="Experimental physical writes are disabled. They require a separately compiled TANK_STUDIO_EXPERIMENTAL_FLASH build, independent ROM re-entry, and a fresh matching dry run."
     static func writable(_ a:Int,limit:Int)->Bool {
         a>=PRCT.appStart && a%sector==0 && limit<=PRCT.size && a<=limit-sector
     }
