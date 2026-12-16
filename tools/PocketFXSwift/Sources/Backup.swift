@@ -90,7 +90,7 @@ struct BackupEvidence: Equatable {
             try TankGBackup.validate(one)
             let exported = try read(folder.appendingPathComponent("flash_full_1MiB.bin"),maximum:TankGBackup.size)
             let sums = try read(folder.appendingPathComponent("SHA256SUMS.txt"),maximum:1024)
-            guard exported == one, String(data:sums,encoding:.utf8)?.trimmingCharacters(in:.whitespacesAndNewlines) == manifest.sha256+" *flash_full_1MiB.bin" else { throw FXError("Tank-G GHR export differs from verified reads.") }
+            guard exported == one, String(data:sums,encoding:.utf8)?.trimmingCharacters(in:.whitespacesAndNewlines) == manifest.sha256+" *flash_full_1MiB.bin" else { throw FXError("Tank v2 raw export differs from verified reads.") }
         }
         return BackupEvidence(directory: folder, identity: manifest.original_identity,
                               byteCount: manifest.flash_size, sha256: manifest.sha256)

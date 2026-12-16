@@ -458,6 +458,9 @@ final class Model: ObservableObject {
         alert.informativeText = mode.administrator
             ? "The native helper asks for administrator authorization to check the destination and read the original flash twice. The app remains unprivileged. Save outside Downloads, Desktop and Documents. Keep the device connected, allow removable-volume access if asked, and choose Ignore for any disk warning. Power-cycle only after the helper stops. Restoration is not implemented."
             : "This experimental procedure enters USB ROM mode, loads a reader into RAM and reads flash twice without flash write or erase commands. Keep the device connected and power-cycle after the helper stops. Restoration is not implemented."
+        if let d = detected, TankGBackup.bassV2(d.identity) {
+            alert.informativeText += "\n\nTank-B v2 099 is an untested experimental backup profile. It uses a pinned RAM-only reader; the live chip key, 1 MiB SPI capacity and flash structure must pass verification. No firmware write, erase or restoration is enabled. The device may need a power-cycle after a failed capture. Never use a Tank-G installer or restorer on Tank-B."
+        }
         alert.addButton(withTitle:mode.administrator ? "Authorize and Back Up" : "Back Up")
         alert.addButton(withTitle:"Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { append("Backup cancelled: " + mode.rawValue); return }
@@ -574,7 +577,7 @@ final class Model: ObservableObject {
                         self.fm1Backup=b; self.status="FM-1 backup hash and metadata verified. Recovery FWSC is selected separately."
                         self.append("Imported verified FM-1 full backup for \(b.identity): \(b.sha256).")
                     case .amp(let b):
-                        self.backup=b; self.status=TankGBackup.supported(b.identity) ? "Tank-G factory backup verified. Read-only; no restore or update support." : "Pocket AMP/Fame backup verified: \(b.identity). It will be remembered after your next confirmed flash."
+                        self.backup=b; self.status=TankGBackup.supported(b.identity) ? "Tank v2 physical backup verified. Read-only; no restore or update support." : "Pocket AMP/Fame backup verified: \(b.identity). It will be remembered after your next confirmed flash."
                         self.append("Imported verified physical backup for \(b.identity): \(b.sha256).")
                     }
                 }
@@ -748,7 +751,7 @@ struct ContentView: View {
                     HStack { Button("Scan Again") {model.scan()}.disabled(model.busy); Button("Diagnostics") {page=1} }
                 }
                 else { HStack { Picker("MIDI port",selection:$model.selected) { ForEach(model.ports,id:\.source) { p in Text(p.name).tag(p.source) } }.onChange(of:model.selected) { _ in model.detected=nil;model.consent=false;model.backupConfirmed=false };Button("Identify") { model.identify() } }.disabled(model.busy) }
-                if let d=model.detected { ValueRow(key:"Identity",value:d.identity);ValueRow(key:"Update support",value:HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro · identity only, no writes" : PadStockRead.knownIdentity(d.identity) ? "Pad · read-only backup (private port required)" : OTA.fm1(d.identity) ? "FM-1 · experimental OTA" : TankGBackup.supported(d.identity) ? "Tank-G v2 · experimental backup only" : (OTA.allowed(d.identity) ? (OTA.family(d.identity)=="URM Tour FX" ? "Experimental Fame support":"Pocket AMP") : "Not supported")) }
+                if let d=model.detected { ValueRow(key:"Identity",value:d.identity);ValueRow(key:"Update support",value:HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro · identity only, no writes" : PadStockRead.knownIdentity(d.identity) ? "Pad · read-only backup (private port required)" : OTA.fm1(d.identity) ? "FM-1 · experimental OTA" : TankGBackup.supported(d.identity) ? "Tank v2 · experimental backup only" : (OTA.allowed(d.identity) ? (OTA.family(d.identity)=="URM Tour FX" ? "Experimental Fame support":"Pocket AMP") : "Not supported")) }
             }
             Card(title:"Firmware",symbol:"doc") {
                 Text("Open an FWSC or ZIP, or paste a public GitHub release link to download firmware and its SHA-256.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -861,7 +864,7 @@ struct ContentView: View {
             }
         }
         if model.detected.map({TankGBackup.original($0.identity)}) == true || model.backup != nil {
-        Card(title:"Physical flash backup (Pocket AMP / Fame / Tank-G v2)",symbol:"externaldrive") {
+        Card(title:"Physical flash backup (Pocket AMP / Fame / Tank v2)",symbol:"externaldrive") {
             Text("Reads the full flash twice and checks both copies. Verify an extracted backup folder or its manifest.json. Raw flash restoration is not implemented.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
             if let backup = model.backup {
                 ValueRow(key:"Original identity",value:backup.identity)
@@ -873,7 +876,7 @@ struct ContentView: View {
                 Button("Back Up Current Firmware (Native USB)…") { model.requestBackup(.administrator) }.buttonStyle(.borderedProminent).disabled(!model.canBackUp)
                 Button("Verify Existing Backup…") { model.verifyBackup() }.disabled(model.busy)
             }
-            Text("Tank-G: experimental native USB backup only, limited to TANK-Gv2_097. Includes GHR-compatible files. Uses direct administrator authorization; allow removable-volume access and ignore any disk-format prompt.").font(pocketFont(11)).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text("Tank v2: experimental native USB backup only, limited to Tank-G v2 097 and Tank-B v2 099. Tank-B is not a GHR installer/restore target. Uses administrator authorization; allow removable-volume access and ignore any disk-format prompt.").font(pocketFont(11)).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
             if !model.canBackUp && model.backup == nil && !model.busy {
                 Text("Identify the device in its normal firmware mode before backing up.").font(pocketFont(11)).foregroundColor(.secondary)
             }

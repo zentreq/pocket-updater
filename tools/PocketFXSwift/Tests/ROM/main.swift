@@ -102,8 +102,13 @@ check(native.details["native_domain"] as? String == "OuterDomain","native error 
 print("PASS: \(checks) native ROM checks: command fixtures, forbidden writes, reader/ROM identity, double-read backup, GUI verification, failed-output handling, permissions and native error chains.")
 
 check(TankGBackup.supported("TANK-Gv2_097"),"GHR tested identity admitted for backup")
-for id in ["TANK-G_097","TANK-Gv2_099","ota-TANK-Gv2_097","GHR-AMBIENT-0.11","TANK PRO_040"] {
-    check(!TankGBackup.supported(id),"unsupported Tank-G identity rejected")
+for id in ["TANK-Bv2_099","TANK-B2_099"] {
+    check(TankGBackup.supported(id) && TankGBackup.bassV2(id),"exact Tank-B v2 099 alias admitted for backup")
+    check(!OTA.allowed(id) && !OTA.allowed("ota-"+id),"Tank-B v2 backup does not permit OTA")
+    try BackupRunner.validateAdministratorArguments(["--dump","--capture-rom","--output","/tmp/tank-b","--identity",id])
+}
+for id in ["TANK-G_097","TANK-Gv2_099","ota-TANK-Gv2_097","GHR-AMBIENT-0.11","TANK PRO_040","TANK-B_099","TANK-Bv2_096","TANK-B2_100","TANK-Bv2_100","ota-TANK-Bv2_099","ota-TANK-B2_099"] {
+    check(!TankGBackup.supported(id),"unsupported Tank identity rejected")
 }
 check(!OTA.allowed("TANK-Gv2_097"),"backup does not broaden OTA")
 let tankFixture = FlashFixture()
@@ -156,3 +161,14 @@ check(try Data(contentsOf:tankFolder.appendingPathComponent("flash_full_1MiB.bin
 try Data(repeating:0,count:1048576).write(to:tankFolder.appendingPathComponent("flash_full_1MiB.bin"))
 reject("tampered GHR export") { _ = try BackupEvidence.verify(folder:tankFolder,hash:ROMBackup.sha256) }
 print("PASS: Tank-G full synthetic backup, live key, dual pass, export and tamper rejection.")
+
+let bassFolder = folder.appendingPathComponent("tank-b-full")
+try FileManager.default.createDirectory(at:bassFolder,withIntermediateDirectories:false)
+try ROMFiles.save(tankReader,folder:bassFolder,identity:"TANK-Bv2_099",flashID:tankID,event:{ _,_ in })
+let bassEvidence = try BackupEvidence.verify(folder:bassFolder,hash:ROMBackup.sha256)
+check(bassEvidence.identity == "TANK-Bv2_099" && bassEvidence.byteCount == 1048576 && tankFull.reads == 8192,"Tank-B v2 synthetic dual-pass capture")
+let bassNote = try String(contentsOf:bassFolder.appendingPathComponent("KEEP THIS FOLDER.txt"),encoding:.utf8)
+check(bassNote.contains("NEVER use the GHR Tank-G installer/restorer on Tank-B"),"Tank-B export explicitly prohibits GHR restore")
+let bassManifest = try JSONSerialization.jsonObject(with:Data(contentsOf:bassFolder.appendingPathComponent("manifest.json"))) as? [String:Any]
+check(bassManifest?["tank_b_v2_experimental"] as? Bool == true,"Tank-B v2 experimental manifest recorded")
+print("PASS: exact Tank-B v2 099 backup-only aliases, synthetic capture, manifest and restore exclusion.")

@@ -132,7 +132,7 @@ final class ROMReader {
         if tank { tankKey = try TankGBackup.chipKey(keyReply) }
         let info = try response(0xFC0A), flashID = OTA.le(info,2,4), capacity = flashID & 255
         guard [0x03,0x16].contains(Int(info[0])), (0x13...0x18).contains(capacity) else { throw FXError("Unsupported flash type or capacity; no flash read was started.") }
-        if tank, Int(info[0]) != 3 || capacity != 0x14 { throw FXError("Tank-G backup requires the expected 1 MiB SPI flash; no flash read started.") }
+        if tank, Int(info[0]) != 3 || capacity != 0x14 { throw FXError("Tank v2 backup requires the expected 1 MiB SPI flash; no flash read started.") }
         transport.flashSize = 1 << capacity
         return flashID
     }
@@ -178,7 +178,7 @@ enum ROMFiles {
         guard ROMBackup.original(identity), (524288...16777216).contains(reader.flashSize), reader.flashSize & (reader.flashSize-1) == 0 else { throw FXError("Unsupported original identity or flash size.") }
         let owner = try validate(folder), size = reader.flashSize
         let tank = TankGBackup.supported(identity)
-        if tank { guard size == TankGBackup.size, reader.tankKey != nil else { throw FXError("Tank-G capacity or live chip key not verified.") } }
+        if tank { guard size == TankGBackup.size, reader.tankKey != nil else { throw FXError("Tank v2 capacity or live chip key not verified.") } }
         var hashes = [String]()
         for pass in 1...2 {
             let partial = folder.appendingPathComponent("flash-\(pass).partial")
@@ -204,19 +204,22 @@ enum ROMFiles {
         if tank {
             let one = try Data(contentsOf:folder.appendingPathComponent("flash-1.bin"))
             let two = try Data(contentsOf:folder.appendingPathComponent("flash-2.bin"))
-            guard one == two, ROMBackup.sha256(one) == hashes[0] else { throw FXError("Tank-G local readback mismatch.") }
+            guard one == two, ROMBackup.sha256(one) == hashes[0] else { throw FXError("Tank v2 local readback mismatch.") }
             try TankGBackup.validate(one,liveKey:reader.tankKey)
-            for (name,data) in [("flash_full_1MiB.bin",one),("SHA256SUMS.txt",Data((hashes[0]+" *flash_full_1MiB.bin\n").utf8)),("KEEP THIS FOLDER.txt",Data("Private Tank-G factory flash backup; keep an offline copy. Restore is not implemented in Pocket Updater.\n".utf8))] {
+            let note = TankGBackup.bassV2(identity)
+                ? "Private Tank-B v2 physical flash backup. Experimental reader; no restore support. NEVER use the GHR Tank-G installer/restorer on Tank-B. Keep an offline copy.\n"
+                : "Private Tank-G factory flash backup; keep an offline copy. Restore is not implemented in Pocket Updater.\n"
+            for (name,data) in [("flash_full_1MiB.bin",one),("SHA256SUMS.txt",Data((hashes[0]+" *flash_full_1MiB.bin\n").utf8)),("KEEP THIS FOLDER.txt",Data(note.utf8))] {
                 let stream = try exclusive(folder.appendingPathComponent(name),owner:owner)
                 defer { try? stream.close() }
                 try stream.write(contentsOf:data); try stream.synchronize(); try stream.close()
-                guard try Data(contentsOf:folder.appendingPathComponent(name)) == data else { throw FXError("Tank-G export readback failed.") }
+                guard try Data(contentsOf:folder.appendingPathComponent(name)) == data else { throw FXError("Tank v2 export readback failed.") }
             }
         }
         let manifest: [String:Any] = ["schema":1,"kind":"pocketfx-original-flash","original_identity":identity,
             "flash_size":size,"sha256":hashes[0],"files":["flash-1.bin","flash-2.bin"],"reads_match":true,
             "loader_git_blob":ROMBackup.readerBlob,"flash_id":String(format:"%08x",flashID),
-            "tank_ghr_layout_validated":tank,"created_utc":ISO8601DateFormatter().string(from:Date()),"transport":"IOUSBHost","helper_version":ROMBackup.version]
+            "tank_ghr_layout_validated":tank,"tank_b_v2_experimental":TankGBackup.bassV2(identity),"created_utc":ISO8601DateFormatter().string(from:Date()),"transport":"IOUSBHost","helper_version":ROMBackup.version]
         let stream = try exclusive(folder.appendingPathComponent("manifest.json"),owner:owner)
         do { try stream.write(contentsOf:JSONSerialization.data(withJSONObject:manifest,options:[.prettyPrinted,.sortedKeys])); try stream.synchronize(); try stream.close() }
         catch { try? stream.close(); throw error }

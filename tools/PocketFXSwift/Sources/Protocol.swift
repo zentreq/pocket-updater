@@ -662,7 +662,12 @@ extension HushResearch {
     static let size = 0x100000
     static let areaStart = 0x4000
     static let areaLength = 0x77000
-    static func supported(_ identity: String) -> Bool { identity == "TANK-Gv2_097" }
+    // Tank-Bv2 099 is an experimental read-only profile, not a GHR-compatible installer target.
+    // Vendor FWSC TANK-B2_099 and detected product name TANK-Bv2 are documented aliases.
+    static func bassV2(_ identity: String) -> Bool {
+        identity == "TANK-Bv2_099" || identity == "TANK-B2_099"
+    }
+    static func supported(_ identity: String) -> Bool { identity == "TANK-Gv2_097" || bassV2(identity) }
     static func original(_ identity: String) -> Bool {
         supported(identity) || (OTA.allowed(identity) && !identity.hasPrefix("ota-"))
     }
@@ -675,7 +680,7 @@ extension HushResearch {
         Int(bytes.reduce(UInt16(0)) { crcStep($0,$1) })
     }
     static func chipKey(_ reply: [UInt8]) throws -> Int {
-        guard reply.count == 14 else { throw FXError("Invalid Tank-G chip-key response.") }
+        guard reply.count == 14 else { throw FXError("Invalid Tank v2 chip-key response.") }
         var c = crcStep(crcStep(0xffff,0xff),0xff)
         c = crcStep(c,0xc3); let lo = reply[5] ^ UInt8(truncatingIfNeeded:c)
         c = crcStep(c,0xcf); let hi = reply[4] ^ UInt8(truncatingIfNeeded:c)
@@ -702,7 +707,7 @@ extension HushResearch {
     // Recover the unique SFC directory key offline and verify against the live
     // loader key when supplied. Never print or persist the key.
     static func validate(_ flash: Data, liveKey: Int? = nil) throws {
-        guard flash.count == size else { throw FXError("Tank-G requires exactly 1 MiB physical flash.") }
+        guard flash.count == size else { throw FXError("Tank v2 requires exactly 1 MiB physical flash.") }
         let bytes = Array(flash), head = bytes[areaStart..<(areaStart+32)]
         var keys = [Int]()
         for k in 0..<65536 {
@@ -710,28 +715,28 @@ extension HushResearch {
             if w[16] == 97 && w[28] == 100 && entryOK(w,0) && name(w,0) == "app_area_head" { keys.append(k) }
         }
         guard keys.count == 1, let key = keys.first, liveKey == nil || liveKey == key else {
-            throw FXError("Tank-G firmware directory key did not match uniquely.")
+            throw FXError("Tank v2 firmware directory key did not match uniquely.")
         }
         let w = sfc(bytes[areaStart..<(areaStart+areaLength)],key:key)
         guard (0..<8).allSatisfy({entryOK(w,$0*32)}),
               name(w,0) == "app_area_head", name(w,32) == "app.bin", name(w,64) == "cfg_tool.bin" else {
-            throw FXError("Tank-G directory CRC or names invalid.")
+            throw FXError("Tank v2 directory CRC or names invalid.")
         }
         let end = OTA.le(w,8,4), app = OTA.le(w,36,4), n = OTA.le(w,40,4)
         let cfg = OTA.le(w,68,4), cn = OTA.le(w,72,4)
         guard OTA.le(w,4,4) == 0x02000120, app == 0x120, n >= 0x1000,
               cfg == app+n, cn > 0, end == cfg+cn, end <= w.count-32 else {
-            throw FXError("Tank-G application layout is not the expected v2 layout.")
+            throw FXError("Tank v2 application layout is not the expected v2 layout.")
         }
         guard OTA.le(w,2,2) == crc(w[32..<end]), OTA.le(w,34,2) == crc(w[app..<cfg]),
               OTA.le(w,66,2) == crc(w[cfg..<end]), entryOK(w,end),
               Array(w[(end+16)..<(end+19)]) == Array("cfg".utf8) else {
-            throw FXError("Tank-G application or configuration CRC failed.")
+            throw FXError("Tank v2 application or configuration CRC failed.")
         }
         let dsize = OTA.le(w,end+8,4)
         guard dsize >= 32, dsize <= 0x7afe0-areaStart-end,
               OTA.le(w,end+2,2) == crc(w[(end+32)..<(end+dsize)]) else {
-            throw FXError("Tank-G nested configuration directory is invalid.")
+            throw FXError("Tank v2 nested configuration directory is invalid.")
         }
         guard Data(w[app..<cfg]).range(of:Data("GHR-".utf8)) == nil else {
             throw FXError("GHR custom firmware is not a factory backup.")
