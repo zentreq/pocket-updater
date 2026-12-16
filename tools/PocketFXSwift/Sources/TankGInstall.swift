@@ -5,14 +5,14 @@ import Foundation
 import Darwin
 
 struct TankInstallArguments {
-    let restore:Bool, output:URL, source:URL, identity:String, hash:String
+    let restore:Bool, testStock:Bool, output:URL, source:URL, identity:String, hash:String
     init(_ args:[String])throws {
-        guard args.count==9,["--tank-install","--tank-restore"].contains(args[0]),
+        guard args.count==9,["--tank-install","--tank-restore","--tank-test-stock"].contains(args[0]),
               args[1]=="--output",args[2].hasPrefix("/"),args[3]=="--identity",
               TankGBackup.supported(args[4]),args[5]=="--source",args[6].hasPrefix("/"),
               args[2] != args[6],args[7]=="--sha256",args[8].range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil,
               args.allSatisfy({!$0.utf8.contains(0)}) else{throw FXError("Invalid Tank same-unit install/restore arguments.")}
-        restore=args[0]=="--tank-restore";output=URL(fileURLWithPath:args[2],isDirectory:true)
+        testStock=args[0]=="--tank-test-stock";restore=args[0] != "--tank-install";output=URL(fileURLWithPath:args[2],isDirectory:true)
         identity=args[4];source=URL(fileURLWithPath:args[6],isDirectory:true);hash=args[8]
     }
 }
@@ -128,6 +128,25 @@ struct TankWritePlan {
         if !sectors.isEmpty && !sectors.contains(lo){sectors.insert(lo,at:0)}
         return TankWritePlan(current:current,target:target,sectors:sectors)
     }
+    // An explicitly requested physical stock-write test. The complete live app must
+    // equal the same-unit backup; we deliberately erase and restore only the original
+    // directory sector plus the first complete, nonblank sector inside app.bin.
+    // The target is the *entire unchanged live image*, with no custom payload needed.
+    static func makeStockTest(stock:Data,current:Data,key:Int)throws->TankWritePlan {
+        guard stock.count==TankGBackup.size,current.count==stock.count else{throw FXError("Unexpected Tank flash size.")}
+        let layout=try TankGBackup.layout(stock,liveKey:key)
+        guard current[0..<hi]==stock[0..<hi],current[vmEnd..<stock.count]==stock[vmEnd..<stock.count] else {
+            throw FXError("Stock test requires the exact original application and matching protected regions. No write started.")
+        }
+        let appStart=lo+layout.app,appEnd=lo+layout.cfg
+        let first=((appStart+sector-1)/sector)*sector
+        let blank=Data(repeating:0xff,count:sector)
+        guard Data(current[lo..<lo+sector]) != blank,
+              let address=stride(from:max(first,lo+sector),to:appEnd,by:sector).first(where:{a in
+                 a<=appEnd-sector && a<=hi-sector && Data(current[a..<a+sector]) != blank
+              }) else{throw FXError("Stock test could not find a complete nonblank application sector. No write started.")}
+        return TankWritePlan(current:current,target:current,sectors:[lo,address])
+    }
     func permitsSector(_ addr:Int)->Bool {addr>=Self.lo && addr<=Self.hi-Self.sector && addr%Self.sector==0 && sectors.contains(addr)}
     func targetSector(_ addr:Int)->Data {
         guard permitsSector(addr) else{return Data()}
@@ -159,7 +178,7 @@ struct TankWritePlan {
 
 enum TankNativeJob {
     static func run(args:TankInstallArguments,source:TankInstallSource,app:Data,reader:ROMReader,bulk:ROMBulk,flashID:Int)throws {
-        try TankWritePlan.verifyApp(app)
+        if !args.testStock { try TankWritePlan.verifyApp(app) }
         guard source.identity==args.identity,flashID==source.flashID,reader.flashSize==TankGBackup.size,let key=reader.tankKey else{throw FXError("Tank live flash ID, model or key mismatch. No flash write started.")}
         _=try TankGBackup.layout(source.stock,liveKey:key)
         let owner=try ROMFiles.validate(args.output)
@@ -189,10 +208,14 @@ enum TankNativeJob {
         let b=try readAll("Pre-write flash read 2/2",0.12,0.12)
         try save("prewrite-2.bin",b)
         guard a==b else{throw FXError("Pre-write reads differ. No flash write started.")}
-        let plan=try TankWritePlan.make(stock:source.stock,current:a,app:app,key:key,restore:args.restore)
+        let plan:TankWritePlan
+        if args.testStock {
+            plan=try TankWritePlan.makeStockTest(stock:source.stock,current:a,key:key)
+            guard plan.sectors.count==2,plan.target==a else{throw FXError("Stock test must rewrite exactly two sectors without changing any bytes.")}
+        }else{plan=try TankWritePlan.make(stock:source.stock,current:a,app:app,key:key,restore:args.restore)}
         let metadata:[String:Any]=["kind":"tank-app-area-rollback","stock_identity":source.identity,"original_stock_sha256":args.hash,
             "prewrite_sha256":ROMBackup.sha256(a),"planned_result_sha256":ROMBackup.sha256(plan.target),"sector_count":plan.sectors.count,
-            "restore":args.restore,"physical_flash_size":TankGBackup.size,"reads_match":true]
+            "restore":args.restore,"stock_test":args.testStock,"sector_offsets":plan.sectors,"physical_flash_size":TankGBackup.size,"reads_match":true]
         try save("rollback.json",JSONSerialization.data(withJSONObject:metadata,options:[.prettyPrinted,.sortedKeys]))
         ROMBackup.emit("rollback_saved",["sectors":plan.sectors.count])
         if !plan.sectors.isEmpty {
@@ -209,7 +232,7 @@ enum TankNativeJob {
         try save("postwrite-2.bin",second)
         guard after==plan.target,second==after else{throw FXError("Tank final full-flash readback differs. Keep power connected; use same-unit ROM restore.")}
         _=try TankGBackup.layout(after,liveKey:key,allowCustom:!args.restore)
-        try save("verified-result.json",JSONSerialization.data(withJSONObject:["sha256":ROMBackup.sha256(after),"restore":args.restore,"readback_matches":true,"application_area_only":true],options:[.prettyPrinted,.sortedKeys]))
-        ROMBackup.emit("complete",["sha256":ROMBackup.sha256(after),"restore":args.restore,"folder":args.output.path])
+        try save("verified-result.json",JSONSerialization.data(withJSONObject:["sha256":ROMBackup.sha256(after),"restore":args.restore,"stock_test":args.testStock,"sector_count":plan.sectors.count,"unchanged_from_prewrite":after==a,"readback_matches":true,"application_area_only":true],options:[.prettyPrinted,.sortedKeys]))
+        ROMBackup.emit("complete",["sha256":ROMBackup.sha256(after),"restore":args.restore,"stock_test":args.testStock,"sector_count":plan.sectors.count,"folder":args.output.path])
     }
 }

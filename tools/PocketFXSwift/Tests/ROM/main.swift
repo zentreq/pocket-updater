@@ -234,3 +234,43 @@ writePipe.replies=[status2]
 try writeBulk.tankProgram(TankWritePlan.lo,data:installPlan.targetSector(TankWritePlan.lo),plan:installPlan)
 check(Array(writePipe.writes[1][15..<24])==[0xfb,0x04,0,0,0x40,0,0x10,0,0] && writePipe.writes[2].count==4096,"exact sector program command and length")
 print("PASS: simulated GHR install, same-unit app restore, interrupted restore, protected regions, v1 rejection, pinned payload and sector-command fixtures.")
+
+
+// Explicit stock test must actually erase and reprogram exactly two identical
+// sectors rather than silently treating equal source/target as a no-op.
+var stockArgs=tankArgs;stockArgs[0]="--tank-test-stock"
+try BackupRunner.validateAdministratorArguments(stockArgs)
+let parsedStock=try TankInstallArguments(stockArgs)
+check(parsedStock.testStock && parsedStock.restore,"stock test is a separate explicit authorization")
+var badStockArgs=stockArgs;badStockArgs[4]="TANK-B_099"
+reject("v1 stock test not admitted"){try BackupRunner.validateAdministratorArguments(badStockArgs)}
+reject("v1 helper stock test not admitted"){_ = try TankInstallArguments(badStockArgs)}
+let noOp=try TankWritePlan.make(stock:raw,current:baseline,app:ghrApp,key:testKey,restore:true)
+check(noOp.sectors.isEmpty && noOp.target==baseline,"ordinary same-stock restore never forces writes")
+let stockTest=try TankWritePlan.makeStockTest(stock:raw,current:baseline,key:testKey)
+check(stockTest.sectors==[TankWritePlan.lo,TankWritePlan.lo+TankWritePlan.sector],"stock test targets directory plus first full app sector")
+check(stockTest.target==baseline,"stock test preserves exactly all bytes, including VM")
+reject("stock test refuses a different chip key"){_ = try TankWritePlan.makeStockTest(stock:raw,current:baseline,key:0x4321)}
+reject("stock test refuses a different protected region"){_ = try TankWritePlan.makeStockTest(stock:raw,current:alien,key:testKey)}
+reject("stock test refuses GHR"){_ = try TankWritePlan.makeStockTest(stock:raw,current:installed,key:testKey)}
+reject("stock test refuses a damaged/interrupted app"){_ = try TankWritePlan.makeStockTest(stock:raw,current:interrupted,key:testKey)}
+var stockSim=baseline,stockErases=[Int](),stockPrograms=[Int]()
+try stockTest.apply(read:{Data(stockSim[$0..<$0+TankWritePlan.sector])},erase:{addr in
+    stockErases.append(addr)
+    stockSim.replaceSubrange(addr..<addr+TankWritePlan.sector,with:blankSector)
+},write:{addr,bytes in
+    stockPrograms.append(addr)
+    check(bytes==Data(baseline[addr..<addr+TankWritePlan.sector]),"stock test writes only byte-identical originals")
+    stockSim.replaceSubrange(addr..<addr+TankWritePlan.sector,with:bytes)
+},progress:{_,_ in})
+check(stockErases==stockTest.sectors && stockPrograms==Array(stockTest.sectors.reversed()),"exactly two physical-operation simulations, directory committed last")
+check(stockSim==baseline,"two-sector stock-test full readback is byte-identical")
+try TankGBackup.validate(stockSim,liveKey:testKey)
+var stockInterrupted=baseline
+reject("stock test stops on uncertain erase"){try stockTest.apply(read:{Data(stockInterrupted[$0..<$0+TankWritePlan.sector])},erase:{addr in
+    stockInterrupted.replaceSubrange(addr..<addr+TankWritePlan.sector,with:blankSector)
+    throw FXError("simulated uncertain command")
+},write:{_,_ in fatalError("must not program after uncertain erase")},progress:{_,_ in})}
+let stockRecovery=try TankWritePlan.make(stock:raw,current:stockInterrupted,app:ghrApp,key:testKey,restore:true)
+check(try simulate(stockRecovery)==baseline,"same-unit restore recovers interrupted stock test in simulation")
+print("PASS: explicit two-sector original-stock erase/program test, no-op restore distinction, full readback, foreign/custom rejection and simulated interrupted-test recovery.")

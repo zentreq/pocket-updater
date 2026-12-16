@@ -84,7 +84,7 @@ Select a physical BLE device and click **Connect & Validate** once. Discovery in
 
 # Pocket Updater developer notes
 
-Version 0.3.43, build 55. The source layout is retained from the original application so existing build and regression paths remain usable. This is the canonical standalone public project for updater development.
+Version 0.3.44, build 56. The source layout is retained from the original application so existing build and regression paths remain usable. This is the canonical standalone public project for updater development.
 
 ## Build
 
@@ -125,6 +125,10 @@ Native macOS administrator backup admits factory `TANK-Gv2_097`, the sole revisi
 4. After a successful verification, power-cycle and scan. If a write fails, keep USB and power connected; do not power-cycle after a failed write. Restore Original Application requires typing RESTORE and the same original backup. If still in ROM, scan with only that device connected (no MIDI expected). The restore path admits an exact pinned GHR app, exact stock app or invalid interrupted application on the same verified flash/key/protected regions. It does not repair other areas or restore the full raw flash. Physical recovery from a failed boot is not qualified. The original Windows GHR installer is not supported on Tank-B.
 
 Source attribution: [GHR AMBIENT GPL-3.0-only](https://github.com/zentreq/ghr-ambient-tank-g/tree/e59e7adeaa8c939edfa4d2c41ab1b2439c78eaa0), GerbilHamster Records, tankg_flash.cs and pinned GHR AMBIENT 0.11 app. The build downloads and SHA-256 checks the upstream application. Native tests simulate erase/program/readback and rollback, but they cannot substitute for physical compatibility and recovery tests.
+
+### Stock restoration write test before GHR
+
+Use the original same-unit physical backup, **not** a vendor FWSC package. On a working, identified stock Tank, ordinary Restore Original Application is a useful read-only preflight when the application matches (zero sectors changed). The separate **Test Stock Restore (2 sectors)** button requires the exact stock app, same-unit key, matching protected regions, the original backup and typed `TEST STOCK`. It performs real erase/program operations on exactly two sectors (directory first to erase, last to program, plus one complete nonblank app.bin sector). It loads no GHR app; the target is exactly the entire pre-write flash image, including settings. The helper saves two matching pre-write reads, per-sector readbacks, two matching post-write reads, and a report explicitly recording the two sector offsets. It refuses GHR/interrupted/foreign stock or unsupported models. Check that the normal firmware starts, identifies at the original version, and audio works after successful readback. This is a deliberately bounded stock write test, **not** a full rewrite, whole-chip restore, or proof of recovery from a failed boot. It can still brick a device if interrupted or unsuccessful; if a write fails, keep USB/power connected and use the original restore in ROM only if available. Offline tests simulate the stock test, refusal paths and interrupted restore; physical test remains outstanding.
 
 ## Experimental Cube Baby AC read-only USB MIDI backup
 

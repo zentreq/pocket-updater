@@ -361,25 +361,33 @@ final class Model: ObservableObject {
         if let d=detected{return ports==[d.port] && (TankGBackup.sameProfile(d.identity,b.identity) || TankGBackup.customIdentity(d.identity))}
         return ports.isEmpty // privileged helper must independently find one matching ROM device
     }
-    func requestTankJob(restore:Bool) {
-        guard (restore ? canRestoreTank : canInstallGHR),let b=tankBackup else{return}
+    func requestTankJob(restore:Bool,testStock:Bool=false) {
+        guard (testStock ? (restore && canInstallGHR) : (restore ? canRestoreTank : canInstallGHR)),let b=tankBackup else{return}
         let d=detected
         let alert=NSAlert()
-        alert.messageText=restore ? "Restore this Tank's original application?" : "Install GHR AMBIENT 0.11 on this Tank v2?"
-        alert.informativeText=(restore ? "Restores ONLY the original application area from this same physical unit's verified backup, not VM/settings or the full raw flash. If already in ROM mode, connect only that Tank." : "Experimental GHR application installation. GHR upstream was tested on Tank-G v2 097; Tank-B v2 099 has only a verified backup and offline compatibility simulation. Same revision generation is not proof of codec/GPIO compatibility. A failed app may not boot or enter ROM. Recovery from a broken app has not been tested.")+"\n\nThe operation independently checks the original backup, live flash ID, key and protected regions, saves dual pre-write reads, limits writes to the original app area and verifies all sectors and two full readbacks. Keep power and USB connected. If a write fails, do not power-cycle; keep the ROM connection and use the same-unit restore. Confirm that you accept the experimental risk."
-        let token=restore ? "RESTORE" : "INSTALL"
+        alert.messageText=testStock ? "Perform a real stock firmware write test?" : (restore ? "Restore this Tank's original application?" : "Install GHR AMBIENT 0.11 on this Tank v2?")
+        let explanation:String
+        if testStock {
+            explanation="This is a REAL experimental erase/program test, not a dry run. The same-unit stock firmware must already be installed exactly. It rewrites only the directory sector and one complete nonblank app.bin sector with their original bytes; final flash must match the pre-write image byte for byte. It does NOT install GHR, rewrite the complete firmware, or prove that independent ROM recovery will work. An interrupted or failed write could prevent boot."
+        }else if restore {
+            explanation="Restores ONLY the original application area from this same physical unit's verified backup, not VM/settings or the full raw flash. If already in ROM mode, connect only that Tank. If the original application already matches, no flash sectors are rewritten."
+        }else{
+            explanation="Experimental GHR application installation. GHR upstream was tested on Tank-G v2 097; Tank-B v2 099 has only a verified backup and offline compatibility simulation. Same revision generation is not proof of codec/GPIO compatibility. A failed app may not boot or enter ROM. Recovery from a broken app has not been tested."
+        }
+        alert.informativeText=explanation+"\n\nThe operation independently checks the original backup, live flash ID, key and protected regions, saves dual pre-write reads, limits writes to the original app area and verifies all sectors and two full readbacks. Keep power and USB connected. If a write fails, do not power-cycle; keep the ROM connection and use the same-unit restore. Confirm that you accept the experimental risk."
+        let token=testStock ? "TEST STOCK" : (restore ? "RESTORE" : "INSTALL")
         let field=NSTextField(frame:NSRect(x:0,y:0,width:260,height:24))
         field.placeholderString="Type "+token
         alert.accessoryView=field
-        alert.addButton(withTitle:restore ? "Restore Original Application" : "Install GHR Application")
+        alert.addButton(withTitle:testStock ? "Erase and Reprogram Two Stock Sectors" : (restore ? "Restore Original Application" : "Install GHR Application"))
         alert.addButton(withTitle:"Cancel")
         guard alert.runModal() == .alertFirstButtonReturn,field.stringValue==token else{append("Tank operation cancelled.");return}
         let panel=NSSavePanel();panel.title="Save Tank Pre-Write Rollback";panel.prompt="Save and Continue"
         panel.directoryURL=FileManager.default.homeDirectoryForCurrentUser
         let date=DateFormatter();date.dateFormat="yyyyMMdd-HHmmss"
-        panel.nameFieldStringValue="Tank-"+(restore ? "restore-" : "GHR-install-")+date.string(from:Date())
+        panel.nameFieldStringValue="Tank-"+(testStock ? "stock-test-" : (restore ? "restore-" : "GHR-install-"))+date.string(from:Date())
         panel.message="Choose a new private rollback folder. The original backup is not modified."
-        guard panel.runModal() == .OK,let folder=panel.url,(restore ? canRestoreTank : canInstallGHR) else{return}
+        guard panel.runModal() == .OK,let folder=panel.url,(testStock ? canInstallGHR : (restore ? canRestoreTank : canInstallGHR)) else{return}
         do {
             guard !FileManager.default.fileExists(atPath:folder.path) else{throw FXError("Choose a new rollback folder.")}
             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
@@ -405,25 +413,26 @@ final class Model: ObservableObject {
                     try runner.run(["--preflight"],nativeUSB:true)
                     try link.send([0xf0,0x22,0x24,0x35,0x7d,0xf7]);inROM=true
                 }else{
-                    guard restore,let t=self.transport,t.ports().isEmpty else{throw FXError("Scan with only the Tank in ROM mode before restore.")}
+                    guard restore,!testStock,let t=self.transport,t.ports().isEmpty else{throw FXError("Scan with only the Tank in ROM mode before restore.")}
                     try runner.run(["--check-output"]+suffix,administrator:true)
                 }
                 DispatchQueue.main.async{self.detected=nil;self.status="Authorize native Tank ROM operation; rechecking physical flash…"}
-                try runner.run([restore ? "--tank-restore" : "--tank-install"]+suffix+["--source",b.directory.path,"--sha256",b.sha256],administrator:true){o in
+                let command=testStock ? "--tank-test-stock" : (restore ? "--tank-restore" : "--tank-install")
+                try runner.run([command]+suffix+["--source",b.directory.path,"--sha256",b.sha256],administrator:true){o in
                     let kind=o["event"] as? String
                     if kind=="progress" {
                         let f=o["fraction"] as? Double,msg=o["message"] as? String ?? "Tank ROM operation…"
                         DispatchQueue.main.async{self.status=msg;self.fraction=f}
                     } else if kind=="rollback_saved" {
                         let n=o["sectors"] as? Int ?? 0
-                        DispatchQueue.main.async{self.append("Pre-write dual reads and rollback saved; "+String(n)+" application sectors planned.")}
+                        DispatchQueue.main.async{self.append("Pre-write dual reads and rollback saved; "+String(n)+" application sectors planned."+(n==0 ? " No physical write necessary." : ""))}
                     } else if kind=="write_started" {
                         DispatchQueue.main.async{self.append("Experimental Tank application write started. Keep device powered.")}
                     }
                 }
                 DispatchQueue.main.async{
                     self.busy=false;self.flashing=false;AppDelegate.updating=false;self.fraction=1
-                    self.status=restore ? "Original application verified by two full readbacks. Power-cycle, then scan." : "GHR application verified by two full readbacks. Power-cycle, then scan; hardware compatibility is not yet demonstrated."
+                    self.status=testStock ? "Two stock sectors erased and reprogrammed; two full readbacks match the pre-write image. Power-cycle, scan, and check original audio." : (restore ? "Original application verified by two full readbacks. Power-cycle, then scan." : "GHR application verified by two full readbacks. Power-cycle, then scan; hardware compatibility is not yet demonstrated.")
                     self.append("Tank application readback verified. Rollback: "+folder.path)
                     NSWorkspace.shared.open(folder)
                 }
@@ -1049,6 +1058,8 @@ struct ContentView: View {
                 Text("Pinned GHR AMBIENT 0.11 for verified Tank-G v2 097 and Tank-B v2 099 only. Same-unit original backup required. No v1 or general stock G/B conversion. Board compatibility and physical restore untested.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
                 if let b=model.tankBackup {ValueRow(key:"Original backup",value:b.identity)}
                 Button("Choose Verified Original Backup…"){model.verifyBackup()}.disabled(model.busy)
+                Button("Test Stock Restore (2 sectors)…"){model.requestTankJob(restore:true,testStock:true)}.disabled(!model.canInstallGHR)
+                Text("Recommended before GHR: a real two-sector stock rewrite and full readback; not a full firmware reflash.").font(pocketFont(11)).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
                 HStack {
                     Button("Install GHR AMBIENT…"){model.requestTankJob(restore:false)}.disabled(!model.canInstallGHR)
                     Button("Restore Original Application…"){model.requestTankJob(restore:true)}.disabled(!model.canRestoreTank)
