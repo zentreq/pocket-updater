@@ -62,7 +62,7 @@ xcrun --sdk macosx swiftc -swift-version 5 -O -sdk "$sdk" -target "$arch-apple-m
   -framework IOKit -framework IOUSBHost -o "$bundle/Contents/MacOS/PocketFXBackup"
 codesign --force --sign - "$bundle/Contents/MacOS/PocketFXBackup"
 bash FM1Helper/build_fm1_helper.sh "$bundle"
-python3 Backup/build_support.py "$bundle/Contents/Resources/Backup"
+python3 Backup/build_support.py "$bundle/Contents/Resources/Backup" "$arch"
 cp "$ghr" "$bundle/Contents/Resources/Backup/ghr_ambient_app.bin"
 codesign --force --sign - "$bundle/Contents/Resources/Backup/libusb-1.0.dylib"
 # Separate WL83 helper; use the exact bundled libusb source header for its dynamic bridge.

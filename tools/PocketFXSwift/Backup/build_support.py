@@ -23,6 +23,13 @@ def download(url):
 
 
 def main():
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit("Usage: build_support.py DESTINATION [arm64|x86_64|universal]")
+    architecture = sys.argv[2] if len(sys.argv) == 3 else "universal"
+    platforms = {"arm64": "macosx_11_0_arm64.whl", "x86_64": "macosx_10_9_x86_64.whl"}
+    if architecture not in (*platforms, "universal"):
+        raise SystemExit("Unsupported backup library architecture: " + architecture)
+    expected_architectures = list(platforms) if architecture == "universal" else [architecture]
     destination = Path(sys.argv[1])
     destination.mkdir(parents=True, exist_ok=True)
     licences = destination / "Licences"
@@ -58,7 +65,8 @@ def main():
             raise RuntimeError("PyUSB licence missing")
         (licences / "PyUSB-LICENSE.txt").write_bytes(archive.read(names[0]))
     libraries = []
-    for platform in ("macosx_11_0_arm64.whl", "macosx_10_9_x86_64.whl"):
+    for arch in expected_architectures:
+        platform = platforms[arch]
         with wheel("libusb-package", "1.0.30.1", platform) as archive:
             names = [name for name in archive.namelist() if name.endswith(".dylib")]
             if len(names) != 1:
@@ -67,10 +75,20 @@ def main():
             target.write_bytes(archive.read(names[0]))
             libraries.append(target)
     dylib = destination / "libusb-1.0.dylib"
-    subprocess.run(["xcrun", "lipo", "-create", *map(str, libraries), "-output", str(dylib)], check=True)
-    subprocess.run(["xcrun", "lipo", str(dylib), "-verify_arch", "arm64", "x86_64"], check=True)
-    for library in libraries:
-        library.unlink()
+    if architecture == "universal":
+        subprocess.run(["xcrun", "lipo", "-create", *map(str, libraries), "-output", str(dylib)], check=True)
+        for library in libraries:
+            library.unlink()
+    else:
+        # Keep the original thin wheel binary; do not download or merge the other slice.
+        libraries[0].replace(dylib)
+    actual_architectures = subprocess.check_output(
+        ["xcrun", "lipo", str(dylib), "-archs"], text=True
+    ).strip().split()
+    if sorted(actual_architectures) != sorted(expected_architectures):
+        raise RuntimeError("Unexpected libusb architectures: " + " ".join(actual_architectures))
+    records.append(dict(package="bundled-libusb", architectures=actual_architectures,
+                        unsigned_sha256=hashlib.sha256(dylib.read_bytes()).hexdigest()))
     # Include corresponding libusb source and its LGPL text with the dynamic library.
     source_url = "https://github.com/libusb/libusb/archive/87a55632db62c9bdc58cd31d3ccfa673f1bb017f.tar.gz"
     source = download(source_url)
@@ -92,7 +110,7 @@ def main():
     for name in ("dump.py", "jl-uboot-tool-LICENSE.txt", "M-Flasher-LICENSE.txt", "FM1Kit-LICENSE.txt"):
         shutil.copyfile(Path(__file__).parent / name, destination / name)
     (destination / "DEPENDENCIES.json").write_text(json.dumps(records, indent=2))
-    print("Bundled PyUSB 1.3.1, universal libusb 1.0.30, licences/source and verified WL82 RAM reader.")
+    print("Bundled PyUSB 1.3.1, " + architecture + " libusb 1.0.30, licences/source and verified WL82 RAM reader.")
 
 
 if __name__ == "__main__":

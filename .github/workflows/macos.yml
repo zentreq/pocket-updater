@@ -51,7 +51,12 @@ jobs:
           plutil -lint "$app/Contents/Info.plist"
           codesign --verify --deep --strict "$app"
           for executable in "$app"/Contents/MacOS/* "$app"/Contents/Resources/Backup/libusb-1.0.dylib; do
-            test "$(lipo -archs "$executable")" = arm64
+            actual="$(xcrun lipo "$executable" -archs)"
+            printf '%s: %s\n' "$executable" "$actual"
+            if [[ "$actual" != arm64 ]]; then
+              echo "::error::Non-ARM64-only binary: $executable ($actual)"
+              exit 1
+            fi
           done
           python3 - <<'PY'
           import pathlib, plistlib
