@@ -3,13 +3,32 @@ import AppKit
 import SwiftUI
 
 @MainActor final class StudioModel: ObservableObject {
-    @Published var ports=[Endpoint](), selected:UInt32=0, status="Connect a single Tank Pro by USB."
-    @Published var mode="Not identified", log=[String](), busy=false, normal=0, rom=0
-    @Published var spec:RigInfo?, snapshot:RigSnapshot?, params=[Parameter](), presets=[Preset]()
-    @Published var selectedSlot:Int?, selectedPreset=0, selectedScene=0, saveName=""
+    @Published var ports=[Endpoint]()
+    @Published var selected:UInt32=0
+    @Published var status="Connect a single Tank Pro by USB."
+    @Published var mode="Not identified"
+    @Published var log=[String]()
+    @Published var busy=false
+    @Published var normal=0
+    @Published var rom=0
+    @Published var spec:RigInfo?
+    @Published var snapshot:RigSnapshot?
+    @Published var params=[Parameter]()
+    @Published var presets=[Preset]()
+    @Published var selectedSlot:Int?
+    @Published var selectedPreset=0
+    @Published var selectedScene=0
+    @Published var saveName=""
     @Published var parameterValues=[Int:Double]()
-    @Published var stockFile:URL?, loaderFile:URL?, imageFile:URL?, report:ImageReport?, reportText="", backupFolder:URL?
-    @Published var stockOK=false,loaderOK=false, backupVerified=false, confirmText=""
+    @Published var stockFile:URL?
+    @Published var loaderFile:URL?
+    @Published var imageFile:URL?
+    @Published var report:ImageReport?
+    @Published var reportText=""
+    @Published var backupFolder:URL?
+    @Published var stockOK=false
+    @Published var loaderOK=false
+    @Published var backupVerified=false
     private var bound:Endpoint?
     func note(_ s:String){log.append(s);if log.count>200{log.removeFirst()};status=s}
     func refreshUSB() {
@@ -190,6 +209,7 @@ import SwiftUI
                 for r in regions {first[r.0]=try l.region(4,r.1,r.2)}
                 for r in regions {second[r.0]=try l.region(4,r.1,r.2)}
                 try require(first==second,"Logical reads differ; no verified backup.")
+                guard let bank=first["presets"],let initial=bank.first,bank.contains(where:{$0 != initial}) else{throw StudioError.message("Preset bank is blank; no verified backup.")}
                 try require(try l.stockIdentity()==id,"Identity changed after capture.")
                 let dir=parent.appendingPathComponent("Tank-Pro-logical-"+UUID().uuidString)
                 try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])

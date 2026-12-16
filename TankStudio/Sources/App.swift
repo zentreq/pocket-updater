@@ -18,7 +18,10 @@ enum Section: String,CaseIterable,Identifiable {case device="Connection",rig="Li
 struct StudioView: View {
     @ObservedObject var model:StudioModel
     @State private var section:Section? = .device
-    @State private var confirmROM=false,confirmBackup=false,confirmSave=false,confirmLoad=false
+    @State private var confirmROM=false
+    @State private var confirmBackup=false
+    @State private var confirmSave=false
+    @State private var confirmLoad=false
     var body:some View {
         NavigationSplitView {
             VStack(alignment:.leading,spacing:0) {
@@ -85,7 +88,7 @@ struct StudioView: View {
                 Picker("MIDI entity",selection:$model.selected){
                     Text("Select a port").tag(UInt32(0))
                     ForEach(model.ports){Text($0.name).tag($0.id)}
-                }.onChange(of:model.selected){_ in model.invalidate()}.disabled(model.busy)
+                }.onChange(of:model.selected){model.invalidate()}.disabled(model.busy)
                 Text("Normal 3654:7756 · Recovery 4C4A:2942. A normal-mode identity response is required before device operations.").font(.caption).foregroundStyle(.secondary)
                 LabeledContent("Identity",value:model.mode)
                 if let info=model.spec {LabeledContent("Firmware",value:info.firmware);LabeledContent("Rig",value:"\(info.slots) slots · \(info.presets) presets · \(info.scenes) scenes")}
