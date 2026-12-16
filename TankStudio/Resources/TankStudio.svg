@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="rose" x1="0" y1="0" x2="0.8" y2="1">
+      <stop offset="0" stop-color="#D7A6BF"/>
+      <stop offset="1" stop-color="#A96187"/>
+    </linearGradient>
+  </defs>
+  <rect x="70" y="82" width="884" height="884" rx="211" fill="#61334E" opacity=".14"/>
+  <rect x="70" y="70" width="884" height="884" rx="211" fill="url(#rose)"/>
+  <rect x="82" y="82" width="860" height="860" rx="200" fill="none" stroke="#F0CFDF" stroke-width="7" opacity=".55"/>
+  <!-- Original, intentionally simplified silhouette: turret, barrel, hull and track. -->
+  <g stroke="#FFF5F8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M142 417h300" stroke-width="44" fill="none"/>
+    <path d="M139 396v42" stroke-width="36"/>
+    <path d="M408 448l52-85h164l70 85z" fill="#FFF5F8" stroke-width="23"/>
+    <path d="M496 357v-36h102" fill="none" stroke-width="22"/>
+    <path d="M250 566l82-96h410l77 96z" fill="#FFF5F8" stroke-width="25"/>
+    <rect x="229" y="560" width="592" height="155" rx="76" fill="#A96187" stroke-width="27"/>
+    <circle cx="335" cy="637" r="44" fill="none" stroke-width="22"/>
+    <circle cx="462" cy="637" r="44" fill="none" stroke-width="22"/>
+    <circle cx="589" cy="637" r="44" fill="none" stroke-width="22"/>
+    <circle cx="716" cy="637" r="44" fill="none" stroke-width="22"/>
+  </g>
+</svg>

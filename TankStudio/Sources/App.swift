@@ -15,6 +15,12 @@ enum Section: String,CaseIterable,Identifiable {case device="Connection",rig="Li
             }
     }
 }
+private func studioBodyFont() -> Font {
+    for name in ["UniversNextPro-Regular","UniversNextPro","UniversLTStd","UniversLTStd-55","UniversLTPro-55Roman","Univers"] {
+        if NSFont(name:name,size:13) != nil {return .custom(name,size:13,relativeTo:.body)}
+    }
+    return .body
+}
 struct StudioView: View {
     @ObservedObject var model:StudioModel
     @State private var section:Section? = .device
@@ -25,7 +31,7 @@ struct StudioView: View {
     var body:some View {
         NavigationSplitView {
             VStack(alignment:.leading,spacing:0) {
-                HStack(spacing:10){Image(systemName:"waveform.path").font(.system(size:25,weight:.semibold)).foregroundStyle(.cyan);VStack(alignment:.leading){Text("Tank Studio").font(.title2.bold());Text("M-VAVE Tank Pro").font(.caption).foregroundStyle(.secondary)}}
+                HStack(spacing:10){Image(nsImage:NSApplication.shared.applicationIconImage).resizable().interpolation(.high).frame(width:44,height:44).accessibilityHidden(true);VStack(alignment:.leading){Text("Tank Studio").font(.title2.bold());Text("M-VAVE Tank Pro").font(.caption).foregroundStyle(.secondary)}}
                     .padding(18)
                 List(selection:$section) {
                     ForEach(Section.allCases) { item in
@@ -47,7 +53,7 @@ struct StudioView: View {
                 }
                 .listStyle(.sidebar)
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
-                VStack(alignment:.leading,spacing:6){Label(model.mode,systemImage:model.mode=="Not identified" ? "circle.dotted":"circle.fill").foregroundStyle(model.mode=="Not identified" ? Color.secondary:Color.green).font(.caption.bold());Text("Native arm64 · v0.4").font(.caption2).foregroundStyle(.secondary)}
+                VStack(alignment:.leading,spacing:6){Label(model.mode,systemImage:model.mode=="Not identified" ? "circle.dotted":"circle.fill").foregroundStyle(model.mode=="Not identified" ? Color.secondary:Color.primary).font(.caption.bold());Text("Native arm64 · v0.5").font(.caption2).foregroundStyle(.secondary)}
                     .padding(18)
             }
             .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
@@ -74,21 +80,23 @@ struct StudioView: View {
                     }.frame(maxWidth:1050,alignment:.leading).padding(24)
                 }
                 Divider()
-                HStack(alignment:.top,spacing:8) {Image(systemName:model.busy ? "hourglass":"info.circle");Text(model.status).lineLimit(3).textSelection(.enabled);Spacer()}.foregroundStyle(.secondary).font(.caption).padding(12)
+                HStack(alignment:.top,spacing:8) {Image(systemName:model.busy ? "hourglass":"info.circle");Text(model.status).lineLimit(5).textSelection(.enabled);Spacer()}.foregroundStyle(.secondary).font(.caption).padding(12)
             }
         }
+        .font(studioBodyFont())
+        .tint(.gray)
         .onAppear{model.refreshUSB()}
         .confirmationDialog("Enter stock recovery mode?",isPresented:$confirmROM,titleVisibility:.visible){
-            Button("Send recovery command",role:.destructive){model.enterROM()}
-        } message:{Text("Close other MIDI apps and save edits first. The command requests a reboot into volatile WL83 ROM. No flash write is sent. Recovery on your exact hardware is not yet validated.")}
+            Button("Send Recovery Command",role:.destructive){model.enterROM()}
+        } message:{Text("Close other MIDI apps and save edits first. The command requests a reboot into volatile WL83 ROM. No flash write is sent. Stock MIDI entry has been observed; independent power-on recovery is not yet verified.")}
         .confirmationDialog("Read physical NOR?",isPresented:$confirmBackup,titleVisibility:.visible){
-            Button("Read both passes"){model.physicalBackup()}
-        } message:{Text("The administrator helper uploads a pinned loader to RAM and reads 8 MiB twice. Do not initialize the USB disk or unplug. This does not include NAND or perform a restore.")}
+            Button("Read Both Passes"){model.physicalBackup()}
+        } message:{Text("The administrator helper uploads the reviewed loader to RAM and reads 8 MiB twice. Allow removable-volume access if macOS asks, and ignore disk-initialisation prompts. Keep the pedal connected until the helper stops. NAND and restoration are excluded.")}
         .confirmationDialog("Persist this preset?",isPresented:$confirmSave,titleVisibility:.visible){
-            Button("Save preset",role:.destructive){model.savePreset()}
+            Button("Save Preset",role:.destructive){model.savePreset()}
         } message:{Text("This writes Lumen settings on the pedal. It can overwrite the selected preset.")}
         .confirmationDialog("Load selected preset?",isPresented:$confirmLoad,titleVisibility:.visible){
-            Button("Load preset",role:.destructive){model.loadPreset()}
+            Button("Load Preset",role:.destructive){model.loadPreset()}
         } message:{Text("Unsaved rig edits may be lost.")}
     }
     func card<C:View>(_ title:String,@ViewBuilder content:()->C)->some View {
@@ -116,7 +124,7 @@ struct StudioView: View {
             }
             card("Stock user storage"){
                 Text("Capture the preset bank, names and global settings twice without rebooting. This is not the physical flash image.").foregroundStyle(.secondary)
-                Button("Back up stock presets & settings",systemImage:"square.and.arrow.down"){model.logicalBackup()}.disabled(model.busy || !model.mode.hasPrefix("TANK PRO_"))
+                Button("Back Up Stock Presets & Settings",systemImage:"square.and.arrow.down"){model.logicalBackup()}.disabled(model.busy || !model.mode.hasPrefix("TANK PRO_"))
             }
             card("Next steps"){
                 Text("For an untouched v040 unit, verify your stock file and RAM loader in Recovery, then make the full NOR backup. For a Lumen device, open Live rig to inspect its current configuration.")
@@ -130,18 +138,18 @@ struct StudioView: View {
                 HStack{
                     Text("Preset \(Int(snapshot.header[2])+1) · Scene \(Int(snapshot.header[4])+1)").font(.headline)
                     if snapshot.header[3] != 0 {Text("Unsaved").font(.caption).foregroundStyle(.orange)}
-                    Spacer();Button("Read live rig"){model.readRig()}.disabled(model.busy)
+                    Spacer();Button("Read Live Rig"){model.readRig()}.disabled(model.busy)
                 }
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:150),spacing:12)],spacing:12){
                     ForEach(snapshot.slots){slot in
                         VStack(alignment:.leading,spacing:10){
-                            HStack{Text(String(format:"%02d",slot.id+1)).font(.caption.monospacedDigit()).foregroundStyle(.secondary);Spacer();Circle().fill(slot.enabled ? Color.green:Color.gray).frame(width:8,height:8)}
+                            HStack{Text(String(format:"%02d",slot.id+1)).font(.caption.monospacedDigit()).foregroundStyle(.secondary);Spacer();Circle().fill(slot.enabled ? Color.primary:Color.gray).frame(width:8,height:8)}
                             Text(slot.name).font(.headline).lineLimit(2)
                             Spacer(minLength:0)
                             HStack{Button("Parameters"){model.readParams(slot)}.disabled(slot.kind==0 || model.busy);Spacer(minLength:2);Button(slot.enabled ? "Bypass":"Enable"){model.bypass(slot)}.disabled(slot.kind==0 || model.busy)}
                                 .controlSize(.small)
                         }.padding(13).frame(height:104).frame(maxWidth:.infinity,alignment:.leading)
-                            .background(model.selectedSlot==slot.id ? Color.accentColor.opacity(0.13):Color.secondary.opacity(0.07),in:RoundedRectangle(cornerRadius:10))
+                            .background(model.selectedSlot==slot.id ? Color.primary.opacity(0.13):Color.secondary.opacity(0.07),in:RoundedRectangle(cornerRadius:10))
                     }
                 }
                 if let id=model.selectedSlot{
@@ -157,7 +165,7 @@ struct StudioView: View {
                         }
                     }
                 }
-            }else{card("Connect Lumen"){Text("Scan an already installed Lumen Tank Pro to read the live rig. No demo data is presented as hardware state.");Button("Identify device"){section = .device}}}
+            }else{card("Connect Lumen"){Text("Scan an already installed Lumen Tank Pro to read the live rig. No demo data is presented as hardware state.");Button("Identify Device"){section = .device}}}
         }
     }
     var presetPage:some View {
@@ -172,10 +180,10 @@ struct StudioView: View {
                     }.disabled(model.busy)
                     HStack{TextField("Optional preset name · max 15 ASCII",text:$model.saveName);Button("Save…"){confirmSave=true}.disabled(model.busy || model.saveName.utf8.count>15 || !model.saveName.utf8.allSatisfy{(32...126).contains($0)})}
                 }
-                card("Preset catalog"){
-                    Button("Read preset names"){model.readPresets()}.disabled(model.busy)
+                card("Preset catalogue"){
+                    Button("Read Preset Names"){model.readPresets()}.disabled(model.busy)
                     ForEach(model.presets){p in
-                        Button{model.selectedPreset=p.id}label:{HStack{Text(String(format:"%02d",p.id+1)).monospacedDigit().foregroundStyle(.secondary);Text(p.used ? p.name:"Empty");Spacer();if model.selectedPreset==p.id{Image(systemName:"checkmark.circle.fill").foregroundStyle(Color.accentColor)}}}.buttonStyle(.plain)
+                        Button{model.selectedPreset=p.id}label:{HStack{Text(String(format:"%02d",p.id+1)).monospacedDigit().foregroundStyle(.secondary);Text(p.used ? p.name:"Empty");Spacer();if model.selectedPreset==p.id{Image(systemName:"checkmark.circle.fill").foregroundStyle(Color.primary)}}}.buttonStyle(.plain)
                         Divider()
                     }
                 }
@@ -185,20 +193,20 @@ struct StudioView: View {
     var recoveryPage:some View {
         VStack(alignment:.leading,spacing:18){
             card("1. Verify recovery inputs"){
-                HStack{Image(systemName:model.stockOK ? "checkmark.seal.fill":"doc").foregroundStyle(model.stockOK ? Color.green:Color.secondary);Text(model.stockFile?.lastPathComponent ?? "Original stock v040 FWSC");Spacer();Button("Choose…"){model.selectStock()}}
-                HStack{Image(systemName:model.loaderOK ? "checkmark.seal.fill":"doc").foregroundStyle(model.loaderOK ? Color.green:Color.secondary);Text(model.loaderFile?.lastPathComponent ?? "Reviewed wl83loader.bin");Spacer();Button("Choose…"){model.selectLoader()}}
+                HStack{Image(systemName:model.stockOK ? "checkmark.seal.fill":"doc").foregroundStyle(model.stockOK ? Color.primary:Color.secondary);Text(model.stockFile?.lastPathComponent ?? "Original stock v040 FWSC");Spacer();Button("Choose…"){model.selectStock()}}
+                HStack{Image(systemName:model.loaderOK ? "checkmark.seal.fill":"doc").foregroundStyle(model.loaderOK ? Color.primary:Color.secondary);Text(model.loaderFile?.lastPathComponent ?? "Reviewed wl83loader.bin");Spacer();Button("Choose…"){model.selectLoader()}}
             }.disabled(model.busy)
             card("2. Enter WL83 recovery"){
                 Text("Stock v040 only. Sends the discovered six-byte SysEx reboot request, then waits for the ROM USB ID. No flash writes.")
                 Text("F0 22 24 35 7D F7").font(.system(.body,design:.monospaced)).textSelection(.enabled)
-                HStack{Button("Enter ROM…"){confirmROM=true}.buttonStyle(.borderedProminent).disabled(model.busy || model.mode != "TANK PRO_040" || !model.stockOK || !model.loaderOK);Button("Check USB state"){model.refreshUSB()}.disabled(model.busy)}
+                HStack{Button("Enter ROM…"){confirmROM=true}.buttonStyle(.borderedProminent).disabled(model.busy || model.mode != "TANK PRO_040" || !model.stockOK || !model.loaderOK);Button("Check USB State"){model.refreshUSB()}.disabled(model.busy)}
             }
             card("3. Read and verify 8 MiB NOR"){
                 Text("Requires one 4C4A:2942 device and administrator permission. Two full physical reads, exact byte comparison and SHA-256 manifest. Supports Winbond EF4017 and GigaDevice C84017.")
-                HStack{Button("Back up physical NOR…"){confirmBackup=true}.buttonStyle(.borderedProminent).disabled(model.busy || model.rom != 1 || model.normal != 0 || !model.stockOK || !model.loaderOK);Button("Verify backup…"){model.verifyBackup()}.disabled(model.busy)}
+                HStack{Button("Back Up Physical NOR…"){confirmBackup=true}.buttonStyle(.borderedProminent).disabled(model.busy || model.rom != 1 || model.normal != 0 || !model.stockOK || !model.loaderOK);Button("Verify Backup…"){model.verifyBackup()}.disabled(model.busy)}
                 if let f=model.backupFolder{Text(f.lastPathComponent).font(.caption).textSelection(.enabled)}
-                if model.backupVerified{Label("Backup verified",systemImage:"checkmark.seal.fill").foregroundStyle(.green)}
-                Text("Keep the full folder private. NAND and firmware restore are not supported. Do not initialize or format the WL83 disk.").font(.caption).foregroundStyle(.secondary)
+                if model.backupVerified{Label("Backup verified",systemImage:"checkmark.seal.fill").foregroundStyle(.primary)}
+                Text("Keep the full folder private. NAND and firmware restore are not supported. Do not initialise or format the WL83 disk.").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -206,14 +214,14 @@ struct StudioView: View {
         VStack(alignment:.leading,spacing:18){
             card("Inspect Tank Pro PRCT"){
                 Text("Import a raw Lumen .bin/.prct image. To compare protected areas and sector changes, validate stock v040 first.")
-                HStack{Button("Choose stock reference…"){model.selectStock()};Button("Inspect image…"){model.inspectImage()}.buttonStyle(.borderedProminent)}.disabled(model.busy)
+                HStack{Button("Choose Stock Reference…"){model.selectStock()};Button("Inspect Image…"){model.inspectImage()}.buttonStyle(.borderedProminent)}.disabled(model.busy)
                 if let f=model.imageFile{Text(f.lastPathComponent).font(.headline)}
                 if !model.reportText.isEmpty{Text(model.reportText).font(.system(.callout,design:.monospaced)).textSelection(.enabled)}
             }
             card("WL83 PRCT installation"){
-                Text("For GigaDevice C84017 / 8 MiB only. Select the reviewed loader and stock v040 in Recovery, then enter WL83 ROM. Dry run saves two complete reads and compares only validated application sectors.")
+                Text("For GigaDevice C84017 / 8 MiB only. Select the reviewed loader and stock v040 in Recovery, then enter WL83 ROM. Dry run saves two complete reads and compares validated application sectors. Choose a new folder, authorise USB access and allow removable-volume access if asked.")
                 HStack{
-                    Button("Live dry run…"){model.prctRecovery()}.buttonStyle(.borderedProminent).disabled(!model.prctDryRunBlockers.isEmpty)
+                    Button("Live Dry Run…"){model.prctRecovery()}.buttonStyle(.borderedProminent).disabled(!model.prctDryRunBlockers.isEmpty)
                     Button("Install PRCT…"){model.prctRecovery(install:true)}.disabled(model.busy || !PRCTInstaller.hardwareWritesEnabled || model.prctPlanBefore == nil || model.rom != 1 || model.normal != 0 || model.report?.stockCompatible != true)
                 }
                 if !model.prctDryRunBlockers.isEmpty {
@@ -232,7 +240,7 @@ struct StudioView: View {
     }
     var logPage:some View {
         card("Session activity"){
-            Button("Copy log"){NSPasteboard.general.clearContents();NSPasteboard.general.setString(model.log.joined(separator:"\n"),forType:.string)}
+            Button("Copy Log"){NSPasteboard.general.clearContents();NSPasteboard.general.setString(model.log.joined(separator:"\n"),forType:.string)}
             Text(model.log.isEmpty ? "No activity yet.":model.log.joined(separator:"\n\n")).font(.system(.callout,design:.monospaced)).textSelection(.enabled)
         }
     }

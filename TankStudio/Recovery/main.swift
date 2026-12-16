@@ -77,6 +77,7 @@ func runPRCT(_ args:[String])throws {
         let ram=try p.image(loader,config:stock.config,prctWriter:install)
         let executable=URL(fileURLWithPath:CommandLine.arguments[0])
         let library=executable.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/Backup/libusb-1.0.dylib")
+        emit("progress",["message":"Verified inputs. Claiming the WL83 USB interface…"])
         let connection=try LibUSBWL83(library:library);defer{connection.close()}
         let reader=WL83Reader(connection,deadline:ProcessInfo.processInfo.systemUptime+3600,prctWriter:install)
         defer {

@@ -168,6 +168,27 @@ import SwiftUI
         let p=NSOpenPanel();p.title=title;p.canChooseDirectories=true;p.canChooseFiles=false;p.canCreateDirectories=true;p.allowsMultipleSelection=false
         return p.runModal() == .OK ? p.url:nil
     }
+    private func newRecoveryFolder(_ title:String,prefix:String)->URL? {
+        let p=NSSavePanel();p.title=title;p.prompt="Authorise and Read";p.canCreateDirectories=true
+        p.directoryURL=FileManager.default.homeDirectoryForCurrentUser
+        p.message="Create a new private backup folder in your home directory, outside Desktop, Documents and Downloads."
+        let date=DateFormatter();date.dateFormat="yyyyMMdd-HHmmss"
+        p.nameFieldStringValue=prefix+date.string(from:Date())
+        guard p.runModal() == .OK,let url=p.url else{return nil}
+        do {
+            try require(!FileManager.default.fileExists(atPath:url.path),"Choose a new folder. Existing backups are never overwritten.")
+            try FileManager.default.createDirectory(at:url,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+            return url
+        }catch{note(error.localizedDescription);return nil}
+    }
+    private func publishRecoveryEvent(_ object:[String:Any]) {
+        if object["event"] as? String=="progress",let message=object["message"] as? String {note(message)}
+        if object["event"] as? String=="diagnostic",let details=object["details"],
+           let data=try? JSONSerialization.data(withJSONObject:details,options:[.sortedKeys]) {
+            note(String(decoding:data,as:UTF8.self))
+        }
+    }
+
     func selectStock(){
         guard let u=selectFile("Choose original Tank Pro v040 FWSC") else{return}
         stockFile=u;stockOK=false;report=nil;reportText="";prctPlanBefore=nil;prctPlanText=""
@@ -240,25 +261,12 @@ import SwiftUI
     func physicalBackup(){
         refreshUSB()
         guard rom==1,normal==0,stockOK,loaderOK,let s=stockFile,let b=loaderFile else{note("Require exactly one ROM, verified stock FWSC and reviewed loader.");return}
-        guard let parent=chooseFolder("Choose parent for private physical NOR backup") else{return}
-        let dir=parent.appendingPathComponent("Tank-Pro-NOR-"+UUID().uuidString)
-        do{try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])}catch{note(error.localizedDescription);return}
-        let helper=Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/PocketTankProBackup")
+        guard let dir=newRecoveryFolder("Save Physical NOR Backup",prefix:"Tank-Pro-NOR-") else{return}
         backupFolder=dir;backupVerified=false
-        run("Administrator NOR read · two 8 MiB passes",work:{
-            try require(FileManager.default.isExecutableFile(atPath:helper.path),"Native ROM helper not installed.")
-            func quote(_ s:String)->String {"'"+s.replacingOccurrences(of:"'",with:"'\\''")+"'"}
-            let command=([helper.path,"--tank-pro-dump","--output",dir.path,"--loader",b.path,"--stock",s.path].map(quote)).joined(separator:" ")
-            let escaped=command.replacingOccurrences(of:"\\",with:"\\\\").replacingOccurrences(of:"\"",with:"\\\"")
-            let proc=Process(),out=Pipe(),err=Pipe()
-            proc.executableURL=URL(fileURLWithPath:"/usr/bin/osascript");proc.arguments=["-e","do shell script \""+escaped+"\" with administrator privileges"]
-            proc.standardOutput=out;proc.standardError=err
-            try proc.run()
-            let data=out.fileHandleForReading.readDataToEndOfFile()
-            let errors=err.fileHandleForReading.readDataToEndOfFile();proc.waitUntilExit()
-            guard proc.terminationStatus==0 else{throw StudioError.message("Administrator helper did not complete: "+String(decoding:errors.suffix(1600),as:UTF8.self))}
-            let lines=String(decoding:data,as:UTF8.self).split(whereSeparator:{ $0.isNewline })
-            guard let last=lines.last,let obj=try? JSONSerialization.jsonObject(with:Data(last.utf8)) as? [String:Any],obj["event"] as? String=="helper_exit",obj["status"] as? Int==0 else{throw StudioError.message("Helper did not confirm success. Inspect backup folder; no verified backup.")}
+        run("Authorise read-only NOR backup",work:{
+            try RecoveryAuthorization.run(["--tank-pro-dump","--output",dir.path,"--loader",b.path,"--stock",s.path]){object in
+                DispatchQueue.main.async{self.publishRecoveryEvent(object)}
+            }
             let hash=try TankProPhysical.verifyFolder(dir)
             let manifest=try JSONSerialization.jsonObject(with:Data(contentsOf:dir.appendingPathComponent("tank-pro-physical.json"))) as? [String:Any]
             return (hash,manifest?["stock_primary_matches"] as? Bool == true)
@@ -277,26 +285,19 @@ import SwiftUI
             alert.addButton(withTitle:"Cancel");alert.addButton(withTitle:"I confirm independent ROM recovery")
             guard alert.runModal() == .alertSecondButtonReturn else{return}
         }
-        guard let parent=chooseFolder(install ? "Save fresh pre-write physical backup":"Save PRCT dry-run backup and plan") else{return}
-        let dir=parent.appendingPathComponent("Tank-Pro-PRCT-"+UUID().uuidString)
-        do{try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])}catch{note(error.localizedDescription);return}
-        let helper=Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/PocketTankProBackup")
+        guard let dir=newRecoveryFolder(install ? "Save Pre-Write Backup":"Save Live Dry Run",prefix:"Tank-Pro-PRCT-") else{return}
         backupFolder=dir;backupVerified=false;prctPlanBefore=nil;prctPlanText=""
-        run(install ? "PRCT installation · do not disconnect":"PRCT dry run · two full NOR reads",work:{
-            try require(FileManager.default.isExecutableFile(atPath:helper.path),"Native ROM helper not installed.")
-            func quote(_ s:String)->String {"'"+s.replacingOccurrences(of:"'",with:"'\\''")+"'"}
-            var args=[helper.path,install ? "--tank-pro-install-prct":"--tank-pro-prct-plan","--output",dir.path,"--loader",b.path,"--stock",s.path,"--image",img.path,"--sha256",r.sha]
+        run(install ? "PRCT installation · do not disconnect":"Authorise read-only PRCT dry run",work:{
+            var args=[install ? "--tank-pro-install-prct":"--tank-pro-prct-plan","--output",dir.path,"--loader",b.path,"--stock",s.path,"--image",img.path,"--sha256",r.sha]
             if install {args += ["--expected-before",approvedBefore!,"--confirm-independent-rom"]}
-            let command=args.map(quote).joined(separator:" ")
-            let escaped=command.replacingOccurrences(of:"\\",with:"\\\\").replacingOccurrences(of:"\"",with:"\\\"")
-            let proc=Process(),out=Pipe(),err=Pipe()
-            proc.executableURL=URL(fileURLWithPath:"/usr/bin/osascript");proc.arguments=["-e","do shell script \""+escaped+"\" with administrator privileges"]
-            proc.standardOutput=out;proc.standardError=err;try proc.run()
-            let data=out.fileHandleForReading.readDataToEndOfFile()
-            let errors=err.fileHandleForReading.readDataToEndOfFile();proc.waitUntilExit()
-            guard proc.terminationStatus==0 else{throw StudioError.message("PRCT helper stopped. Review the saved folder. If an install was started, do not reset or disconnect until the diagnostic is reviewed. "+String(decoding:errors.suffix(1600),as:UTF8.self))}
-            let lines=String(decoding:data,as:UTF8.self).split(whereSeparator:{ $0.isNewline })
-            guard let last=lines.last,let obj=try? JSONSerialization.jsonObject(with:Data(last.utf8)) as? [String:Any],obj["event"] as? String=="helper_exit",obj["status"] as? Int==0 else{throw StudioError.message("Helper did not confirm success. Inspect saved folder.")}
+            do {
+                try RecoveryAuthorization.run(args){object in
+                    DispatchQueue.main.async{self.publishRecoveryEvent(object)}
+                }
+            }catch{
+                let explanation=install ? "Installation stopped. Do not disconnect until the diagnostic is reviewed.":"Dry run stopped. No flash write was sent."
+                throw StudioError.message(explanation+" "+error.localizedDescription)
+            }
             let hash=try TankProPhysical.verifyFolder(dir)
             guard let plan=try JSONSerialization.jsonObject(with:Data(contentsOf:dir.appendingPathComponent("prct-plan.json"))) as? [String:Any],
                   plan["image_sha256"] as? String==r.sha,plan["before_sha256"] as? String==hash,
