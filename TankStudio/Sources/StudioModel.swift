@@ -36,7 +36,21 @@ import SwiftUI
     func refreshUSB() {
         ports=endpoints();normal=usbCount(0x3654,0x7756);rom=usbCount(0x4c4a,0x2942)
         if !ports.contains(where:{$0.id==selected}){selected=ports.count==1 ? ports[0].id:0}
-        if bound?.id != selected || normal != 1 {invalidate()}
+        if rom==1 && normal==0 {
+            let wasROM=mode=="WL83 ROM"
+            invalidate()
+            mode="WL83 ROM"
+            if !wasROM {note("Detected 4C4A:2942. No normal-mode identity available.")}
+        }else if bound?.id != selected || normal != 1 || rom != 0 {invalidate()}
+    }
+    var prctDryRunBlockers:[String] {
+        var missing=[String]()
+        if busy {missing.append("Wait for the current operation to finish.")}
+        if rom != 1 || normal != 0 {missing.append("Connect exactly one WL83 ROM device (4C4A:2942), then refresh USB.")}
+        if !stockOK || stockFile==nil {missing.append("Choose and verify original stock v040 FWSC in Recovery.")}
+        if !loaderOK || loaderFile==nil {missing.append("Choose and verify wl83loader.bin in Recovery.")}
+        if report?.stockCompatible != true || imageFile==nil {missing.append("Inspect the raw Lumen PRCT after verifying the stock reference.")}
+        return missing
     }
     func invalidate(){bound=nil;mode="Not identified";spec=nil;snapshot=nil;params=[];presets=[];selectedSlot=nil}
     func scan(){
@@ -60,7 +74,7 @@ import SwiftUI
             let result=Result{try work()}
             DispatchQueue.main.async {
                 self.busy=false
-                switch result {case .success(let value):success(value);case .failure(let e): self.invalidate();self.note("Stopped: "+e.localizedDescription)}
+                switch result {case .success(let value):success(value);case .failure(let e): self.invalidate();self.refreshUSB();self.note("Stopped: "+e.localizedDescription)}
             }
         }
     }

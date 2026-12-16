@@ -23,7 +23,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Backup"
 xcrun swiftc -swift-version 5 -parse-as-library -O -sdk "$sdk" -target arm64-apple-macos14.0 "${app_sources[@]}" "${frameworks[@]}" -o "$app/Contents/MacOS/TankStudio"
 xcrun clang -O2 -arch arm64 -isysroot "$sdk" -mmacosx-version-min=14.0 -I"$usb" -c Recovery/WL83USB.c -o build/wl83.o
 xcrun swiftc -swift-version 5 -O -sdk "$sdk" -target arm64-apple-macos14.0 -import-objc-header Recovery/WL83USB.h Sources/ProtocolCore.swift Recovery/Protocol.swift Recovery/TankProPhysical.swift Recovery/PRCTInstall.swift Recovery/main.swift build/wl83.o -framework CryptoKit -o "$app/Contents/MacOS/PocketTankProBackup"
-cp "$usb/libusb-1.0.dylib" "$usb/COPYING" "$usb/libusb-1.0.30.tar.gz" "$usb/DEPENDENCIES.json" "$app/Contents/Resources/Backup/"
+cp "$usb/libusb-1.0.dylib" "$usb/COPYING" "$usb/libusb-1.0.40.tar.gz" "$usb/DEPENDENCIES.json" "$app/Contents/Resources/Backup/"
 cp Info.plist "$app/Contents/Info.plist"
 cp README.md Documentation/ANALYSIS.md LICENSE "$app/Contents/Resources/"
 for binary in "$app/Contents/MacOS/TankStudio" "$app/Contents/MacOS/PocketTankProBackup" "$app/Contents/Resources/Backup/libusb-1.0.dylib"; do
@@ -37,6 +37,6 @@ codesign --force --sign - "$app/Contents/MacOS/PocketTankProBackup"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 file "$app/Contents/MacOS/TankStudio" "$app/Contents/MacOS/PocketTankProBackup"
-ditto -c -k --sequesterRsrc --keepParent "$app" build/Tank-Studio-0.3-arm64.zip
-shasum -a 256 build/Tank-Studio-0.3-arm64.zip > build/Tank-Studio-0.3-arm64.zip.sha256
-unzip -tq build/Tank-Studio-0.3-arm64.zip
+ditto -c -k --sequesterRsrc --keepParent "$app" build/Tank-Studio-0.4-arm64.zip
+shasum -a 256 build/Tank-Studio-0.4-arm64.zip > build/Tank-Studio-0.4-arm64.zip.sha256
+unzip -tq build/Tank-Studio-0.4-arm64.zip

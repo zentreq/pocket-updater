@@ -47,7 +47,7 @@ struct StudioView: View {
                 }
                 .listStyle(.sidebar)
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
-                VStack(alignment:.leading,spacing:6){Label(model.mode,systemImage:model.mode=="Not identified" ? "circle.dotted":"circle.fill").foregroundStyle(model.mode=="Not identified" ? Color.secondary:Color.green).font(.caption.bold());Text("Native arm64 · v0.3").font(.caption2).foregroundStyle(.secondary)}
+                VStack(alignment:.leading,spacing:6){Label(model.mode,systemImage:model.mode=="Not identified" ? "circle.dotted":"circle.fill").foregroundStyle(model.mode=="Not identified" ? Color.secondary:Color.green).font(.caption.bold());Text("Native arm64 · v0.4").font(.caption2).foregroundStyle(.secondary)}
                     .padding(18)
             }
             .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
@@ -211,10 +211,17 @@ struct StudioView: View {
                 if !model.reportText.isEmpty{Text(model.reportText).font(.system(.callout,design:.monospaced)).textSelection(.enabled)}
             }
             card("WL83 PRCT installation"){
-                Text("For GigaDevice C84017 / 8 MiB only. Select the reviewed loader and stock v040 in Recovery, then independently enter WL83 ROM. Dry run saves two complete reads and compares only validated application sectors.")
+                Text("For GigaDevice C84017 / 8 MiB only. Select the reviewed loader and stock v040 in Recovery, then enter WL83 ROM. Dry run saves two complete reads and compares only validated application sectors.")
                 HStack{
-                    Button("Live dry run…"){model.prctRecovery()}.buttonStyle(.borderedProminent).disabled(model.busy || model.rom != 1 || model.normal != 0 || !model.stockOK || !model.loaderOK || model.report?.stockCompatible != true)
+                    Button("Live dry run…"){model.prctRecovery()}.buttonStyle(.borderedProminent).disabled(!model.prctDryRunBlockers.isEmpty)
                     Button("Install PRCT…"){model.prctRecovery(install:true)}.disabled(model.busy || !PRCTInstaller.hardwareWritesEnabled || model.prctPlanBefore == nil || model.rom != 1 || model.normal != 0 || model.report?.stockCompatible != true)
+                }
+                if !model.prctDryRunBlockers.isEmpty {
+                    VStack(alignment:.leading,spacing:6) {
+                        ForEach(model.prctDryRunBlockers,id:\.self) { reason in
+                            Label(reason,systemImage:"info.circle").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 if !model.prctPlanText.isEmpty{Text(model.prctPlanText).font(.system(.caption,design:.monospaced)).textSelection(.enabled)}
                 if !PRCTInstaller.hardwareWritesEnabled{Label(PRCTInstaller.lockReason,systemImage:"lock.shield").foregroundStyle(.orange)}
