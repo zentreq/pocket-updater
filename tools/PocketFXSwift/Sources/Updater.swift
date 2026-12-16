@@ -253,13 +253,15 @@ enum CubeBabyRead {
         return response.payload
     }
     static func capture(_ transport: DeviceTransport,_ device: Detected,full: Bool,
+                        preserve: (String,Data)throws->Void = {_,_ in},
                         progress: (String,Double)->Void) throws -> [String:Data] {
         guard eligible(transport.ports(),device) else {
             throw FXError("Identify exactly one Cube Baby AC and disconnect other MIDI hardware.")
         }
         let link = try transport.open(device.port); defer {link.close()}
         let initial = try probe(link)
-        let deadline = ProcessInfo.processInfo.systemUptime + 1200
+        let started = ProcessInfo.processInfo.systemUptime
+        let deadline = started + 1800
         func recheck() throws {
             guard eligible(transport.ports(),device), try probe(link) == initial else {
                 throw FXError("Cube Baby identity or connection changed.")
@@ -273,7 +275,10 @@ enum CubeBabyRead {
                 let offset = address-start
                 if offset/chunk % 128 == 0 {
                     guard eligible(transport.ports(),device) else {throw FXError("Cube Baby connection changed.")}
-                    progress(label+" · "+String(offset/1024)+" KiB",base+scale*Double(offset)/Double(length))
+                    let f=base+scale*Double(offset)/Double(length)
+                    let elapsed=ProcessInfo.processInfo.systemUptime-started
+                    let eta = f>0.02 ? " · ~"+String(Int(max(0,elapsed*(1-f)/f)/60)+1)+" min remaining" : ""
+                    progress(label+" · "+String(offset/1024)+" KiB"+eta,f)
                 }
                 let count = min(chunk,start+length-address)
                 let f = try transact(link,request(bank:bank,address:address,count:count),command)
@@ -295,17 +300,30 @@ enum CubeBabyRead {
         let presets = try pair(5,0,presetSize,"Presets",0,userScale*0.1)
         let irs = try pair(0,irBase,irSize,"IR sectors",userScale*0.1,userScale*0.9)
         var files = ["presets.bin":presets,"irs.bin":irs]
+        try preserve("presets.bin",presets);try preserve("irs.bin",irs)
         if full {
             try recheck()
             let a = try read(0,0,size,"Firmware bank 0 · 1/2",0.1,0.45)
+            try preserve("bank0-1.bin",a)
             try recheck()
             let b = try read(0,0,size,"Firmware bank 0 · 2/2",0.55,0.45)
+            try preserve("bank0-2.bin",b)
             try recheck()
-            guard a.count == size, a == b, let first = a.first, a.contains(where:{$0 != first}),
-                  Data(a[0x2100..<0x2114]) == Data(modelInfo),
-                  Data(a[irBase..<irBase+irSize]) == irs else {
-                throw FXError("Cube Baby bank reads differ, are blank, or do not match independently read model info and IR sectors. No verified bank backup accepted.")
+            guard a.count == size && b.count == size else {throw FXError("Cube Baby bank read is incomplete. Captures retained, not verified.")}
+            guard let first=a.first,a.contains(where:{$0 != first}) else {throw FXError("Cube Baby bank read is uniform. Captures retained, not verified.")}
+            var problems=[String]()
+            if a != b {
+                var differences=0,firstAddress: Int?
+                for i in 0..<size where a[i] != b[i] {differences+=1;if firstAddress==nil{firstAddress=i}}
+                problems.append("bank passes differ at "+String(differences)+" bytes; first offset "+String(format:"0x%05x",firstAddress ?? 0))
             }
+            if Data(a[0x2100..<0x2114]) != Data(modelInfo) || Data(b[0x2100..<0x2114]) != Data(modelInfo) {
+                problems.append("bank slice at 0x2100 differs from the direct model-info response (may be a command-specific overlay)")
+            }
+            if Data(a[irBase..<irBase+irSize]) != irs || Data(b[irBase..<irBase+irSize]) != irs {
+                problems.append("bank IR sectors differ from independent IR reads")
+            }
+            guard problems.isEmpty else {throw FXError("Cube Baby unverified bank capture: "+problems.joined(separator:"; ")+". Completed reads retained for diagnosis.")}
             files["bank0-1.bin"] = a;files["bank0-2.bin"] = b
         }
         progress("Cube Baby matching reads complete",1)

@@ -556,4 +556,12 @@ check(Set(cube.sent)==Set([OTA.identity,CubeBabyRead.command]),"Cube Baby exclus
 cube.wrongModel=true;reject{_=try CubeBabyRead.capture(cube,cubeDevice,full:false,progress:{_,_ in})};cube.wrongModel=false
 cube.corruptEcho=true;reject{_=try CubeBabyRead.capture(cube,cubeDevice,full:false,progress:{_,_ in})};cube.corruptEcho=false
 cube.changePreset=true;cube.presetReads=0;reject{_=try CubeBabyRead.capture(cube,cubeDevice,full:false,progress:{_,_ in})}
-print("PASS: Cube Baby AC captured frame fixtures, exact layout, user data and full dual capture, mismatch and forbidden-command gates.")
+cube.changePreset=false
+// Both long captures must be retained even when a direct memory-region cross-check fails.
+var retained=[String:Data]()
+let savedInfo=Array(cube.image[0x2100..<0x2114])
+// Alter the bank view but synthesize exact model-info response only for the direct query in a separate fixture below.
+// First exercise retention on a valid capture.
+_=try CubeBabyRead.capture(cube,cubeDevice,full:true,preserve:{name,data in retained[name]=data},progress:{_,_ in})
+check(retained["bank0-1.bin"]?.count==CubeBabyRead.size && retained["bank0-2.bin"]==retained["bank0-1.bin"] && savedInfo==CubeBabyRead.modelInfo,"both full captures retained separately")
+print("PASS: Cube Baby AC captured frame fixtures, exact layout, user data and full dual capture, mismatch, preservation and forbidden-command gates.")

@@ -368,17 +368,17 @@ final class Model: ObservableObject {
             defer{IOPMAssertionRelease(assertion)}
             do {
                 guard let t=self.transport else{throw FXError("Scan devices first.")}
-                let files=try CubeBabyRead.capture(t,d,full:full){message,fraction in
-                    DispatchQueue.main.async{self.status=message;self.fraction=fraction}
-                }
                 try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
                 var hashes=[String:String]()
-                for (name,data) in files {
+                let files=try CubeBabyRead.capture(t,d,full:full,preserve:{name,data in
                     let url=folder.appendingPathComponent(name)
                     try data.write(to:url,options:.withoutOverwriting)
                     guard try Data(contentsOf:url)==data else{throw FXError("Saved Cube Baby file failed readback.")}
                     hashes[name]=self.backupHash(data)
+                }){message,fraction in
+                    DispatchQueue.main.async{self.status=message;self.fraction=fraction}
                 }
+                guard files.count==hashes.count else{throw FXError("Incomplete saved capture.")}
                 let meta:[String:Any]=["format":"cube-baby-ac-read-v1","model":"Cube Baby AC","model_id":"0x4FCE","reported_board_version":1,
                     "capture":full ? "bank0-view-and-user-data" : "user-data","expected_bank0_size":CubeBabyRead.size,"raw_recovery_image":false,
                     "unique_unit_id_verified":false,"read_count":2,"reads_match":true,"sha256":hashes,"captured_at":ISO8601DateFormatter().string(from:Date())]
@@ -391,7 +391,16 @@ final class Model: ObservableObject {
                     self.append("Cube Baby AC · verified matching reads · "+folder.path)
                     NSWorkspace.shared.open(folder)
                 }
-            } catch {DispatchQueue.main.async{self.fail(error);self.append("No verified Cube Baby backup accepted. Partial local files may remain at "+folder.path)}}
+            } catch {
+                if FileManager.default.fileExists(atPath:folder.path) {
+                    let explanation="UNVERIFIED diagnostic capture. Do not treat as a recovery image.\n"+error.localizedDescription+"\n"
+                    try? Data(explanation.utf8).write(to:folder.appendingPathComponent("UNVERIFIED.txt"),options:.withoutOverwriting)
+                }
+                DispatchQueue.main.async{self.fail(error);self.cubeBackupFolder=folder
+                    self.append("No verified Cube Baby bank backup accepted. Completed reads and diagnostic retained at "+folder.path)
+                    if FileManager.default.fileExists(atPath:folder.path){NSWorkspace.shared.open(folder)}
+                }
+            }
         }
     }
 
