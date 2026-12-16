@@ -27,10 +27,31 @@ struct StudioView: View {
             VStack(alignment:.leading,spacing:0) {
                 HStack(spacing:10){Image(systemName:"waveform.path").font(.system(size:25,weight:.semibold)).foregroundStyle(.cyan);VStack(alignment:.leading){Text("Tank Studio").font(.title2.bold());Text("M-VAVE Tank Pro").font(.caption).foregroundStyle(.secondary)}}
                     .padding(18)
-                List(selection:$section){ForEach(Section.allCases){item in Label(item.rawValue,systemImage:item.icon).tag(item)}}.listStyle(.sidebar)
-                VStack(alignment:.leading,spacing:6){Label(model.mode,systemImage:model.mode=="Not identified" ? "circle.dotted":"circle.fill").foregroundStyle(model.mode=="Not identified" ? Color.secondary:Color.green).font(.caption.bold());Text("Native arm64 · v0.2").font(.caption2).foregroundStyle(.secondary)}
+                List(selection:$section) {
+                    ForEach(Section.allCases) { item in
+                        HStack(spacing:10) {
+                            Image(systemName:item.icon)
+                                .frame(width:22,alignment:.center)
+                                .accessibilityHidden(true)
+                            Text(item.rawValue)
+                                .lineLimit(1)
+                                .fixedSize(horizontal:true,vertical:false)
+                                .layoutPriority(1)
+                        }
+                        .frame(maxWidth:.infinity,alignment:.leading)
+                        .contentShape(Rectangle())
+                        .tag(item)
+                        .help(item.rawValue)
+                        .accessibilityLabel(item.rawValue)
+                    }
+                }
+                .listStyle(.sidebar)
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
+                VStack(alignment:.leading,spacing:6){Label(model.mode,systemImage:model.mode=="Not identified" ? "circle.dotted":"circle.fill").foregroundStyle(model.mode=="Not identified" ? Color.secondary:Color.green).font(.caption.bold());Text("Native arm64 · v0.3").font(.caption2).foregroundStyle(.secondary)}
                     .padding(18)
-            }.navigationSplitViewColumnWidth(min:190,ideal:210)
+            }
+            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
+            .navigationSplitViewColumnWidth(min:220,ideal:250,max:320)
         } detail: {
             VStack(spacing:0){
                 HStack{
