@@ -25,6 +25,7 @@ final class LibUSBWL83: WL83Pipe {
         return bytes
     }
     func close(){if let h=handle{wl83_usb_close(h);handle=nil}}
+    func closeWithoutReattachment(){if let h=handle{wl83_usb_close_no_reattach(h);handle=nil}}
     deinit{close()}
 }
 
@@ -82,6 +83,7 @@ func runPRCT(_ args:[String])throws {
             if reader.phase == .loader {
                 if reader.mutationStarted && !reader.mutationFinished {
                     emit("diagnostic",["message":"PHYSICAL WRITE INCOMPLETE. Keep ROM powered. Do not retry, disconnect or reset."])
+                    connection.closeWithoutReattachment()
                 }else{try? reader.reset()}
             }
         }

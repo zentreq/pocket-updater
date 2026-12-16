@@ -20,9 +20,9 @@ jobs:
       - name: Upload compiled arm64 application
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Tank-Studio-0.1-arm64
+          name: Tank-Studio-0.2-arm64
           path: |
-            TankStudio/build/Tank-Studio-0.1-arm64.zip
-            TankStudio/build/Tank-Studio-0.1-arm64.zip.sha256
+            TankStudio/build/Tank-Studio-0.2-arm64.zip
+            TankStudio/build/Tank-Studio-0.2-arm64.zip.sha256
           if-no-files-found: error
           retention-days: 30

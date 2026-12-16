@@ -8,5 +8,6 @@ void *wl83_usb_open(const char *library, char *error, size_t error_size);
 int wl83_usb_send(void *handle, const uint8_t *bytes, int size, int timeout_ms);
 int wl83_usb_receive(void *handle, uint8_t *bytes, int size, int timeout_ms);
 void wl83_usb_close(void *handle);
+void wl83_usb_close_no_reattach(void *handle);
 #endif
 

@@ -37,6 +37,6 @@ codesign --force --sign - "$app/Contents/MacOS/PocketTankProBackup"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 file "$app/Contents/MacOS/TankStudio" "$app/Contents/MacOS/PocketTankProBackup"
-ditto -c -k --sequesterRsrc --keepParent "$app" build/Tank-Studio-0.1-arm64.zip
-shasum -a 256 build/Tank-Studio-0.1-arm64.zip > build/Tank-Studio-0.1-arm64.zip.sha256
-unzip -tq build/Tank-Studio-0.1-arm64.zip
+ditto -c -k --sequesterRsrc --keepParent "$app" build/Tank-Studio-0.2-arm64.zip
+shasum -a 256 build/Tank-Studio-0.2-arm64.zip > build/Tank-Studio-0.2-arm64.zip.sha256
+unzip -tq build/Tank-Studio-0.2-arm64.zip

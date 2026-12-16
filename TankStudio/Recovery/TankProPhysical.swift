@@ -299,13 +299,13 @@ final class WL83Reader {
     func erasePRCT(_ address:Int)throws {
         guard prctWriter,erased==nil,authorized.keys.min()==address else{throw FXError("Unexpected PRCT sector erase.")}
         mutationStarted=true
-        let r=try transact(TankProPhysical.cdb(0xfb01,address),count:16,timeout:20000,authorizedSector:address)
+        let r=try transact(TankProPhysical.cdb(0xfb01,address),count:16,timeout:15000,authorizedSector:address)
         guard Array(r.prefix(2))==[0xfb,0x01] else{throw FXError("Sector erase acknowledgement mismatch.")}
         erased=address
     }
     func programPRCT(_ address:Int,bytes:Data)throws {
         guard prctWriter,erased==address,authorized[address]==bytes else{throw FXError("Unexpected PRCT sector program.")}
-        _=try transact(TankProPhysical.cdb(0xfb04,address,bytes.count),count:bytes.count,outgoing:Array(bytes),timeout:20000,authorizedSector:address,approvedPayload:bytes)
+        _=try transact(TankProPhysical.cdb(0xfb04,address,bytes.count),count:bytes.count,outgoing:Array(bytes),timeout:15000,authorizedSector:address,approvedPayload:bytes)
     }
     func completePRCTSector(_ address:Int,readback:Data)throws {
         guard erased==address,authorized[address]==readback else{throw FXError("PRCT sector verification failed.")}

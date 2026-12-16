@@ -24,18 +24,21 @@ struct wl83_usb {
 #undef FIELD
 };
 
-void wl83_usb_close(void *opaque) {
+static void close_impl(void *opaque, int reattach) {
     struct wl83_usb *u = opaque;
     if (!u) return;
     if (u->dev) {
         if (u->claimed) u->libusb_release_interface(u->dev,u->interface);
-        if (u->detached) u->libusb_attach_kernel_driver(u->dev,u->interface);
+        if (u->detached && reattach) u->libusb_attach_kernel_driver(u->dev,u->interface);
         u->libusb_close(u->dev);
     }
     if (u->ctx) u->libusb_exit(u->ctx);
     if (u->lib) dlclose(u->lib);
     free(u);
 }
+
+void wl83_usb_close(void *opaque) { close_impl(opaque,1); }
+void wl83_usb_close_no_reattach(void *opaque) { close_impl(opaque,0); }
 
 void *wl83_usb_open(const char *library, char *error, size_t error_size) {
     struct wl83_usb *u = calloc(1,sizeof(*u));
