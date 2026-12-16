@@ -48,7 +48,7 @@ do {
             "transport":"IOUSBHost","helper_version":ROMBackup.version,"effective_uid":Int(geteuid()),"real_uid":Int(getuid()),"parent_pid":Int(getppid()),"session_id":Int(getsid(0))]])
         do {
             let connection = try NativeUSB.open(); defer { connection.close() }
-            let session = ROMReader(ROMBulk(connection)), flashID = try session.start(reader)
+            let session = ROMReader(ROMBulk(connection)), flashID = try session.start(reader,tank:TankGBackup.supported(identity))
             try ROMFiles.save(session,folder:folder,identity:identity,flashID:flashID,deadline:deadline)
         }
         ROMBackup.emit("helper_exit",["status":0])

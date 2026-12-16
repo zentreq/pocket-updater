@@ -51,11 +51,11 @@ final class Model: ObservableObject {
     private var transport: CoreTransport?
     var canBackUp: Bool {
         guard let d = detected else { return false }
-        return !busy && OTA.allowed(d.identity) && !d.identity.hasPrefix("ota-") && ports == [d.port]
+        return !busy && TankGBackup.original(d.identity) && ports == [d.port]
     }
     var canConfirmBackup: Bool {
         guard let d = detected, let b = backup else { return false }
-        return !busy && (BackupEvidence.originalIdentity(d.identity) == b.identity ||
+        return !busy && OTA.allowed(d.identity) && (BackupEvidence.originalIdentity(d.identity) == b.identity ||
             (package?.acceptsBackup(identity:b.identity,size:b.byteCount,for:d.identity) ?? false))
     }
     var updateBlocker: String? {
@@ -105,7 +105,7 @@ final class Model: ObservableObject {
         work.async {
             do {
                 guard let t=self.transport else { throw FXError("Scan devices first.") }; let d = try self.updater(t).detect(p)
-                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (OTA.allowed(d.identity) || OTA.fm1(d.identity)) ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
+                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (TankGBackup.original(d.identity) || OTA.fm1(d.identity)) ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
             } catch { DispatchQueue.main.async { self.fail(error) } }
         }
     }
@@ -451,6 +451,7 @@ final class Model: ObservableObject {
     }
     func requestBackup(_ mode: BackupMode) {
         guard canBackUp else { return }
+        if let d = detected, TankGBackup.supported(d.identity), !mode.administrator { return }
         append("Backup requested: " + mode.rawValue)
         let alert = NSAlert()
         alert.messageText = mode.administrator ? "Authorize USB ROM Access?" : "Back Up Original Firmware?"
@@ -473,7 +474,7 @@ final class Model: ObservableObject {
         panel.canCreateDirectories = true
         if administrator { panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser }
         let date = DateFormatter(); date.dateFormat = "yyyyMMdd-HHmmss"
-        panel.nameFieldStringValue = "PocketFX-\(device.identity.replacingOccurrences(of:" ",with:"-"))-\(date.string(from:Date()))"
+        panel.nameFieldStringValue = TankGBackup.supported(device.identity) ? "backup_"+date.string(from:Date()) : "PocketFX-\(device.identity.replacingOccurrences(of:" ",with:"-"))-\(date.string(from:Date()))"
         guard panel.runModal() == .OK, let folder = panel.url, canBackUp else { return }
         do {
             guard !FileManager.default.fileExists(atPath:folder.path) else { throw FXError("Choose a new folder; existing backups are never overwritten.") }
@@ -513,9 +514,10 @@ final class Model: ObservableObject {
                     defer { link.close() }
                     guard try self.updater(transport).identity(link) == device.identity else { throw FXError("Device identity changed; backup was not started.") }
                     Thread.sleep(forTimeInterval:0.3)
+                    try runner.run(["--preflight"],nativeUSB:administrator)
                     try link.send([0xf0,0x22,0x24,0x35,0x7d,0xf7])
                     enteredROM = true
-                    for _ in 0..<2 { Thread.sleep(forTimeInterval:0.02); try? link.send([0xf0,0x22,0x24,0x35,0x7d,0xf7]) }
+                    if !TankGBackup.supported(device.identity) { for _ in 0..<2 { Thread.sleep(forTimeInterval:0.02); try? link.send([0xf0,0x22,0x24,0x35,0x7d,0xf7]) } }
                 }
                 DispatchQueue.main.async { self.detected=nil; self.append("Original identity rechecked: \(device.identity). Requested USB ROM mode for backup.") }
                 let arguments = mode.dumpArguments(folder:folder,identity:device.identity)
@@ -572,8 +574,8 @@ final class Model: ObservableObject {
                         self.fm1Backup=b; self.status="FM-1 backup hash and metadata verified. Recovery FWSC is selected separately."
                         self.append("Imported verified FM-1 full backup for \(b.identity): \(b.sha256).")
                     case .amp(let b):
-                        self.backup=b; self.status="Pocket AMP/Fame backup verified: \(b.identity). It will be remembered after your next confirmed flash."
-                        self.append("Imported verified Pocket AMP/Fame backup for \(b.identity): \(b.sha256).")
+                        self.backup=b; self.status=TankGBackup.supported(b.identity) ? "Tank-G factory backup verified. Read-only; no restore or update support." : "Pocket AMP/Fame backup verified: \(b.identity). It will be remembered after your next confirmed flash."
+                        self.append("Imported verified physical backup for \(b.identity): \(b.sha256).")
                     }
                 }
             } catch { DispatchQueue.main.async { self.fail(error) } }
@@ -746,7 +748,7 @@ struct ContentView: View {
                     HStack { Button("Scan Again") {model.scan()}.disabled(model.busy); Button("Diagnostics") {page=1} }
                 }
                 else { HStack { Picker("MIDI port",selection:$model.selected) { ForEach(model.ports,id:\.source) { p in Text(p.name).tag(p.source) } }.onChange(of:model.selected) { _ in model.detected=nil;model.consent=false;model.backupConfirmed=false };Button("Identify") { model.identify() } }.disabled(model.busy) }
-                if let d=model.detected { ValueRow(key:"Identity",value:d.identity);ValueRow(key:"Update support",value:HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro · identity only, no writes" : PadStockRead.knownIdentity(d.identity) ? "Pad · read-only backup (private port required)" : OTA.fm1(d.identity) ? "FM-1 · experimental OTA" : (OTA.allowed(d.identity) ? (OTA.family(d.identity)=="URM Tour FX" ? "Experimental Fame support":"Pocket AMP") : "Not supported")) }
+                if let d=model.detected { ValueRow(key:"Identity",value:d.identity);ValueRow(key:"Update support",value:HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro · identity only, no writes" : PadStockRead.knownIdentity(d.identity) ? "Pad · read-only backup (private port required)" : OTA.fm1(d.identity) ? "FM-1 · experimental OTA" : TankGBackup.supported(d.identity) ? "Tank-G v2 · experimental backup only" : (OTA.allowed(d.identity) ? (OTA.family(d.identity)=="URM Tour FX" ? "Experimental Fame support":"Pocket AMP") : "Not supported")) }
             }
             Card(title:"Firmware",symbol:"doc") {
                 Text("Open an FWSC or ZIP, or paste a public GitHub release link to download firmware and its SHA-256.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -858,8 +860,8 @@ struct ContentView: View {
                 Button("Choose FM-1 Recovery FWSC…") {model.chooseFM1Recovery()}.disabled(model.busy)
             }
         }
-        if model.detected.map({OTA.allowed($0.identity)}) == true || model.backup != nil {
-        Card(title:"Current firmware backup (Pocket AMP / Fame)",symbol:"externaldrive") {
+        if model.detected.map({TankGBackup.original($0.identity)}) == true || model.backup != nil {
+        Card(title:"Physical flash backup (Pocket AMP / Fame / Tank-G v2)",symbol:"externaldrive") {
             Text("Reads the full flash twice and checks both copies. Verify an extracted backup folder or its manifest.json. Raw flash restoration is not implemented.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
             if let backup = model.backup {
                 ValueRow(key:"Original identity",value:backup.identity)
@@ -871,7 +873,7 @@ struct ContentView: View {
                 Button("Back Up Current Firmware (Native USB)…") { model.requestBackup(.administrator) }.buttonStyle(.borderedProminent).disabled(!model.canBackUp)
                 Button("Verify Existing Backup…") { model.verifyBackup() }.disabled(model.busy)
             }
-            Text("Uses direct administrator authorization. Allow removable-volume access if macOS asks; checks destination before ROM mode.").font(pocketFont(11)).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text("Tank-G: experimental native USB backup only, limited to TANK-Gv2_097. Includes GHR-compatible files. Uses direct administrator authorization; allow removable-volume access and ignore any disk-format prompt.").font(pocketFont(11)).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
             if !model.canBackUp && model.backup == nil && !model.busy {
                 Text("Identify the device in its normal firmware mode before backing up.").font(pocketFont(11)).foregroundColor(.secondary)
             }

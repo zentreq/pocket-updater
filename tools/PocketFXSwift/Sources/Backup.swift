@@ -72,7 +72,7 @@ struct BackupEvidence: Equatable {
         let data = try read(folder.appendingPathComponent("manifest.json"), maximum: 65536)
         let manifest = try JSONDecoder().decode(Manifest.self, from: data)
         guard manifest.schema == 1, manifest.kind == "pocketfx-original-flash", manifest.reads_match,
-              OTA.allowed(manifest.original_identity), !manifest.original_identity.hasPrefix("ota-"),
+              TankGBackup.original(manifest.original_identity),
               manifest.loader_git_blob == readerBlob,
               manifest.files == ["flash-1.bin", "flash-2.bin"],
               (524288...16777216).contains(manifest.flash_size),
@@ -85,6 +85,12 @@ struct BackupEvidence: Equatable {
         guard one.count == manifest.flash_size, two.count == one.count, one == two,
               let first = one.first, one.contains(where: { $0 != first }), hash(one) == manifest.sha256 else {
             throw FXError("Backup reads differ, are incomplete, or fail their SHA-256 check.")
+        }
+        if TankGBackup.supported(manifest.original_identity) {
+            try TankGBackup.validate(one)
+            let exported = try read(folder.appendingPathComponent("flash_full_1MiB.bin"),maximum:TankGBackup.size)
+            let sums = try read(folder.appendingPathComponent("SHA256SUMS.txt"),maximum:1024)
+            guard exported == one, String(data:sums,encoding:.utf8)?.trimmingCharacters(in:.whitespacesAndNewlines) == manifest.sha256+" *flash_full_1MiB.bin" else { throw FXError("Tank-G GHR export differs from verified reads.") }
         }
         return BackupEvidence(directory: folder, identity: manifest.original_identity,
                               byteCount: manifest.flash_size, sha256: manifest.sha256)
@@ -276,7 +282,7 @@ struct BackupRunner {
         else { throw FXError("Administrator access is limited to the explicit ROM backup and destination check actions.") }
         guard arguments.count == prefix + 4, arguments[prefix] == "--output",
               arguments[prefix+1].hasPrefix("/"), arguments[prefix+2] == "--identity",
-              OTA.allowed(arguments[prefix+3]), !arguments[prefix+3].hasPrefix("ota-"),
+              TankGBackup.original(arguments[prefix+3]),
               arguments.allSatisfy({ !$0.utf8.contains(0) }) else {
             throw FXError("Invalid administrator backup arguments.")
         }

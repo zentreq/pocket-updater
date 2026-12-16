@@ -5,12 +5,12 @@ import CryptoKit
 import Darwin
 
 enum ROMBackup {
-    static let version = "0.3.3"
+    static let version = "0.3.4"
     static let readerBlob = "3b47cffaf7bd87f27163ca7bf0c7deb0c783ac87"
     static let readerSize = 24064
     static let ram = 0x1C02000
     static let chunk = 512
-    static func original(_ identity: String) -> Bool { OTA.allowed(identity) && !identity.hasPrefix("ota-") }
+    static func original(_ identity: String) -> Bool { TankGBackup.original(identity) }
     static func sha256(_ data: Data) -> String { SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined() }
     static func verifyReader(_ bytes: [UInt8]) throws {
         let header = Array("blob \(bytes.count)\0".utf8)
@@ -108,12 +108,13 @@ final class ROMReader {
     let transport: ROMCommands
     init(_ transport: ROMCommands) { self.transport = transport }
     var flashSize: Int { transport.flashSize }
+    private(set) var tankKey: Int?
     private func response(_ opcode: Int, _ args: [UInt8] = []) throws -> [UInt8] {
         let bytes = try transport.transfer(ROMBackup.cdb(opcode,args),count:16,outgoing:nil)
         guard bytes.count == 16, Array(bytes.prefix(2)) == ROMBackup.be(opcode,2) else { throw FXError("The RAM reader returned an unexpected command response.") }
         return Array(bytes.dropFirst(2))
     }
-    func start(_ bytes: [UInt8], verify: ([UInt8]) throws -> Void = ROMBackup.verifyReader) throws -> Int {
+    func start(_ bytes: [UInt8], verify: ([UInt8]) throws -> Void = ROMBackup.verifyReader, tank: Bool = false) throws -> Int {
         try verify(bytes)
         let inquiry = try transport.transfer([0x12,0,0,0,0x24,0],count:36,outgoing:nil)
         guard inquiry.count == 36, String(bytes:inquiry[16..<32],encoding:.ascii)?.trimmingCharacters(in:.whitespaces) == "UBOOT1.00" else { throw FXError("USB device is not the expected UBOOT1.00 ROM loader.") }
@@ -126,9 +127,11 @@ final class ROMReader {
             _ = try transport.transfer(ROMBackup.cdb(0xFB06,args),count:chunk.count,outgoing:chunk)
         }
         _ = try response(0xFB08,ROMBackup.be(ROMBackup.ram,4)+ROMBackup.be(1,2))
-        _ = try response(0xFC09,ROMBackup.be(0xAC6900,4))
+        let keyReply = try response(0xFC09,ROMBackup.be(0xAC6900,4))
+        if tank { tankKey = try TankGBackup.chipKey(keyReply) }
         let info = try response(0xFC0A), flashID = OTA.le(info,2,4), capacity = flashID & 255
         guard [0x03,0x16].contains(Int(info[0])), (0x13...0x18).contains(capacity) else { throw FXError("Unsupported flash type or capacity; no flash read was started.") }
+        if tank, Int(info[0]) != 3 || capacity != 0x14 { throw FXError("Tank-G backup requires the expected 1 MiB SPI flash; no flash read started.") }
         transport.flashSize = 1 << capacity
         return flashID
     }
@@ -173,6 +176,8 @@ enum ROMFiles {
                      event: (String,[String:Any]) -> Void = ROMBackup.emit) throws {
         guard ROMBackup.original(identity), (524288...16777216).contains(reader.flashSize), reader.flashSize & (reader.flashSize-1) == 0 else { throw FXError("Unsupported original identity or flash size.") }
         let owner = try validate(folder), size = reader.flashSize
+        let tank = TankGBackup.supported(identity)
+        if tank { guard size == TankGBackup.size, reader.tankKey != nil else { throw FXError("Tank-G capacity or live chip key not verified.") } }
         var hashes = [String]()
         for pass in 1...2 {
             let partial = folder.appendingPathComponent("flash-\(pass).partial")
@@ -195,10 +200,22 @@ enum ROMFiles {
             } catch { try? stream.close(); throw error }
         }
         guard hashes[0] == hashes[1] else { throw FXError("The two flash reads differ. Keep these files for diagnosis; this is not a verified backup.") }
+        if tank {
+            let one = try Data(contentsOf:folder.appendingPathComponent("flash-1.bin"))
+            let two = try Data(contentsOf:folder.appendingPathComponent("flash-2.bin"))
+            guard one == two, ROMBackup.sha256(one) == hashes[0] else { throw FXError("Tank-G local readback mismatch.") }
+            try TankGBackup.validate(one,liveKey:reader.tankKey)
+            for (name,data) in [("flash_full_1MiB.bin",one),("SHA256SUMS.txt",Data((hashes[0]+" *flash_full_1MiB.bin\n").utf8)),("KEEP THIS FOLDER.txt",Data("Private Tank-G factory flash backup; keep an offline copy. Restore is not implemented in Pocket Updater.\n".utf8))] {
+                let stream = try exclusive(folder.appendingPathComponent(name),owner:owner)
+                defer { try? stream.close() }
+                try stream.write(contentsOf:data); try stream.synchronize(); try stream.close()
+                guard try Data(contentsOf:folder.appendingPathComponent(name)) == data else { throw FXError("Tank-G export readback failed.") }
+            }
+        }
         let manifest: [String:Any] = ["schema":1,"kind":"pocketfx-original-flash","original_identity":identity,
             "flash_size":size,"sha256":hashes[0],"files":["flash-1.bin","flash-2.bin"],"reads_match":true,
             "loader_git_blob":ROMBackup.readerBlob,"flash_id":String(format:"%08x",flashID),
-            "created_utc":ISO8601DateFormatter().string(from:Date()),"transport":"IOUSBHost","helper_version":ROMBackup.version]
+            "tank_ghr_layout_validated":tank,"created_utc":ISO8601DateFormatter().string(from:Date()),"transport":"IOUSBHost","helper_version":ROMBackup.version]
         let stream = try exclusive(folder.appendingPathComponent("manifest.json"),owner:owner)
         do { try stream.write(contentsOf:JSONSerialization.data(withJSONObject:manifest,options:[.prettyPrinted,.sortedKeys])); try stream.synchronize(); try stream.close() }
         catch { try? stream.close(); throw error }

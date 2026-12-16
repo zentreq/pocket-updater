@@ -96,3 +96,38 @@ let errors = native.details["native_errors"] as? [[String:Any]]
 check(errors?.last?["code_hex"] as? String == "0xe00002c1","underlying native error code retained")
 check(native.details["native_domain"] as? String == "OuterDomain","native error domain retained")
 print("PASS: \(checks) native ROM checks: command fixtures, forbidden writes, reader/ROM identity, double-read backup, GUI verification, failed-output handling, permissions and native error chains.")
+
+check(TankGBackup.supported("TANK-Gv2_097"),"GHR tested identity admitted for backup")
+for id in ["TANK-G_097","TANK-Gv2_099","ota-TANK-Gv2_097","GHR-AMBIENT-0.11","TANK PRO_040"] {
+    check(!TankGBackup.supported(id),"unsupported Tank-G identity rejected")
+}
+check(!OTA.allowed("TANK-Gv2_097"),"backup does not broaden OTA")
+let tankFixture = FlashFixture()
+reject("Tank-G wrong capacity") { _ = try ROMReader(tankFixture).start(Array(repeating:1,count:ROMBackup.readerSize),verify:{ _ in },tank:true) }
+check(tankFixture.reads == 0,"wrong capacity before flash read")
+reject("Tank-G wrong size") { try TankGBackup.validate(Data(repeating:0,count:524288)) }
+reject("Tank-G bad layout") { try TankGBackup.validate(Data(repeating:0,count:TankGBackup.size)) }
+let testKey = 0x1234
+var plain = [UInt8](repeating:0,count:TankGBackup.areaLength)
+func put(_ at:Int,_ val:Int,_ count:Int) { plain.replaceSubrange(at..<at+count,with:ROMBackup.le(val,count)) }
+func entry(_ at:Int,_ label:String,_ offset:Int,_ size:Int,_ crc:Int) {
+    put(at+2,crc,2);put(at+4,offset,4);put(at+8,size,4)
+    plain.replaceSubrange(at+16..<at+16+label.utf8.count,with:label.utf8)
+    put(at,TankGBackup.crc(plain[(at+2)..<(at+32)]),2)
+}
+let appStart=0x120, cfgStart=0x1120, end=0x1140
+plain[appStart]=42
+entry(32,"app.bin",appStart,cfgStart-appStart,TankGBackup.crc(plain[appStart..<cfgStart]))
+entry(64,"cfg_tool.bin",cfgStart,end-cfgStart,TankGBackup.crc(plain[cfgStart..<end]))
+for i in 3..<8 {entry(i*32,"reserved",0,0,0)}
+entry(0,"app_area_head",0x02000120,end,TankGBackup.crc(plain[32..<end]))
+entry(end,"cfg",0,32,0)
+var raw = Data(repeating:0,count:TankGBackup.size)
+raw.replaceSubrange(TankGBackup.areaStart..<TankGBackup.areaStart+TankGBackup.areaLength,with:TankGBackup.sfc(plain[...],key:testKey))
+try TankGBackup.validate(raw,liveKey:testKey)
+reject("foreign live key") { try TankGBackup.validate(raw,liveKey:0x4321) }
+var damaged=raw;damaged[TankGBackup.areaStart+appStart]^=1
+reject("damaged application CRC") { try TankGBackup.validate(damaged,liveKey:testKey) }
+try BackupRunner.validateAdministratorArguments(["--dump","--capture-rom","--output","/tmp/tank","--identity","TANK-Gv2_097"])
+reject("wrong model admin admission") {try BackupRunner.validateAdministratorArguments(["--dump","--capture-rom","--output","/tmp/tank","--identity","TANK-Gv2_099"])}
+print("PASS: Tank-G backup-only admission, capacity and synthetic SFC/CRC validation.")

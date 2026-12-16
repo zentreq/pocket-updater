@@ -654,3 +654,87 @@ extension HushResearch {
         }
     }
 }
+
+ // GHR AMBIENT 0.11, GPL-3.0-only. Adapted from tankg_flash.cs by
+ // GerbilHamster Records (2026), zentreq/ghr-ambient-tank-g e59e7adeaa8c939edfa4d2c41ab1b2439c78eaa0.
+ // Backup-only admission; do NOT add this model to OTA.allowed.
+ enum TankGBackup {
+    static let size = 0x100000
+    static let areaStart = 0x4000
+    static let areaLength = 0x77000
+    static func supported(_ identity: String) -> Bool { identity == "TANK-Gv2_097" }
+    static func original(_ identity: String) -> Bool {
+        supported(identity) || (OTA.allowed(identity) && !identity.hasPrefix("ota-"))
+    }
+    static func crcStep(_ crc: UInt16, _ byte: UInt8) -> UInt16 {
+        var c = crc ^ (UInt16(byte) << 8)
+        for _ in 0..<8 { c = (c & 0x8000 != 0) ? (c << 1) ^ 0x1021 : c << 1 }
+        return c
+    }
+    static func crc(_ bytes: ArraySlice<UInt8>) -> Int {
+        Int(bytes.reduce(UInt16(0)) { crcStep($0,$1) })
+    }
+    static func chipKey(_ reply: [UInt8]) throws -> Int {
+        guard reply.count == 14 else { throw FXError("Invalid Tank-G chip-key response.") }
+        var c = crcStep(crcStep(0xffff,0xff),0xff)
+        c = crcStep(c,0xc3); let lo = reply[5] ^ UInt8(truncatingIfNeeded:c)
+        c = crcStep(c,0xcf); let hi = reply[4] ^ UInt8(truncatingIfNeeded:c)
+        return Int(lo) | (Int(hi) << 8)
+    }
+    static func sfc(_ bytes: ArraySlice<UInt8>, key: Int) -> [UInt8] {
+        let input = Array(bytes)
+        var out = input
+        for offset in stride(from:0,to:input.count,by:32) {
+            var k = UInt16(truncatingIfNeeded:key ^ (offset >> 2))
+            for i in offset..<min(offset+32,input.count) {
+                out[i] ^= UInt8(truncatingIfNeeded:k)
+                k = k & 0x8000 != 0 ? (k << 1) ^ 0x1021 : k << 1
+            }
+        }
+        return out
+    }
+    private static func entryOK(_ w:[UInt8], _ at:Int) -> Bool {
+        at >= 0 && at <= w.count-32 && OTA.le(w,at,2) == crc(w[(at+2)..<(at+32)])
+    }
+    private static func name(_ w:[UInt8], _ at:Int) -> String {
+        String(bytes:w[(at+16)..<(at+32)].prefix(while:{$0 != 0 && $0 != 0xff}),encoding:.ascii) ?? ""
+    }
+    // Recover the unique SFC directory key offline and verify against the live
+    // loader key when supplied. Never print or persist the key.
+    static func validate(_ flash: Data, liveKey: Int? = nil) throws {
+        guard flash.count == size else { throw FXError("Tank-G requires exactly 1 MiB physical flash.") }
+        let bytes = Array(flash), head = bytes[areaStart..<(areaStart+32)]
+        var keys = [Int]()
+        for k in 0..<65536 {
+            let w = sfc(head,key:k)
+            if w[16] == 97 && w[28] == 100 && entryOK(w,0) && name(w,0) == "app_area_head" { keys.append(k) }
+        }
+        guard keys.count == 1, let key = keys.first, liveKey == nil || liveKey == key else {
+            throw FXError("Tank-G firmware directory key did not match uniquely.")
+        }
+        let w = sfc(bytes[areaStart..<(areaStart+areaLength)],key:key)
+        guard (0..<8).allSatisfy({entryOK(w,$0*32)}),
+              name(w,0) == "app_area_head", name(w,32) == "app.bin", name(w,64) == "cfg_tool.bin" else {
+            throw FXError("Tank-G directory CRC or names invalid.")
+        }
+        let end = OTA.le(w,8,4), app = OTA.le(w,36,4), n = OTA.le(w,40,4)
+        let cfg = OTA.le(w,68,4), cn = OTA.le(w,72,4)
+        guard OTA.le(w,4,4) == 0x02000120, app == 0x120, n >= 0x1000,
+              cfg == app+n, cn > 0, end == cfg+cn, end <= w.count-32 else {
+            throw FXError("Tank-G application layout is not the expected v2 layout.")
+        }
+        guard OTA.le(w,2,2) == crc(w[32..<end]), OTA.le(w,34,2) == crc(w[app..<cfg]),
+              OTA.le(w,66,2) == crc(w[cfg..<end]), entryOK(w,end),
+              Array(w[(end+16)..<(end+19)]) == Array("cfg".utf8) else {
+            throw FXError("Tank-G application or configuration CRC failed.")
+        }
+        let dsize = OTA.le(w,end+8,4)
+        guard dsize >= 32, dsize <= 0x7afe0-areaStart-end,
+              OTA.le(w,end+2,2) == crc(w[(end+32)..<(end+dsize)]) else {
+            throw FXError("Tank-G nested configuration directory is invalid.")
+        }
+        guard Data(w[app..<cfg]).range(of:Data("GHR-".utf8)) == nil else {
+            throw FXError("GHR custom firmware is not a factory backup.")
+        }
+    }
+ }
