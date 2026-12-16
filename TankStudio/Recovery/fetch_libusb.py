@@ -50,7 +50,9 @@ def main():
     with zipfile.ZipFile(io.BytesIO(wheel)) as archive:
         dylib = one([n for n in archive.namelist() if n.endswith(".dylib")], "libusb dylib")
         (dst / "libusb-1.0.dylib").write_bytes(archive.read(dylib))
-    subprocess.run(["xcrun", "lipo", "-verify_arch", "arm64", str(dst / "libusb-1.0.dylib")], check=True)
+    archs = subprocess.check_output(["xcrun", "lipo", str(dst / "libusb-1.0.dylib"), "-archs"], text=True).strip()
+    if archs != "arm64":
+        raise RuntimeError("Unexpected libusb architecture: " + archs)
 
     source_url = "https://github.com/libusb/libusb/archive/" + REVISION + ".tar.gz"
     source = download(source_url)
