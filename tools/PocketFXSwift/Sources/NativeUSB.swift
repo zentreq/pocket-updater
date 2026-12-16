@@ -166,7 +166,7 @@ final class NativeUSB: ROMPipe {
     private func request(_ data: NSMutableData, pipe: IOUSBHostPipe, stage: String) throws -> Int {
         guard !closed else { throw FXError("Native USB connection is closed.") }
         var moved = 0
-        do { try pipe.__sendIORequest(with:data,bytesTransferred:&moved,completionTimeout:5) }
+        do { try pipe.__sendIORequest(with:data,bytesTransferred:&moved,completionTimeout:stage.hasPrefix("Tank firmware") ? 20 : 5) }
         catch { throw ROMAccessError(stage,error,["interface":Int(interface.interfaceDescriptor.pointee.bInterfaceNumber)]) }
         return moved
     }

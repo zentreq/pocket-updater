@@ -348,6 +348,94 @@ final class Model: ObservableObject {
             }
         }
     }
+    var tankBackup:BackupEvidence? {
+        guard let b=backup,TankGBackup.supported(b.identity) else{return nil}
+        return b
+    }
+    var canInstallGHR:Bool {
+        guard !busy,let d=detected,let b=tankBackup else{return false}
+        return ports==[d.port] && TankGBackup.sameProfile(d.identity,b.identity)
+    }
+    var canRestoreTank:Bool {
+        guard !busy,let b=tankBackup else{return false}
+        if let d=detected{return ports==[d.port] && (TankGBackup.sameProfile(d.identity,b.identity) || TankGBackup.customIdentity(d.identity))}
+        return ports.isEmpty // privileged helper must independently find one matching ROM device
+    }
+    func requestTankJob(restore:Bool) {
+        guard (restore ? canRestoreTank : canInstallGHR),let b=tankBackup else{return}
+        let d=detected
+        let alert=NSAlert()
+        alert.messageText=restore ? "Restore this Tank's original application?" : "Install GHR AMBIENT 0.11 on this Tank v2?"
+        alert.informativeText=(restore ? "Restores ONLY the original application area from this same physical unit's verified backup, not VM/settings or the full raw flash. If already in ROM mode, connect only that Tank." : "Experimental GHR application installation. GHR upstream was tested on Tank-G v2 097; Tank-B v2 099 has only a verified backup and offline compatibility simulation. Same revision generation is not proof of codec/GPIO compatibility. A failed app may not boot or enter ROM. Recovery from a broken app has not been tested.")+"\n\nThe operation independently checks the original backup, live flash ID, key and protected regions, saves dual pre-write reads, limits writes to the original app area and verifies all sectors and two full readbacks. Keep power and USB connected. If a write fails, do not power-cycle; keep the ROM connection and use the same-unit restore. Confirm that you accept the experimental risk."
+        let token=restore ? "RESTORE" : "INSTALL"
+        let field=NSTextField(frame:NSRect(x:0,y:0,width:260,height:24))
+        field.placeholderString="Type "+token
+        alert.accessoryView=field
+        alert.addButton(withTitle:restore ? "Restore Original Application" : "Install GHR Application")
+        alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn,field.stringValue==token else{append("Tank operation cancelled.");return}
+        let panel=NSSavePanel();panel.title="Save Tank Pre-Write Rollback";panel.prompt="Save and Continue"
+        panel.directoryURL=FileManager.default.homeDirectoryForCurrentUser
+        let date=DateFormatter();date.dateFormat="yyyyMMdd-HHmmss"
+        panel.nameFieldStringValue="Tank-"+(restore ? "restore-" : "GHR-install-")+date.string(from:Date())
+        panel.message="Choose a new private rollback folder. The original backup is not modified."
+        guard panel.runModal()==.OK,let folder=panel.url,(restore ? canRestoreTank : canInstallGHR) else{return}
+        do {
+            guard !FileManager.default.fileExists(atPath:folder.path) else{throw FXError("Choose a new rollback folder.")}
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+            guard (try folder.resourceValues(forKeys:[.volumeAvailableCapacityKey]).volumeAvailableCapacity ?? 0)>=40*1024*1024 else{throw FXError("At least 40 MB of free space required.")}
+        }catch{fail(error);return}
+        busy=true;flashing=true;AppDelegate.updating=true;fraction=nil;status="Rechecking Tank backup and rollback destination…"
+        work.async{
+            var assertion:IOPMAssertionID=0
+            let result=IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep as CFString,IOPMAssertionLevel(kIOPMAssertionLevelOn),"Pocket Updater Tank application operation" as CFString,&assertion)
+            guard result==kIOReturnSuccess else{DispatchQueue.main.async{self.fail(FXError("Could not prevent sleep; no write started."))};return}
+            defer{IOPMAssertionRelease(assertion)}
+            var inROM=d==nil
+            do {
+                guard try BackupEvidence.verify(folder:b.directory,hash:self.backupHash)==b else{throw FXError("Original backup changed; verify again.")}
+                let runner=try BackupRunner()
+                let suffix=["--output",folder.path,"--identity",b.identity]
+                if let d=d {
+                    try runner.run(["--preflight"],nativeUSB:true)
+                    try runner.run(["--check-output"]+suffix,administrator:true)
+                    guard let t=self.transport,t.ports()==[d.port] else{throw FXError("Disconnect other MIDI hardware.")}
+                    let link=try t.open(d.port);defer{link.close()}
+                    guard try self.updater(t).identity(link)==d.identity else{throw FXError("Tank identity changed.")}
+                    try runner.run(["--preflight"],nativeUSB:true)
+                    try link.send([0xf0,0x22,0x24,0x35,0x7d,0xf7]);inROM=true
+                }else{
+                    guard restore,let t=self.transport,t.ports().isEmpty else{throw FXError("Scan with only the Tank in ROM mode before restore.")}
+                    try runner.run(["--check-output"]+suffix,administrator:true)
+                }
+                DispatchQueue.main.async{self.detected=nil;self.status="Authorize native Tank ROM operation; rechecking physical flash…"}
+                try runner.run([restore ? "--tank-restore" : "--tank-install"]+suffix+["--source",b.directory.path,"--sha256",b.sha256],administrator:true){o in
+                    let kind=o["event"] as? String
+                    if kind=="progress" {
+                        let f=o["fraction"] as? Double,msg=o["message"] as? String ?? "Tank ROM operation…"
+                        DispatchQueue.main.async{self.status=msg;self.fraction=f}
+                    } else if kind=="rollback_saved" {
+                        let n=o["sectors"] as? Int ?? 0
+                        DispatchQueue.main.async{self.append("Pre-write dual reads and rollback saved; "+String(n)+" application sectors planned.")}
+                    } else if kind=="write_started" {
+                        DispatchQueue.main.async{self.append("Experimental Tank application write started. Keep device powered.")}
+                    }
+                }
+                DispatchQueue.main.async{
+                    self.busy=false;self.flashing=false;AppDelegate.updating=false;self.fraction=1
+                    self.status=restore ? "Original application verified by two full readbacks. Power-cycle, then scan." : "GHR application verified by two full readbacks. Power-cycle, then scan; hardware compatibility is not yet demonstrated."
+                    self.append("Tank application readback verified. Rollback: "+folder.path)
+                    NSWorkspace.shared.open(folder)
+                }
+            }catch{
+                let entered=inROM
+                DispatchQueue.main.async{self.fail(error)
+                    if entered{self.detected=nil;self.append("Tank operation stopped in ROM mode. Keep power and USB connected; do not power-cycle after a failed write. Select the same original backup and use Restore Original Application. Rollback/report: "+folder.path)}
+                }
+            }
+        }
+    }
+
     func requestCubeBackup(full:Bool) {
         guard canBackUpCube,let d=detected else{return}
         let alert=NSAlert();alert.messageText=full ? "Read Cube Baby AC firmware memory?" : "Back Up Cube Baby AC Presets and IRs?"
@@ -635,7 +723,7 @@ final class Model: ObservableObject {
                         self.fm1Backup=b; self.status="FM-1 backup hash and metadata verified. Recovery FWSC is selected separately."
                         self.append("Imported verified FM-1 full backup for \(b.identity): \(b.sha256).")
                     case .amp(let b):
-                        self.backup=b; self.status=TankGBackup.supported(b.identity) ? "Tank v2 physical backup verified. Read-only; no restore or update support." : "Pocket AMP/Fame backup verified: \(b.identity). It will be remembered after your next confirmed flash."
+                        self.backup=b; self.status=TankGBackup.supported(b.identity) ? "Tank v2 physical backup verified. Experimental GHR install or same-unit app-area restore available in Backups." : "Pocket AMP/Fame backup verified: \(b.identity). It will be remembered after your next confirmed flash."
                         self.append("Imported verified physical backup for \(b.identity): \(b.sha256).")
                     }
                 }
@@ -809,7 +897,7 @@ struct ContentView: View {
                     HStack { Button("Scan Again") {model.scan()}.disabled(model.busy); Button("Diagnostics") {page=1} }
                 }
                 else { HStack { Picker("MIDI port",selection:$model.selected) { ForEach(model.ports,id:\.source) { p in Text(p.name).tag(p.source) } }.onChange(of:model.selected) { _ in model.detected=nil;model.consent=false;model.backupConfirmed=false };Button("Identify") { model.identify() } }.disabled(model.busy) }
-                if let d=model.detected { ValueRow(key:"Identity",value:d.identity);ValueRow(key:"Update support",value:CubeBabyRead.eligible(model.ports,d) ? "Cube Baby AC · experimental read-only backup" : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro · identity only, no writes" : PadStockRead.knownIdentity(d.identity) ? "Pad · read-only backup (private port required)" : OTA.fm1(d.identity) ? "FM-1 · experimental OTA" : TankGBackup.supported(d.identity) ? "Tank v2 · experimental backup only" : (OTA.allowed(d.identity) ? (OTA.family(d.identity)=="URM Tour FX" ? "Experimental Fame support":"Pocket AMP") : "Not supported")) }
+                if let d=model.detected { ValueRow(key:"Identity",value:d.identity);ValueRow(key:"Update support",value:CubeBabyRead.eligible(model.ports,d) ? "Cube Baby AC · experimental read-only backup" : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro · identity only, no writes" : PadStockRead.knownIdentity(d.identity) ? "Pad · read-only backup (private port required)" : OTA.fm1(d.identity) ? "FM-1 · experimental OTA" : TankGBackup.supported(d.identity) ? "Tank v2 · backup and experimental GHR app-only install" : (OTA.allowed(d.identity) ? (OTA.family(d.identity)=="URM Tour FX" ? "Experimental Fame support":"Pocket AMP") : "Not supported")) }
             }
             Card(title:"Firmware",symbol:"doc") {
                 Text("Open an FWSC or ZIP, or paste a public GitHub release link to download firmware and its SHA-256.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -931,6 +1019,9 @@ struct ContentView: View {
                 Button("Choose FM-1 Recovery FWSC…") {model.chooseFM1Recovery()}.disabled(model.busy)
             }
         }
+        if model.detected.map({TankGBackup.supported($0.identity) || TankGBackup.customIdentity($0.identity)}) == true || model.tankBackup != nil || model.detected == nil {
+            tankGHRCard
+        }
         if model.detected.map({TankGBackup.original($0.identity)}) == true || model.backup != nil {
         Card(title:"Physical flash backup (Pocket AMP / Fame / Tank v2)",symbol:"externaldrive") {
             Text("Reads the full flash twice and checks both copies. Verify an extracted backup folder or its manifest.json. Raw flash restoration is not implemented.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -944,7 +1035,7 @@ struct ContentView: View {
                 Button("Back Up Current Firmware (Native USB)…") { model.requestBackup(.administrator) }.buttonStyle(.borderedProminent).disabled(!model.canBackUp)
                 Button("Verify Existing Backup…") { model.verifyBackup() }.disabled(model.busy)
             }
-            Text("Tank v2: experimental native USB backup only, limited to Tank-G v2 097 and Tank-B v2 099. Tank-B is not a GHR installer/restore target. Uses administrator authorization; allow removable-volume access and ignore any disk-format prompt.").font(pocketFont(11)).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text("Tank v2: native USB backup and separate experimental GHR app-only installer, limited to Tank-G v2 097 and Tank-B v2 099. Do not use the original Windows GHR installer on Tank-B. Uses administrator authorization; allow removable-volume access and ignore any disk-format prompt.").font(pocketFont(11)).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
             if !model.canBackUp && model.backup == nil && !model.busy {
                 Text("Identify the device in its normal firmware mode before backing up.").font(pocketFont(11)).foregroundColor(.secondary)
             }
@@ -952,6 +1043,18 @@ struct ContentView: View {
         }
         }
         }
+    }
+    private var tankGHRCard: some View {
+            Card(title:"Experimental Tank v2 GHR application",symbol:"exclamationmark.triangle") {
+                Text("Pinned GHR AMBIENT 0.11 for verified Tank-G v2 097 and Tank-B v2 099 only. Same-unit original backup required. No v1 or general stock G/B conversion. Board compatibility and physical restore untested.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                if let b=model.tankBackup {ValueRow(key:"Original backup",value:b.identity)}
+                Button("Choose Verified Original Backup…"){model.verifyBackup()}.disabled(model.busy)
+                HStack {
+                    Button("Install GHR AMBIENT…"){model.requestTankJob(restore:false)}.disabled(!model.canInstallGHR)
+                    Button("Restore Original Application…"){model.requestTankJob(restore:true)}.disabled(!model.canRestoreTank)
+                }
+                Text("To restore from ROM after an interrupted write, keep the same device connected, Scan (no normal MIDI expected), select its original backup and use Restore. No complete raw flash restore is offered.").font(pocketFont(11)).foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
     }
     private var diagnostics: some View {
         Card(title:"MIDI diagnostics",symbol:"waveform.path") {

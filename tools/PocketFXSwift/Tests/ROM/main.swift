@@ -124,7 +124,7 @@ func entry(_ at:Int,_ label:String,_ offset:Int,_ size:Int,_ crc:Int) {
     plain.replaceSubrange(at+16..<at+16+label.utf8.count,with:label.utf8)
     put(at,TankGBackup.crc(plain[(at+2)..<(at+32)]),2)
 }
-let appStart=0x120, cfgStart=0x1120, end=0x1140
+let appStart=0x120, cfgStart=0x10120, end=0x10140
 plain[appStart]=42
 entry(32,"app.bin",appStart,cfgStart-appStart,TankGBackup.crc(plain[appStart..<cfgStart]))
 entry(64,"cfg_tool.bin",cfgStart,end-cfgStart,TankGBackup.crc(plain[cfgStart..<end]))
@@ -168,7 +168,69 @@ try ROMFiles.save(tankReader,folder:bassFolder,identity:"TANK-Bv2_099",flashID:t
 let bassEvidence = try BackupEvidence.verify(folder:bassFolder,hash:ROMBackup.sha256)
 check(bassEvidence.identity == "TANK-Bv2_099" && bassEvidence.byteCount == 1048576 && tankFull.reads == 8192,"Tank-B v2 synthetic dual-pass capture")
 let bassNote = try String(contentsOf:bassFolder.appendingPathComponent("KEEP THIS FOLDER.txt"),encoding:.utf8)
-check(bassNote.contains("NEVER use the GHR Tank-G installer/restorer on Tank-B"),"Tank-B export explicitly prohibits GHR restore")
+check(bassNote.contains("NEVER use the original Windows GHR Tank-G installer/restorer on Tank-B"),"Tank-B export explicitly prohibits GHR restore")
 let bassManifest = try JSONSerialization.jsonObject(with:Data(contentsOf:bassFolder.appendingPathComponent("manifest.json"))) as? [String:Any]
 check(bassManifest?["tank_b_v2_experimental"] as? Bool == true,"Tank-B v2 experimental manifest recorded")
 print("PASS: exact Tank-B v2 099 backup-only aliases, synthetic capture, manifest and restore exclusion.")
+
+
+// No real device is touched. Use the same hash-pinned upstream app and a
+// synthetic, CRC-consistent flash image with a sufficiently large factory slot.
+let ghrURL=URL(fileURLWithPath:ProcessInfo.processInfo.environment["POCKET_GHR_APP"] ?? "")
+let ghrApp=try Data(contentsOf:ghrURL)
+try TankWritePlan.verifyApp(ghrApp)
+check(TankGBackup.customIdentity("GHR-AMBIENT-0.11 R00"),"exact GHR identity admitted for restore")
+check(!TankGBackup.customIdentity("GHR-AMBIENT-0X11 R00"),"custom identity regex anchored")
+let tankArgs=["--tank-install","--output","/tmp/tank-result","--identity","TANK-Bv2_099","--source","/tmp/tank-original","--sha256",String(repeating:"0",count:64)]
+try BackupRunner.validateAdministratorArguments(tankArgs)
+_ = try TankInstallArguments(tankArgs)
+var badArgs=tankArgs;badArgs[4]="TANK-B_099"
+reject("v1 write not available") {try BackupRunner.validateAdministratorArguments(badArgs)}
+reject("v1 helper write not available") {_=try TankInstallArguments(badArgs)}
+var badApp=ghrApp;badApp[0]^=1
+reject("wrong application fingerprint"){_ = try TankWritePlan.make(stock:raw,current:raw,app:badApp,key:testKey,restore:false)}
+reject("wrong live key"){_ = try TankWritePlan.make(stock:raw,current:raw,app:ghrApp,key:0x4321,restore:false)}
+var alien=raw;alien[0]^=1
+reject("different protected region"){_ = try TankWritePlan.make(stock:raw,current:alien,app:ghrApp,key:testKey,restore:false)}
+var baseline=raw;baseline[TankWritePlan.hi+1]=77
+let installPlan=try TankWritePlan.make(stock:raw,current:baseline,app:ghrApp,key:testKey,restore:false)
+check(!installPlan.sectors.isEmpty && installPlan.sectors.first==TankWritePlan.lo,"directory included")
+check(installPlan.sectors.allSatisfy{installPlan.permitsSector($0)},"sectors strictly confined")
+check(installPlan.target[0..<TankWritePlan.lo]==baseline[0..<TankWritePlan.lo] && installPlan.target[TankWritePlan.hi..<baseline.count]==baseline[TankWritePlan.hi..<baseline.count],"protected flash and VM unchanged")
+check(try TankGBackup.layout(installPlan.target,liveKey:testKey,allowCustom:true).custom,"installed target decodes as GHR")
+let blankSector=Data(repeating:0xff,count:TankWritePlan.sector)
+func simulate(_ p:TankWritePlan)throws->Data {
+    var sim=p.current,erases=[Int](),writes=[Int]()
+    try p.apply(read:{Data(sim[$0..<$0+TankWritePlan.sector])},erase:{addr in
+        check(p.permitsSector(addr),"erase bounded");erases.append(addr)
+        sim.replaceSubrange(addr..<addr+TankWritePlan.sector,with:blankSector)
+    },write:{addr,bytes in
+        check(p.permitsSector(addr) && bytes==p.targetSector(addr),"program bounded and pinned");writes.append(addr)
+        sim.replaceSubrange(addr..<addr+TankWritePlan.sector,with:bytes)
+    },progress:{_,_ in})
+    check(sim==p.target,"simulated final flash matches plan")
+    if !p.sectors.isEmpty {check(erases.first==TankWritePlan.lo && writes.last==TankWritePlan.lo,"directory erased first and programmed last")}
+    return sim
+}
+let installed=try simulate(installPlan)
+let restorePlan=try TankWritePlan.make(stock:raw,current:installed,app:ghrApp,key:testKey,restore:true)
+check(try simulate(restorePlan)==baseline,"app-only exact rollback including preserved dynamic VM")
+var interrupted=baseline
+interrupted.replaceSubrange(TankWritePlan.lo..<TankWritePlan.lo+TankWritePlan.sector,with:blankSector)
+reject("install on interrupted directory refused"){_ = try TankWritePlan.make(stock:raw,current:interrupted,app:ghrApp,key:testKey,restore:false)}
+let interruptedRestore=try TankWritePlan.make(stock:raw,current:interrupted,app:ghrApp,key:testKey,restore:true)
+check(try simulate(interruptedRestore)==baseline,"interrupted directory can be restored in simulation")
+let writePipe=PipeFixture()
+let writeBulk=ROMBulk(writePipe);writeBulk.flashSize=TankGBackup.size
+reject("erase outside plan"){try writeBulk.tankErase(0,plan:installPlan)}
+reject("program outside plan"){try writeBulk.tankProgram(TankWritePlan.hi,data:blankSector,plan:installPlan)}
+reject("program arbitrary bytes"){try writeBulk.tankProgram(TankWritePlan.lo,data:blankSector,plan:installPlan)}
+check(writePipe.writes.isEmpty,"blocked operations never send USB command")
+writePipe.replies=[Array(repeating:0,count:16),validStatus]
+try writeBulk.tankErase(TankWritePlan.lo,plan:installPlan)
+check(Array(writePipe.writes[0][15..<21])==[0xfb,0x01,0,0,0x40,0],"exact sector erase command")
+let status2=ROMBackup.le(0x53425355,4)+ROMBackup.le(2,4)+[0,0,0,0,0]
+writePipe.replies=[status2]
+try writeBulk.tankProgram(TankWritePlan.lo,data:installPlan.targetSector(TankWritePlan.lo),plan:installPlan)
+check(Array(writePipe.writes[1][15..<24])==[0xfb,0x04,0,0,0x40,0,0x10,0,0] && writePipe.writes[2].count==4096,"exact sector program command and length")
+print("PASS: simulated GHR install, same-unit app restore, interrupted restore, protected regions, v1 rejection, pinned payload and sector-command fixtures.")

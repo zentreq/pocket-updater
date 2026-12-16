@@ -6,12 +6,12 @@
 <key>CFBundleName</key><string>Pocket Updater</string>
 <key>CFBundleDisplayName</key><string>Pocket Updater</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.42</string>
-<key>CFBundleVersion</key><string>54</string>
+<key>CFBundleShortVersionString</key><string>0.3.43</string>
+<key>CFBundleVersion</key><string>55</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSRemovableVolumesUsageDescription</key><string>Pocket Updater needs access to the device's USB download interface, which macOS treats as a removable device, to back up its original firmware.</string>
+<key>NSRemovableVolumesUsageDescription</key><string>Pocket Updater needs access to the device's USB download interface, which macOS treats as a removable device, to back up or explicitly install/restore its application firmware.</string>
 <key>NSBluetoothAlwaysUsageDescription</key><string>Pocket Updater connects to selected devices for identification and firmware updates.</string>
 <key>NSBluetoothPeripheralUsageDescription</key><string>Pocket Updater discovers Bluetooth services on your selected controller.</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>

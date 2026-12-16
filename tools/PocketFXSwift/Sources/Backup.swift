@@ -261,6 +261,14 @@ struct BackupRunner {
     let fm1Native: URL
 
     static func validateAdministratorArguments(_ arguments: [String]) throws {
+        if ["--tank-install","--tank-restore"].contains(arguments.first ?? "") {
+            guard arguments.count==9,arguments[1]=="--output",arguments[2].hasPrefix("/"),arguments[3]=="--identity",
+                  TankGBackup.supported(arguments[4]),arguments[5]=="--source",arguments[6].hasPrefix("/"),
+                  arguments[2] != arguments[6],arguments[7]=="--sha256",
+                  arguments[8].range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil,
+                  arguments.allSatisfy({!$0.utf8.contains(0)}) else{throw FXError("Invalid same-unit Tank application operation authorization.")}
+            return
+        }
         if arguments.first=="--fm1-restore" {
             guard arguments.count==9,arguments[1]=="--output",arguments[2].hasPrefix("/"),
                   arguments[3]=="--identity",OTA.fm1Normal(arguments[4]),arguments[5]=="--source",

@@ -657,17 +657,19 @@ extension HushResearch {
 
  // GHR AMBIENT 0.11, GPL-3.0-only. Adapted from tankg_flash.cs by
  // GerbilHamster Records (2026), zentreq/ghr-ambient-tank-g e59e7adeaa8c939edfa4d2c41ab1b2439c78eaa0.
- // Backup-only admission; do NOT add this model to OTA.allowed.
+ // Tank-specific admission; do NOT add this model to OTA.allowed.
  enum TankGBackup {
     static let size = 0x100000
     static let areaStart = 0x4000
     static let areaLength = 0x77000
-    // Tank-Bv2 099 is an experimental read-only profile, not a GHR-compatible installer target.
+    // Experimental exact Tank v2 profiles; never infer v1 hardware compatibility.
     // Vendor FWSC TANK-B2_099 and detected product name TANK-Bv2 are documented aliases.
     static func bassV2(_ identity: String) -> Bool {
         identity == "TANK-Bv2_099" || identity == "TANK-B2_099"
     }
     static func supported(_ identity: String) -> Bool { identity == "TANK-Gv2_097" || bassV2(identity) }
+    static func sameProfile(_ a:String,_ b:String)->Bool { supported(a) && supported(b) && (a==b || (bassV2(a) && bassV2(b))) }
+    static func customIdentity(_ id:String)->Bool { id.range(of:"^GHR-AMBIENT-0\\.11 R[0-9A-Fa-f]{2}$",options:.regularExpression) != nil }
     static func original(_ identity: String) -> Bool {
         supported(identity) || (OTA.allowed(identity) && !identity.hasPrefix("ota-"))
     }
@@ -706,7 +708,14 @@ extension HushResearch {
     }
     // Recover the unique SFC directory key offline and verify against the live
     // loader key when supplied. Never print or persist the key.
+    struct Layout {
+        let key:Int, plain:[UInt8], app:Int, appSize:Int, cfg:Int, cfgSize:Int, end:Int, directorySize:Int, custom:Bool
+        var used:Int {end+directorySize}
+    }
     static func validate(_ flash: Data, liveKey: Int? = nil) throws {
+        _=try layout(flash,liveKey:liveKey)
+    }
+    static func layout(_ flash:Data,liveKey:Int?=nil,allowCustom:Bool=false)throws->Layout {
         guard flash.count == size else { throw FXError("Tank v2 requires exactly 1 MiB physical flash.") }
         let bytes = Array(flash), head = bytes[areaStart..<(areaStart+32)]
         var keys = [Int]()
@@ -738,8 +747,8 @@ extension HushResearch {
               OTA.le(w,end+2,2) == crc(w[(end+32)..<(end+dsize)]) else {
             throw FXError("Tank v2 nested configuration directory is invalid.")
         }
-        guard Data(w[app..<cfg]).range(of:Data("GHR-".utf8)) == nil else {
-            throw FXError("GHR custom firmware is not a factory backup.")
-        }
+        let custom = Data(w[app..<cfg]).range(of:Data("GHR-".utf8)) != nil
+        guard allowCustom || !custom else {throw FXError("GHR custom firmware is not a factory backup.")}
+        return Layout(key:key,plain:w,app:app,appSize:n,cfg:cfg,cfgSize:cn,end:end,directorySize:dsize,custom:custom)
     }
  }

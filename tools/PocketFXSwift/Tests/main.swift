@@ -513,6 +513,7 @@ reject{_=try CubeBabyRead.block(cubeInfoFrame,bank:0,address:0x2101,count:20)}
 final class CubeFixture:DeviceTransport {
     let port=DevicePort(source:31,destination:32,name:"USB2.0 Device")
     var sent=[UInt8](), extra=false, wrongModel=false, corruptEcho=false, changePreset=false, presetReads=0
+    var directModelOverlay=false
     var image=(0..<CubeBabyRead.size).map{UInt8($0 % 251)}
     init(){image.replaceSubrange(0x2100..<0x2114,with:CubeBabyRead.modelInfo)}
     func ports()->[DevicePort]{extra ? [port,DevicePort(source:33,destination:34,name:"Another device")] : [port]}
@@ -535,6 +536,7 @@ final class CubeFixtureLink:DeviceLink {
         let bank=Int(f.payload[0]),address=OTA.le(f.payload,1,4),count=OTA.le(f.payload,5,3)
         _=try CubeBabyRead.request(bank:bank,address:address,count:count)
         var data=bank==0 ? Array(t.image[address..<address+count]) : (address..<address+count).map{UInt8($0)}
+        if t.directModelOverlay && bank==0 && address==0x2100 && count==20{data=CubeBabyRead.modelInfo}
         if t.wrongModel && bank==0 && address==0x2100{data[4]^=1}
         if bank==5 {t.presetReads+=1;if t.changePreset && t.presetReads%2==0{data[0]^=1}}
         var hdr=f.payload
@@ -560,8 +562,11 @@ cube.changePreset=false
 // Both long captures must be retained even when a direct memory-region cross-check fails.
 var retained=[String:Data]()
 let savedInfo=Array(cube.image[0x2100..<0x2114])
-// Alter the bank view but synthesize exact model-info response only for the direct query in a separate fixture below.
 // First exercise retention on a valid capture.
 _=try CubeBabyRead.capture(cube,cubeDevice,full:true,preserve:{name,data in retained[name]=data},progress:{_,_ in})
 check(retained["bank0-1.bin"]?.count==CubeBabyRead.size && retained["bank0-2.bin"]==retained["bank0-1.bin"] && savedInfo==CubeBabyRead.modelInfo,"both full captures retained separately")
+cube.directModelOverlay=true;cube.image[0x2100]^=1
+retained.removeAll()
+reject{_=try CubeBabyRead.capture(cube,cubeDevice,full:true,preserve:{name,data in retained[name]=data},progress:{_,_ in})}
+check(retained["bank0-1.bin"]==Data(cube.image) && retained["bank0-2.bin"]==retained["bank0-1.bin"],"failed direct model cross-check retains both matching bank captures")
 print("PASS: Cube Baby AC captured frame fixtures, exact layout, user data and full dual capture, mismatch, preservation and forbidden-command gates.")

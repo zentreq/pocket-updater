@@ -64,7 +64,7 @@ struct ROMAccessError: LocalizedError {
         value["native_errors"] = chain
         context.forEach { value[$0.key] = $0.value }
         details = value
-        message = "Native USB backup stopped at \(stage): \(native.domain) \(code): \(native.localizedDescription). No flash write was issued. See Diagnostics → Copy Log."
+        message = "Native USB operation stopped at \(stage): \(native.domain) \(code): \(native.localizedDescription). See Diagnostics → Copy Log."
     }
     var errorDescription: String? { message }
 }
@@ -86,7 +86,28 @@ final class ROMBulk: ROMCommands {
     init(_ pipe: ROMPipe) { self.pipe = pipe }
     func transfer(_ command: [UInt8], count: Int, outgoing: [UInt8]? = nil) throws -> [UInt8] {
         try ROMBackup.allow(command,count:count,outgoing:outgoing != nil,flashSize:flashSize)
-        if let output = outgoing, output.count != count { throw FXError("Invalid RAM reader chunk.") }
+        return try perform(command,count:count,outgoing:outgoing,tankWrite:false)
+    }
+    // The ordinary transfer interface remains read-only. Only a validated
+    // immutable plan can call these exact application-sector operations.
+    func tankBufferSize() throws -> Int {
+        let r=try perform(ROMBackup.cdb(0xFC14),count:16,outgoing:nil,tankWrite:false)
+        guard r.count==16,Array(r.prefix(2))==ROMBackup.be(0xFC14,2) else{throw FXError("Tank loader buffer query was not acknowledged.")}
+        return ROMBackup.readBE(r,2,4)
+    }
+    func tankErase(_ address:Int,plan:TankWritePlan)throws {
+        guard flashSize==TankGBackup.size,plan.permitsSector(address) else{throw FXError("Blocked erase outside the validated Tank application plan.")}
+        _=try perform(ROMBackup.cdb(0xFB01,ROMBackup.be(address,4)),count:16,outgoing:nil,tankWrite:true)
+    }
+    func tankProgram(_ address:Int,data:Data,plan:TankWritePlan)throws {
+        guard flashSize==TankGBackup.size,plan.permitsSector(address),data.count==TankWritePlan.sector,
+              data==plan.targetSector(address) else{throw FXError("Blocked write outside the validated Tank application plan or with unexpected data.")}
+        let bytes=Array(data), crc=FirmwarePackage.crc(bytes)
+        let args=ROMBackup.be(address,4)+ROMBackup.be(bytes.count,2)+[0]+ROMBackup.le(crc,2)
+        _=try perform(ROMBackup.cdb(0xFB04,args),count:bytes.count,outgoing:bytes,tankWrite:true)
+    }
+    private func perform(_ command:[UInt8],count:Int,outgoing:[UInt8]?,tankWrite:Bool)throws->[UInt8] {
+        if let output = outgoing, output.count != count {throw FXError("Invalid USB payload length.")}
         tag &+= 1; if tag == 0 { tag = 1 }
         var wrapper = ROMBackup.le(0x43425355,4)
         wrapper += ROMBackup.le(Int(tag),4)
@@ -94,11 +115,11 @@ final class ROMBulk: ROMCommands {
         wrapper += [outgoing == nil ? 0x80 : 0,0,UInt8(command.count)]
         wrapper += command
         wrapper += [UInt8](repeating:0,count:16-command.count)
-        try pipe.send(wrapper,stage:"send backup command wrapper")
+        try pipe.send(wrapper,stage:tankWrite ? "Tank firmware command wrapper" : "send backup command wrapper")
         let result: [UInt8]
-        if let output = outgoing { try pipe.send(output,stage:"send RAM reader chunk"); result = [] }
-        else { result = try pipe.receive(count,stage:"read backup command data"); guard result.count == count else { throw FXError("Short USB backup data read.") } }
-        let status = try pipe.receive(13,stage:"read backup command status")
+        if let output = outgoing {try pipe.send(output,stage:tankWrite ? "Tank firmware sector payload" : "send RAM reader chunk");result=[]}
+        else {result=try pipe.receive(count,stage:tankWrite ? "Tank firmware reply" : "read backup command data");guard result.count==count else{throw FXError("Short USB data read.")}}
+        let status=try pipe.receive(13,stage:tankWrite ? "Tank firmware status" : "read backup command status")
         guard status.count == 13, OTA.le(status,0,4) == 0x53425355, OTA.le(status,4,4) == Int(tag),
               OTA.le(status,8,4) == 0, status[12] == 0 else { throw FXError("USB command status did not confirm a complete transfer.") }
         return result
@@ -207,8 +228,8 @@ enum ROMFiles {
             guard one == two, ROMBackup.sha256(one) == hashes[0] else { throw FXError("Tank v2 local readback mismatch.") }
             try TankGBackup.validate(one,liveKey:reader.tankKey)
             let note = TankGBackup.bassV2(identity)
-                ? "Private Tank-B v2 physical flash backup. Experimental reader; no restore support. NEVER use the GHR Tank-G installer/restorer on Tank-B. Keep an offline copy.\n"
-                : "Private Tank-G factory flash backup; keep an offline copy. Restore is not implemented in Pocket Updater.\n"
+                ? "Private Tank-B v2 physical flash backup. NEVER use the original Windows GHR Tank-G installer/restorer on Tank-B. A separate experimental Pocket Updater same-unit app-area recovery is available; keep an offline copy.\n"
+                : "Private Tank-G factory flash backup; keep an offline copy. Same-unit application-area restore is a separate experimental action.\n"
             for (name,data) in [("flash_full_1MiB.bin",one),("SHA256SUMS.txt",Data((hashes[0]+" *flash_full_1MiB.bin\n").utf8)),("KEEP THIS FOLDER.txt",Data(note.utf8))] {
                 let stream = try exclusive(folder.appendingPathComponent(name),owner:owner)
                 defer { try? stream.close() }

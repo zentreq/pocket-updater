@@ -4,6 +4,26 @@ import Darwin
 
 var outputFolder: URL?
 do {
+    let jobArgs=Array(CommandLine.arguments.dropFirst())
+    if ["--tank-install","--tank-restore"].contains(jobArgs.first ?? "") {
+        guard geteuid()==0 else{throw FXError("Tank application operation requires administrator authorization.")}
+        let job=try TankInstallArguments(jobArgs)
+        _=try ROMFiles.validate(job.output);outputFolder=job.output
+        let source=try TankInstallSource.load(job)
+        let resources=URL(fileURLWithPath:CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/Backup")
+        let app=try Data(contentsOf:resources.appendingPathComponent("ghr_ambient_app.bin"))
+        try TankWritePlan.verifyApp(app)
+        let loader=Array(try Data(contentsOf:resources.appendingPathComponent("wl82loader.bin")))
+        try ROMBackup.verifyReader(loader)
+        do {
+            let connection=try NativeUSB.open();defer{connection.close()}
+            let bulk=ROMBulk(connection)
+            let reader=ROMReader(bulk)
+            let flashID=try reader.start(loader,tank:true)
+            try TankNativeJob.run(args:job,source:source,app:app,reader:reader,bulk:bulk,flashID:flashID)
+        }
+        ROMBackup.emit("helper_exit",["status":0]);exit(0)
+    }
     var values = [String:String](), flags = Set<String>(), index = 1
     let arguments = CommandLine.arguments
     while index < arguments.count {

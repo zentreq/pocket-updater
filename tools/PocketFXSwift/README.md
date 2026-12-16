@@ -84,7 +84,7 @@ Select a physical BLE device and click **Connect & Validate** once. Discovery in
 
 # Pocket Updater developer notes
 
-Version 0.3.15, build 27. The source layout is retained from the original application so existing build and regression paths remain usable. This is the canonical standalone public project for updater development.
+Version 0.3.43, build 55. The source layout is retained from the original application so existing build and regression paths remain usable. This is the canonical standalone public project for updater development.
 
 ## Build
 
@@ -115,9 +115,16 @@ Protocol references: [JieLi AC63 SDK](https://github.com/Jieli-Tech/fw-AC63_BT_S
 
 A successful CI artifact establishes native compilation, package/signature verification and offline tests, not hardware compatibility. Record physical verification separately, without publishing private user backups.
 
-## Experimental Tank v2 physical backup (GHR AMBIENT integration)
+## Experimental Tank v2 physical backup and GHR AMBIENT app-area installer
 
-The native administrator backup route admits factory `TANK-Gv2_097`, the sole revision reported tested by GHR AMBIENT 0.11, and experimental exact Tank-B v2 099 identities `TANK-Bv2_099` and `TANK-B2_099`. The latter are based on the vendor updater identification and the archived 099 vendor package's shared AC791N boot header and loader; these are not proof of RAM-reader or physical layout compatibility. This is a source-level port, not hardware validation of macOS USB capture. Identify one device, open Backups, choose the native USB backup and a fresh folder. The app checks destination and identity, enters ROM mode, and reads only the expected 1 MiB SPI flash twice. The pinned WL82 RAM reader is already bundled; the ROM path does not issue flash writes or erases. The GHR-derived SFC/JLFS validation checks the unique directory key against the live key, directory and payload CRCs, and excludes GHR custom images. The native output retains both reads and manifest, plus `flash_full_1MiB.bin`, `SHA256SUMS.txt` and `KEEP THIS FOLDER.txt` for the upstream Windows backup convention. Keep offline copies; do not share device dumps. Only the Tank-G v2 export corresponds to the GHR reference format; do not use the GHR installer/restorer on Tank-B. No restore is implemented or qualified on Mac. A Tank-B layout/key/CRC failure will leave the captured reads for private diagnosis, but does not publish a verified manifest or raw export. A matching pair alone does not establish a restorable backup. Restoration, firmware installation, other Tank revisions, native USB ROM PID compatibility and hardware recovery remain unqualified. No change to OTA write admission. Source attribution: [GHR AMBIENT GPL-3.0-only](https://github.com/zentreq/ghr-ambient-tank-g/tree/e59e7adeaa8c939edfa4d2c41ab1b2439c78eaa0), GerbilHamster Records, tankg_flash.cs. 
+Native macOS administrator backup admits factory `TANK-Gv2_097`, the sole revision reported tested upstream, and `TANK-Bv2_099` / `TANK-B2_099` (099 vendor identity aliases). The Tank-B combination is experimental: an observed physical dual-read backup and offline image-layout validation do not establish codec/pin compatibility or successful app boot. No v1 or other revision support, no arbitrary stock G/B crossflash, and no OTA admission change.
+
+1. Disconnect every other MIDI/ROM device. Identify your original Tank in normal mode. Backups > Back Up Current Firmware (Native USB). The read-only helper saves two independently matching 1 MiB reads, validates the live key and CRCs, and exports `flash_full_1MiB.bin`, `SHA256SUMS.txt` and a manifest. Keep an offline copy privately.
+2. Select the extracted original same-unit folder in Backups > Experimental Tank v2 GHR application. Read all risk notices. Install GHR AMBIENT requires typing INSTALL. The native helper verifies the backup independently, the exact identity, pinned public application, ROM loader flash ID and live SFC key. It checks matching protected bytes and app area, and saves two complete pre-write images and a rollback report.
+3. Only planned 4 KiB sectors in [0x4000, 0x7B000) may be erased/programmed. The directory is erased first and programmed last; all changes are read back, with two final full-flash reads compared to the expected image. No writes to the original bootloader, dynamic VM/settings or other flash regions. The package does not promise that GHR will boot on Tank-B.
+4. After a successful verification, power-cycle and scan. If a write fails, keep USB and power connected; do not power-cycle after a failed write. Restore Original Application requires typing RESTORE and the same original backup. If still in ROM, scan with only that device connected (no MIDI expected). The restore path admits an exact pinned GHR app, exact stock app or invalid interrupted application on the same verified flash/key/protected regions. It does not repair other areas or restore the full raw flash. Physical recovery from a failed boot is not qualified. The original Windows GHR installer is not supported on Tank-B.
+
+Source attribution: [GHR AMBIENT GPL-3.0-only](https://github.com/zentreq/ghr-ambient-tank-g/tree/e59e7adeaa8c939edfa4d2c41ab1b2439c78eaa0), GerbilHamster Records, tankg_flash.cs and pinned GHR AMBIENT 0.11 app. The build downloads and SHA-256 checks the upstream application. Native tests simulate erase/program/readback and rollback, but they cannot substitute for physical compatibility and recovery tests.
 
 ## Experimental Cube Baby AC read-only USB MIDI backup
 

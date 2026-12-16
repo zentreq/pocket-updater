@@ -31,8 +31,14 @@ xcrun swiftc -swift-version 5 Sources/HardwareProbeProtocol.swift Sources/Perfor
 ./build/performance-tests
 xcrun swiftc -swift-version 5 -O Sources/Protocol.swift Sources/FirmwareDownload.swift Tests/Import/main.swift -framework CryptoKit -o build/firmware-import-tests
 ./build/firmware-import-tests
-xcrun swiftc -swift-version 5 -O Sources/Protocol.swift Sources/Backup.swift Sources/ROMBackup.swift Tests/ROM/main.swift -o build/native-rom-tests
-./build/native-rom-tests
+mkdir -p build/fixtures
+ghr="$PWD/build/fixtures/ghr_ambient_app.bin"
+if [[ ! -f "$ghr" ]]; then
+  curl -fsSL --retry 2 -o "$ghr" 'https://raw.githubusercontent.com/zentreq/ghr-ambient-tank-g/e59e7adeaa8c939edfa4d2c41ab1b2439c78eaa0/GHR%20AMBIENT%200.11%20for%20Windows/ghr_ambient_app.bin'
+fi
+echo "cf8cef6c78438eea8b2d33608a51464397ee104e02500df74ddbebbd53350d16  $ghr" | shasum -a 256 -c -
+xcrun swiftc -swift-version 5 -O Sources/Protocol.swift Sources/Backup.swift Sources/ROMBackup.swift Sources/TankGInstall.swift Tests/ROM/main.swift -o build/native-rom-tests
+POCKET_GHR_APP="$ghr" ./build/native-rom-tests
 python3 Backup/test_dump.py
 app="$PWD/build/Pocket Updater.app"
 # Stage the new bundle separately: an unsuccessful build does not replace a prior build.
@@ -50,11 +56,12 @@ xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O -sdk "$sdk" -tar
   -framework SwiftUI -framework AppKit -framework CoreMIDI -framework CoreText -framework IOKit -framework Security -framework CoreBluetooth -framework IOBluetooth \
   -o "$bundle/Contents/MacOS/PocketFX"
 xcrun --sdk macosx swiftc -swift-version 5 -O -sdk "$sdk" -target "$arch-apple-macos12.0" \
-  Sources/Protocol.swift Sources/ROMBackup.swift Sources/NativeUSB.swift BackupHelper/main.swift \
+  Sources/Protocol.swift Sources/ROMBackup.swift Sources/TankGInstall.swift Sources/NativeUSB.swift BackupHelper/main.swift \
   -framework IOKit -framework IOUSBHost -o "$bundle/Contents/MacOS/PocketFXBackup"
 codesign --force --sign - "$bundle/Contents/MacOS/PocketFXBackup"
 bash FM1Helper/build_fm1_helper.sh "$bundle"
 python3 Backup/build_support.py "$bundle/Contents/Resources/Backup"
+cp "$ghr" "$bundle/Contents/Resources/Backup/ghr_ambient_app.bin"
 codesign --force --sign - "$bundle/Contents/Resources/Backup/libusb-1.0.dylib"
 python3 -I -S -B "$bundle/Contents/Resources/Backup/dump.py" --check-runtime
 "$bundle/Contents/MacOS/PocketFXBackup" --check-runtime
