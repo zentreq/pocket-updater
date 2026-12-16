@@ -10,17 +10,21 @@ final class FlashFixture: ROMCommands {
     var flashSize = 1 << 19
     var commands = [[UInt8]](), reads = 0
     var different = false, uniform = false, short = false, product = "UBOOT1.00"
+    var reportedFlashID = 0xef4013
+    var image: Data?
+    var keyReply = [UInt8](repeating:0,count:14)
     func transfer(_ command: [UInt8], count: Int, outgoing: [UInt8]?) throws -> [UInt8] {
         try ROMBackup.allow(command,count:count,outgoing:outgoing != nil,flashSize:flashSize)
         commands.append(command)
         if command[0] == 0x12 { return Array(repeating:0,count:16)+Array(product.padding(toLength:16,withPad:" ",startingAt:0).utf8)+Array("1.00".utf8) }
         let opcode = ROMBackup.readBE(command,0,2)
         if outgoing != nil { return [] }
-        if opcode == 0xFC0A { return [0xfc,0x0a,3,0]+ROMBackup.le(0xef4013,4)+Array(repeating:0,count:8) }
+        if opcode == 0xFC0A { return [0xfc,0x0a,3,0]+ROMBackup.le(reportedFlashID,4)+Array(repeating:0,count:8) }
+        if opcode == 0xFC09 { return [0xfc,0x09]+keyReply }
         if opcode != 0xFD05 { return Array(command.prefix(2))+Array(repeating:0,count:14) }
         let address = ROMBackup.readBE(command,2,4), second = reads >= flashSize/ROMBackup.chunk
         reads += 1
-        var bytes = (0..<count).map { uniform ? UInt8(0) : UInt8(truncatingIfNeeded:address+$0) }
+        var bytes = image.map { Array($0[address..<address+count]) } ?? (0..<count).map { uniform ? UInt8(0) : UInt8(truncatingIfNeeded:address+$0) }
         if different && second { bytes = bytes.map { $0 ^ 1 } }
         if short { bytes.removeLast() }
         return bytes
@@ -131,3 +135,24 @@ reject("damaged application CRC") { try TankGBackup.validate(damaged,liveKey:tes
 try BackupRunner.validateAdministratorArguments(["--dump","--capture-rom","--output","/tmp/tank","--identity","TANK-Gv2_097"])
 reject("wrong model admin admission") {try BackupRunner.validateAdministratorArguments(["--dump","--capture-rom","--output","/tmp/tank","--identity","TANK-Gv2_099"])}
 print("PASS: Tank-G backup-only admission, capacity and synthetic SFC/CRC validation.")
+
+let tankFull = FlashFixture()
+tankFull.reportedFlashID = 0x856014
+tankFull.image = raw
+var keyCRC = TankGBackup.crcStep(TankGBackup.crcStep(0xffff,0xff),0xff)
+keyCRC = TankGBackup.crcStep(keyCRC,0xc3)
+tankFull.keyReply[5] = UInt8(truncatingIfNeeded:testKey) ^ UInt8(truncatingIfNeeded:keyCRC)
+keyCRC = TankGBackup.crcStep(keyCRC,0xcf)
+tankFull.keyReply[4] = UInt8(truncatingIfNeeded:testKey>>8) ^ UInt8(truncatingIfNeeded:keyCRC)
+let tankReader = ROMReader(tankFull)
+let tankID = try tankReader.start(Array(repeating:1,count:ROMBackup.readerSize),verify:{ _ in },tank:true)
+check(tankReader.tankKey == testKey && tankReader.flashSize == 1048576,"Tank-G chip key and capacity")
+let tankFolder = folder.appendingPathComponent("tank-full")
+try FileManager.default.createDirectory(at:tankFolder,withIntermediateDirectories:false)
+try ROMFiles.save(tankReader,folder:tankFolder,identity:"TANK-Gv2_097",flashID:tankID,event:{ _,_ in })
+let tankEvidence = try BackupEvidence.verify(folder:tankFolder,hash:ROMBackup.sha256)
+check(tankEvidence.byteCount == 1048576 && tankFull.reads == 4096,"Tank-G dual pass and GUI validation")
+check(try Data(contentsOf:tankFolder.appendingPathComponent("flash_full_1MiB.bin")) == raw,"GHR export exact raw bytes")
+try Data(repeating:0,count:1048576).write(to:tankFolder.appendingPathComponent("flash_full_1MiB.bin"))
+reject("tampered GHR export") { _ = try BackupEvidence.verify(folder:tankFolder,hash:ROMBackup.sha256) }
+print("PASS: Tank-G full synthetic backup, live key, dual pass, export and tamper rejection.")

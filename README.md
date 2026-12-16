@@ -9,6 +9,7 @@ Native macOS firmware management for M-VAVE and compatible devices. This standal
 ## Features
 
 - USB MIDI device identification, firmware import, SHA-256 verification, and supported Pocket AMP / FM-1 update paths.
+- Experimental native read-only physical backup for factory `TANK-Gv2_097`, with GHR AMBIENT-compatible output, dual-pass comparison and SFC/JLFS validation. No Tank-G firmware write or restore support; macOS hardware validation pending.
 - Original firmware backup and supported recovery routes, with explicit model-specific checks.
 - Read-only dual-pass 512 KiB SINCO pad extraction for SMC-PAD Pocket and STARRYPAD MINI.
 - Experimental AC636N USB MIDI-to-HID firmware installation and standard dual-bank Bluetooth RCSP update transport. Experimental UUID/address-bound single-bank reconnection implemented; hardware loader framing and pairing remain unverified.

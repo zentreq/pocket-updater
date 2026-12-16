@@ -15,7 +15,8 @@ enum ROMBackup {
     static func verifyReader(_ bytes: [UInt8]) throws {
         let header = Array("blob \(bytes.count)\0".utf8)
         let hash = Insecure.SHA1.hash(data:Data(header + bytes)).map { String(format:"%02x",$0) }.joined()
-        guard bytes.count == readerSize, hash == readerBlob else { throw FXError("The bundled RAM reader failed its integrity check.") }
+        guard bytes.count == readerSize, hash == readerBlob,
+              sha256(Data(bytes)) == "d41da6126760c9d66660bcc0cac8d27d221806c5e369a8036921efe68dca5376" else { throw FXError("The bundled RAM reader failed its integrity check.") }
     }
     static func emit(_ event: String, _ fields: [String:Any] = [:]) {
         var object = fields; object["event"] = event
