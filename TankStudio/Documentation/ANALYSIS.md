@@ -33,3 +33,5 @@ Original protocol facts from the user-supplied packages, public mvave-re documen
 - https://github.com/28spawn/lumen-tank-pro/issues/8
 - https://github.com/unlikelytheorist/mvave-re/tree/e09e4109bdf192529577d6fa2e14bb1d5dd6f217/tank-pro
 - Existing read-only GPL-3.0 source and tests from https://github.com/zentreq/pocket-updater/tree/52ab26a8c01fef36e977cd8c9e8e240475286c4f/tools/PocketFXSwift. The app uses that reader independently of Lumen's Windows backend.
+
+The dynamic libusb dependency is obtained from the Homebrew libusb formula (LGPL-2.1-or-later); the installed version and upstream source URL are recorded in the bundle. Source: https://github.com/libusb/libusb and https://formulae.brew.sh/formula/libusb.

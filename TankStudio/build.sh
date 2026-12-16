@@ -18,7 +18,10 @@ xcrun swiftc -swift-version 5 -O -sdk "$sdk" -target arm64-apple-macos14.0 -impo
 cp -L "$usb/lib/libusb-1.0.dylib" "$app/Contents/Resources/Backup/libusb-1.0.dylib"
 cp Info.plist "$app/Contents/Info.plist"
 cp README.md Documentation/ANALYSIS.md LICENSE "$app/Contents/Resources/"
-[[ ! -f "$usb/COPYING" ]] || cp "$usb/COPYING" "$app/Contents/Resources/Backup/COPYING"
+brew info --json=v2 libusb > "$app/Contents/Resources/Backup/libusb-formula.json"
+for license in "$usb/COPYING" "$usb/LICENSE" "$usb/share/doc/libusb/COPYING"; do
+  [[ ! -f "$license" ]] || cp "$license" "$app/Contents/Resources/Backup/COPYING"
+done
 codesign --force --sign - "$app/Contents/Resources/Backup/libusb-1.0.dylib"
 codesign --force --sign - "$app/Contents/MacOS/PocketTankProBackup"
 codesign --force --sign - "$app"

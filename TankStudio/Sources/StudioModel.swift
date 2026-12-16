@@ -25,8 +25,10 @@ import SwiftUI
         invalidate()
         run("Identifying device",work:{
             let l=try MIDILink(ep);defer{l.close()}
-            if let identity=try? l.stockIdentity(),["TANK PRO_040","TANK PRO_038"].contains(identity) {return (identity,nil as RigInfo?,nil as RigSnapshot?)}
-            let info=try Rig.hello(l);return ("Lumen",info,try Rig.read(l,info))
+            if let info=try? Rig.hello(l) {return ("Lumen",info,try Rig.read(l,info))}
+            let identity=try l.stockIdentity()
+            try require(["TANK PRO_040","TANK PRO_038"].contains(identity),"Unrecognized stock identity.")
+            return (identity,nil as RigInfo?,nil as RigSnapshot?)
         },success:{ value in
             self.bound=ep;self.mode=value.0;self.spec=value.1;self.snapshot=value.2;self.note("Identified \(value.0).")
         })
@@ -37,7 +39,7 @@ import SwiftUI
             let result=Result{try work()}
             DispatchQueue.main.async {
                 self.busy=false
-                switch result {case .success(let value):success(value);case .failure(let e): self.note("Stopped: "+e.localizedDescription)}
+                switch result {case .success(let value):success(value);case .failure(let e): self.invalidate();self.note("Stopped: "+e.localizedDescription)}
             }
         }
     }
@@ -51,8 +53,13 @@ import SwiftUI
             run(title,work:{
                 let l=try MIDILink(ep);defer{l.close()}
                 let info=try Rig.hello(l);try require(info.firmware==old.firmware && info.slots==old.slots,"Firmware changed; reconnect.")
-                if let op=op{_ = try l.lumen(op,args)}
-                return try Rig.read(l,info)
+                var ack:[UInt8]?=nil
+                if let operation=op{ack=try l.lumen(operation,args)}
+                let result = try Rig.read(l,info)
+                if op==21 {try require(result.header[2]==args[0],"Preset readback differs.")}
+                if op==23 {try require(result.header[4]==args[0],"Scene readback differs.");if let ack=ack,ack.count>=2 {try require(ack[1]==0,"Scene was only partially recalled; reconnect and inspect.")}}
+                if op==22 {let response=try l.lumen(6,[args[0]]);try require(response.count>=2 && response[0]==args[0] && response[1]==1,"Preset save readback differs.");if args.count>1 {try require(Array(response.dropFirst(2))==Array(args.dropFirst()),"Saved preset name differs.")}}
+                return result
             },success:{ s in self.snapshot=s;self.selectedSlot=nil;self.params=[];self.note(title+" complete. Rig read back.") })
         }catch{note(error.localizedDescription)}
     }
@@ -158,6 +165,7 @@ import SwiftUI
                 let stock=try TankProPhysical.stock(readLocal(s,max:2_000_000))
                 _=try TankProPhysical.image(readLocal(b,max:40_000),config:stock.config)
                 let l=try MIDILink(ep);defer{l.close()}
+                if let _ = try? Rig.hello(l) {throw StudioError.message("Lumen detected; stock-only ROM entry blocked.")}
                 try require(try l.stockIdentity()=="TANK PRO_040","Stock identity changed.")
                 try require(usbCount(0x4c4a,0x2942)==0 && usbCount(0x3654,0x7756)==1,"Unexpected USB device count.")
                 try l.send(Wire.recovery)
@@ -175,6 +183,7 @@ import SwiftUI
             guard let parent=chooseFolder("Select parent for private logical backup") else{return}
             run("Read stock presets and settings twice",work:{
                 let l=try MIDILink(ep);defer{l.close()}
+                if let _ = try? Rig.hello(l) {throw StudioError.message("Lumen detected; stock backup is blocked.")}
                 try require(try l.stockIdentity()==id,"Device changed.")
                 let regions:[(String,Int,Int)]=[("presets",0,46560),("settings",0x20000000,238),("preset-names",0x70200000,2040)]
                 var first=[String:Data](),second=[String:Data]()
@@ -212,10 +221,12 @@ import SwiftUI
             let data=out.fileHandleForReading.readDataToEndOfFile()
             let errors=err.fileHandleForReading.readDataToEndOfFile();proc.waitUntilExit()
             guard proc.terminationStatus==0 else{throw StudioError.message("Administrator helper did not complete: "+String(decoding:errors.suffix(1600),as:UTF8.self))}
-            let lines=String(decoding:data,as:UTF8.self).split(separator:"\n")
+            let lines=String(decoding:data,as:UTF8.self).split(whereSeparator:{ $0.isNewline })
             guard let last=lines.last,let obj=try? JSONSerialization.jsonObject(with:Data(last.utf8)) as? [String:Any],obj["event"] as? String=="helper_exit",obj["status"] as? Int==0 else{throw StudioError.message("Helper did not confirm success. Inspect backup folder; no verified backup.")}
-            return try TankProPhysical.verifyFolder(dir)
-        },success:{hash in self.backupVerified=true;self.refreshUSB();self.note("Verified two identical 8 MiB NOR captures. SHA-256 "+hash);NSWorkspace.shared.activateFileViewerSelecting([dir])})
+            let hash=try TankProPhysical.verifyFolder(dir)
+            let manifest=try JSONSerialization.jsonObject(with:Data(contentsOf:dir.appendingPathComponent("tank-pro-physical.json"))) as? [String:Any]
+            return (hash,manifest?["stock_primary_matches"] as? Bool == true)
+        },success:{ result in self.backupVerified=true;self.refreshUSB();self.note("Verified two identical 8 MiB NOR captures. \(result.1 ? "Stock primary matches." : "Stock primary does NOT match; do not treat as untouched stock.") SHA-256 "+result.0);NSWorkspace.shared.activateFileViewerSelecting([dir])})
     }
     func verifyBackup(){
         guard let dir=chooseFolder("Select existing Tank Pro physical backup folder") else{return}
