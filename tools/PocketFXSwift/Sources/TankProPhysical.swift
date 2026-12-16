@@ -8,6 +8,9 @@ import Darwin
 
 enum TankProPhysical {
     static let size = 0x800000, block = 512, chunk = 4096
+    // EF4017 measured upstream; C84017 documented GD25Q64E on owner\'s Tank Pro v040 PCB.
+    // Exact 64-Mbit NOR IDs only; no generic density-based acceptance.
+    static let supportedNOR: [Int:String] = [0xef4017:"Winbond W25Q64",0xc84017:"GigaDevice GD25Q64E"]
     static let ram = 0x103000, configAddress = 0x10BC00, end = 0x10C000
     static let loaderSize = 36032
     static let loaderSHA = "b2a48064fe659a63975a72ca5031f4b1811d1a8e7f650ea14c8d1b6a04e10461"
@@ -160,6 +163,8 @@ enum TankProPhysical {
               m["reads_match"] as? Bool==true,m["raw_physical_flash"] as? Bool==true,
               m["stock_sha256"] as? String==stockSHA,m["loader_sha256"] as? String==loaderSHA,
               m["read_count"] as? Int==2,m["restore_supported"] as? Bool==false,
+              let jedec=m["jedec"] as? String,let id=Int(jedec,radix:16),
+              jedec==String(format:"%06x",id),supportedNOR[id] != nil,
               let expected=m["sha256"] as? String else{throw FXError("Invalid Tank Pro physical backup manifest.")}
         let a=try readFile(folder.appendingPathComponent("flash-1.bin"),exact:size,maximum:size)
         let b=try readFile(folder.appendingPathComponent("flash-2.bin"),exact:size,maximum:size)
@@ -255,13 +260,13 @@ final class WL83Reader {
         }
         let info=try reply(0xfc0a),id=try reply(0xfc0b)
         let chip=OTA.le(info,4,4)
-        guard info[2]==3,chip==0x00ef4017,
-              Array(id[2..<5])==p.be(chip>>8,3) else{throw FXError("Unreviewed Tank Pro flash type or JEDEC ID; expected EF4017 (Winbond 8 MiB SPI NOR). No flash read started.")}
+        guard info[2]==3,let model=p.supportedNOR[chip],
+              Array(id[2..<5])==p.be(chip>>8,3) else{throw FXError("Unreviewed Tank Pro NOR type or inconsistent JEDEC ID (reported \(String(format:"%06x",chip))); expected EF4017 or C84017. No flash read started.")}
         let buf=try reply(0xfc14)
         buffer=p.readBE(buf,2,4)
         guard buffer>=p.chunk,buffer<=0x8000 else{throw FXError("Unsupported WL83 loader buffer size.")}
         jedec=chip;flashReady=true
-        progress("Confirmed 8 MiB Winbond NOR and all seven RAM safety patches.")
+        progress("Confirmed 8 MiB \(model) NOR (\(String(format:"%06x",chip))) and all seven RAM safety patches.")
     }
     func read(_ address:Int)throws->Data {
         Data(try transact(TankProPhysical.cdb(0xfd05,address,TankProPhysical.chunk),count:TankProPhysical.chunk,timeout:10000))

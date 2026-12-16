@@ -71,6 +71,7 @@ do {
     let library=executable.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/Backup/libusb-1.0.dylib")
     var resetRequested=false
     var buffer=0
+    var capturedJEDEC=""
     do {
         let connection=try LibUSBWL83(library:library);defer{connection.close()}
         let reader=WL83Reader(connection)
@@ -82,6 +83,7 @@ do {
         }
         try reader.start(image){emit("progress",["message":$0,"fraction":0.0])}
         buffer=reader.buffer
+        capturedJEDEC=String(format:"%06x",reader.jedec)
         for pass in 1...2 {
             let partial=folder.appendingPathComponent("flash-\(pass).partial")
             let target=folder.appendingPathComponent("flash-\(pass).bin")
@@ -105,7 +107,7 @@ do {
     let matchesStock=a.prefix(stock.primary.count)==stock.primary
     let meta:[String:Any]=["kind":"tank-pro-physical-nor-v1","flash_size":p.size,"raw_physical_flash":true,
         "read_count":2,"reads_match":true,"sha256":hash,"files":["flash-1.bin","flash-2.bin"],
-        "rom_vendor":"WL83","rom_product":"UBOOT1.00","usb_vid":"4c4a","usb_pid":"2942","jedec":"ef4017",
+        "rom_vendor":"WL83","rom_product":"UBOOT1.00","usb_vid":"4c4a","usb_pid":"2942","jedec":capturedJEDEC,
         "loader_sha256":p.loaderSHA,"stock_sha256":p.stockSHA,"stock_primary_matches":matchesStock,
         "compiled_config_matches":true,"verified_ram_patches":7,"rom_transform":"both","loader_buffer":buffer,
         "reset_requested":resetRequested,"unique_unit_id_verified":false,"looper_nand_included":false,

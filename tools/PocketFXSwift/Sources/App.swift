@@ -466,7 +466,7 @@ final class Model: ObservableObject {
     func requestTankProPhysical() {
         guard !busy else{return}
         let alert=NSAlert();alert.messageText="Back up Tank Pro physical NOR (8 MiB)?"
-        alert.informativeText="This is a new, experimental macOS ROM reader, not the Tank B/G helper. Connect only your Tank Pro and enter the WL83 USB ROM bootloader (4C4A:2942) separately. Stock v040 has no verified automatic ROM-entry path. Pocket Updater does not send a mode-switch or install a probe. If you have not entered ROM, stop here; do not flash a probe just to obtain an untouched stock backup.\n\nYou will select the exact reviewed wl83loader.bin and original v040 stock FWSC. The stock file supplies only the compiled configuration; nothing is flashed. A patched, verified reader is uploaded to volatile RAM and reads the 8 MiB Winbond NOR twice. Administrator access is required for raw USB. Ignore any macOS disk-initialization prompt. Keep power connected. No erase, program or restore. If a probe was already installed, its bytes will be in the dump."
+        alert.informativeText="This is a new, experimental macOS ROM reader, not the Tank B/G helper. Connect only your Tank Pro and enter the WL83 USB ROM bootloader (4C4A:2942) separately. Stock v040 has no verified automatic ROM-entry path. Pocket Updater does not send a mode-switch or install a probe. If you have not entered ROM, stop here; do not flash a probe just to obtain an untouched stock backup.\n\nYou will select the exact reviewed wl83loader.bin and original v040 stock FWSC. The stock file supplies only the compiled configuration; nothing is flashed. A patched, verified reader is uploaded to volatile RAM and reads the 8 MiB NOR twice (EF4017 Winbond or C84017 GigaDevice). Administrator access is required for raw USB. Ignore any macOS disk-initialization prompt. Keep power connected. No erase, program or restore. If a probe was already installed, its bytes will be in the dump."
         alert.addButton(withTitle:"Continue — Already in ROM")
         alert.addButton(withTitle:"Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else{return}
@@ -1260,7 +1260,7 @@ struct ContentView: View {
         VStack(alignment:.leading,spacing:9) {
                 Divider()
                 Text("Physical NOR · WL83 ROM (8 MiB)").font(pocketFont(13,"SemiBold"))
-                Text("Requires the pedal already in ROM 4C4A:2942, the reviewed vendor wl83loader.bin, and your archived stock v040 FWSC. Administrator USB capture; two independent full raw reads. No automatic ROM entry, flash write or restore.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                Text("Requires the pedal already in ROM 4C4A:2942, the reviewed vendor wl83loader.bin, and your archived stock v040 FWSC. Supports EF4017 Winbond and C84017 GigaDevice NOR. Administrator USB capture; two independent full raw reads. No automatic ROM entry, NAND backup, flash write or restore.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
                 HStack {
                     Button("Back Up Physical NOR…"){model.requestTankProPhysical()}.buttonStyle(.borderedProminent).disabled(model.busy)
                     Button("Verify Physical Backup…"){model.verifyTankProPhysical()}.disabled(model.busy)

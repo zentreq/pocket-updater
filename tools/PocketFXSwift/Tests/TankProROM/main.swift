@@ -45,7 +45,8 @@ var wrong=plain;wrong[p.patches[0].address-p.ram]^=1;reject{_=try p.patched(wron
 
 final class FakeWL83:WL83Pipe {
     var ram=[UInt8](repeating:0,count:0x9000),rx=[[UInt8]](),pending:(Int,Int,Int)?
-    var jumped=false,wrongInquiry=false,wrongFlash=false,corrupt=false,reset=false
+    var jumped=false,wrongInquiry=false,corrupt=false,reset=false
+    var flashID=0xef4017, secondaryID:Int?, flashType:UInt8=3
     var commands=[Int](),flash:[UInt8]
     init(_ boot:[UInt8]){flash=[UInt8](repeating:0x55,count:TankProPhysical.size);flash.replaceSubrange(0..<boot.count,with:boot)}
     private func csw(_ tag:Int)->[UInt8]{p.le(0x53425355,4)+p.le(tag,4)+[0,0,0,0,0]}
@@ -72,8 +73,8 @@ final class FakeWL83:WL83Pipe {
             r=Array(ram[a-p.ram..<a-p.ram+n])
             if !jumped{r=p.crypt(r);if corrupt{r[0]^=1}}
         case 0xfb08:jumped=true;r[0]=0xfb;r[1]=0x08
-        case 0xfc0a:r[0]=0xfc;r[1]=0x0a;r[2]=3;put(&r,4,4,wrongFlash ? 0x00ef4016:0x00ef4017)
-        case 0xfc0b:r[0]=0xfc;r[1]=0x0b;r.replaceSubrange(2..<5,with:[0,0xef,0x40])
+        case 0xfc0a:r[0]=0xfc;r[1]=0x0a;r[2]=flashType;put(&r,4,4,flashID)
+        case 0xfc0b:r[0]=0xfc;r[1]=0x0b;r.replaceSubrange(2..<5,with:p.be((secondaryID ?? flashID)>>8,3))
         case 0xfc14:r[0]=0xfc;r[1]=0x14;r.replaceSubrange(2..<6,with:p.be(0x8000,4))
         case 0xfd05:guard jumped else{throw FXError("flash before jump")};r=Array(flash[a..<a+n])
         case 0xfc0c:reset=true;return
@@ -87,10 +88,25 @@ let bad=FakeWL83(boot);bad.wrongInquiry=true
 reject{try WL83Reader(bad).start(image,progress:{_ in})};check(bad.commands.isEmpty,"foreign ROM never receives RAM writes")
 let corrupt=FakeWL83(boot);corrupt.corrupt=true
 reject{try WL83Reader(corrupt).start(image,progress:{_ in})};check(!corrupt.jumped,"ROM readback failure prevents jump")
-let alien=FakeWL83(boot);alien.wrongFlash=true
+let alien=FakeWL83(boot);alien.flashID=0xef4016
 let alienReader=WL83Reader(alien)
 reject{try alienReader.start(image,progress:{_ in})};reject{_=try alienReader.read(0)}
-try alienReader.reset();check(alien.reset,"failed flash ID resets loader without flash reads")
+try alienReader.reset();check(alien.reset && !alien.commands.contains(0xfd05),"failed flash ID resets loader without flash reads")
+for (id,other,type) in [(0xc84016,0xc84016,UInt8(3)),(0xc84117,0xc84117,UInt8(3)),(0xc84017,0xef4017,UInt8(3)),(0xc84017,0xc84017,UInt8(1))] {
+    let bad=FakeWL83(boot);bad.flashID=id;bad.secondaryID=other;bad.flashType=type
+    let r=WL83Reader(bad);reject{try r.start(image,progress:{_ in})};reject{_=try r.read(0)}
+    check(!bad.commands.contains(0xfd05),"unknown, non-NOR or inconsistent manufacturer ID cannot read flash")
+    try r.reset()
+}
+let gd=FakeWL83(boot);gd.flashID=0xc84017
+let gdReader=WL83Reader(gd);try gdReader.start(image,progress:{_ in})
+check(gdReader.jedec==0xc84017 && gdReader.buffer==0x8000,"GD25Q64E exact-ID acceptance")
+for pass in 1...2 {
+    var data=Data();data.reserveCapacity(p.size)
+    for address in stride(from:0,to:p.size,by:p.chunk){data.append(try gdReader.read(address))}
+    check(data==Data(gd.flash),"GigaDevice whole 8 MiB simulated physical read pass \(pass)")
+}
+try gdReader.reset()
 let mock=FakeWL83(boot), reader=WL83Reader(mock)
 try reader.start(image,progress:{_ in})
 check(mock.ram==image && reader.jedec==0xef4017 && reader.buffer==0x8000,"verified full RAM upload, patches, JEDEC")
@@ -114,9 +130,14 @@ try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:fa
 defer{try? FileManager.default.removeItem(at:folder)}
 let flash=Data(mock.flash),hash=p.sha(flash)
 try flash.write(to:folder.appendingPathComponent("flash-1.bin"));try flash.write(to:folder.appendingPathComponent("flash-2.bin"))
-let meta:[String:Any]=["kind":"tank-pro-physical-nor-v1","flash_size":p.size,"reads_match":true,"raw_physical_flash":true,"stock_sha256":p.stockSHA,"loader_sha256":p.loaderSHA,"read_count":2,"restore_supported":false,"sha256":hash]
+var meta:[String:Any]=["jedec":"ef4017","kind":"tank-pro-physical-nor-v1","flash_size":p.size,"reads_match":true,"raw_physical_flash":true,"stock_sha256":p.stockSHA,"loader_sha256":p.loaderSHA,"read_count":2,"restore_supported":false,"sha256":hash]
 try JSONSerialization.data(withJSONObject:meta).write(to:folder.appendingPathComponent("tank-pro-physical.json"))
 check(try p.verifyFolder(folder)==hash,"two full raw copies verified against manifest")
+meta["jedec"]="c84017";try JSONSerialization.data(withJSONObject:meta).write(to:folder.appendingPathComponent("tank-pro-physical.json"))
+check(try p.verifyFolder(folder)==hash,"GigaDevice manifest accepted")
+meta["jedec"]="c84016";try JSONSerialization.data(withJSONObject:meta).write(to:folder.appendingPathComponent("tank-pro-physical.json"))
+reject{_=try p.verifyFolder(folder)}
+meta["jedec"]="c84017";try JSONSerialization.data(withJSONObject:meta).write(to:folder.appendingPathComponent("tank-pro-physical.json"))
 var changed=flash;changed[0]^=1;try changed.write(to:folder.appendingPathComponent("flash-2.bin"))
 reject{_=try p.verifyFolder(folder)}
 print("PASS: Tank Pro WL83 stock config, MengLi transform, exact RAM patches, full 8 MiB dual-read simulation, write denylist and manifest verification.")
