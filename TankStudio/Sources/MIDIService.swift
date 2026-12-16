@@ -141,7 +141,14 @@ enum Rig {
         var slots=[RigSlot]()
         for i in 0..<info.slots {
             let r=try l.lumen(2,[UInt8(i)])
-            try require(r.count>=11 && r[0]==i && r[3]<=1 && r[4]<=6,"Invalid slot reply.")
+            // A slot reply has a five-byte header followed by its declared values.
+            // Some models return fewer than six values; requiring 11 bytes rejected
+            // otherwise valid Lumen replies and prevented device identification.
+            let validHeader = r.count >= 5
+            let declared = validHeader ? Int(r[4]) : 0
+            let validSlot = validHeader && r[0] == UInt8(i) && r[3] <= 1 && declared <= 6 && r.count >= 5 + declared
+            try require(validSlot,
+                        "Invalid slot reply for slot \(i): length=\(r.count), declared values=\(declared), bytes=\(r.map { String(format: \"%02X\", $0) }.joined(separator: \" \"))")
             var label="Empty"
             if r[1] != 0 {
                 let m=try l.lumen(4,[r[1],r[2]])
