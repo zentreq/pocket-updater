@@ -42,7 +42,7 @@ import SwiftUI
         if rom==1 && normal==0 {mode="WL83 ROM";note("Detected 4C4A:2942. No normal-mode identity available.");return}
         guard normal==1,rom==0,ports.count==1,let ep=ports.first,ep.id==selected else{note("Require one normal USB Tank Pro and one eligible MIDI pair. Disconnect other pedals.");return}
         invalidate()
-        run("Identifying device",work:{
+        run("Identifying device",work:{ () throws -> (String,RigInfo?,RigSnapshot?) in
             let l=try MIDILink(ep);defer{l.close()}
             if let info=try? Rig.hello(l) {return ("Lumen",info,try Rig.read(l,info))}
             let identity=try l.stockIdentity()
