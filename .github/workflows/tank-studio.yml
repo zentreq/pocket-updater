@@ -1,0 +1,28 @@
+name: Tank Studio arm64 (Intel build host)
+on:
+  push:
+    branches: [tank-studio-macos]
+    paths:
+      - 'TankStudio/**'
+      - '.github/workflows/tank-studio.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cross-build:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build and verify
+        working-directory: TankStudio
+        run: bash build.sh
+      - name: Upload compiled arm64 application
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Tank-Studio-0.5-arm64
+          path: |
+            TankStudio/build/Tank-Studio-0.5-arm64.zip
+            TankStudio/build/Tank-Studio-0.5-arm64.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
