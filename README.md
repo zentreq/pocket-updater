@@ -104,6 +104,20 @@ In **Backups → Tank Pro**:
 The normal MIDI capture is **not** an 8 MiB physical NOR backup or a looper NAND backup, not a recovery image, and provides no firmware or user-data restoration, bootloader entry, erase, or write command. Do not use any Tank G/B v1/v2 firmware or WL82 helper on Tank Pro. The separate WL83 physical NOR helper below is not the normal MIDI reader. Upstream device-tested protocol reference (MIT): [mvave-re Tank Pro](https://github.com/unlikelytheorist/mvave-re/tree/e09e4109bdf192529577d6fa2e14bb1d5dd6f217/tank-pro). Pocket Updater's implementation is new and has not been hardware-tested.
 
 
+### M-UPGRADE for macOS — same-version force upgrade
+
+**Confirmed on 2026-12-16:** the vendor's M-UPGRADE **v3.11.1211** (Flutter macOS application, native Apple Silicon supported) uses **I + O + P** for its hidden force-upgrade mode. This differs from the older macOS Qt updater's **Y + U + I + O** shortcut documented in the [upstream Tank Pro v040 test](https://github.com/unlikelytheorist/mvave-re/blob/e09e4109bdf192529577d6fa2e14bb1d5dd6f217/tank-pro/README.md#3-update-path-m-upgrade).
+
+1. Connect the pedal in normal operating mode and confirm its exact model and current firmware.
+2. Select the matching `.fwsc` package. A same-version file normally leaves **Start upgrade** disabled.
+3. Focus the M-UPGRADE window. Hold **I**, **O** and **P** simultaneously and, while holding the keys, click **Start upgrade**.
+4. The updater displays **“Force upgrade: model and version prechecks will be skipped”**. Keep the pedal powered and USB connected until the update and post-upgrade verification finish.
+
+Static inspection of the v3.11.1211 native launcher found the same three macOS virtual keycodes in both Mach-O slices (ARM64 and x86_64): `0x22` (I), `0x1F` (O), `0x23` (P). The native launcher uses a local keyboard-event monitor and a `setForce` Flutter method channel. The owner confirmed the shortcut on a TANK PRO reporting v040: the updater accepted a same-version package and began MIDI firmware transfer (observed 217.5 KiB / 1.27 MiB, 16.8%). This confirms force-mode activation and transfer initiation, **not** successful completion or ROM entry.
+
+**Caution:** force mode bypasses model checks as well as version checks. Verify the exact device and package independently; do not use it to cross-flash incompatible models. This is a vendor M-UPGRADE feature, not a Tank Pro write feature in Pocket Updater. The test used an experimental v040 BOOT2PROBE package; its completion, boot and physical backup remain unverified. Installing modified firmware changes the raw flash contents, so a subsequent dump cannot be considered an untouched factory backup. No firmware or proprietary executable is included here.
+
+
 ### Tank Pro — 8 MiB physical NOR backup (experimental, macOS)
 
 Under **Backups → Tank Pro**, choose **Back Up Physical NOR…**. This standalone administrator helper uses the bundled libusb library to claim only USB **4C4A:2942** and requires exact SCSI INQUIRY **WL83 / UBOOT1.00 / 1.00**. No generic USB, flash write or erase interface is exposed.
