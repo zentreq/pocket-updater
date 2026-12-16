@@ -11,6 +11,8 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import time
+import urllib.error
 import sys
 import tarfile
 import urllib.parse
@@ -22,11 +24,24 @@ REVISION = "87a55632db62c9bdc58cd31d3ccfa673f1bb017f"
 LIMIT = 25 * 1024 * 1024
 
 def download(url):
-    with urllib.request.urlopen(url, timeout=60) as response:
-        blob = response.read(LIMIT + 1)
-    if len(blob) > LIMIT:
-        raise RuntimeError("Dependency exceeds download limit")
-    return blob
+    # GitHub-hosted macOS runners occasionally start with transient DNS failures.
+    # Retry only network failures; all hash and host verification remains mandatory.
+    for attempt in range(1, 6):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                blob = response.read(LIMIT + 1)
+            if len(blob) > LIMIT:
+                raise RuntimeError("Dependency exceeds download limit")
+            return blob
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            if attempt == 5:
+                raise RuntimeError(
+                    "Cannot download pinned libusb dependency after 5 attempts: "
+                    + urllib.parse.urlparse(url).hostname
+                ) from exc
+            delay = min(5 * attempt, 20)
+            print(f"Dependency network error (attempt {attempt}/5): {exc}; retrying in {delay}s", file=sys.stderr, flush=True)
+            time.sleep(delay)
 
 def sha(blob):
     return hashlib.sha256(blob).hexdigest()
