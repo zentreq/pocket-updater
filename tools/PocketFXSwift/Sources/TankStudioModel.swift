@@ -32,6 +32,8 @@ import SwiftUI
     @Published var prctPlanBefore:String?
     @Published var prctPlanText=""
     var activitySink: ((String)->Void)?
+    var canStartOperation: (() -> Bool)?
+    var operationSink: ((Bool)->Void)?
     private var bound:Endpoint?
     var profile: StudioFirmwareProfile { .tankPro(mode:mode) }
     func note(_ s:String){log.append(s);if log.count>200{log.removeFirst()};status=s;activitySink?(s)}
@@ -71,12 +73,12 @@ import SwiftUI
         })
     }
     func run<T>(_ title:String,work:@escaping ()throws->T,success:@escaping(T)->Void){
-        guard !busy && !AppDelegate.updating else{note("Another device operation is active.");return}
-        busy=true;AppDelegate.updating=true;note(title+"…")
+        guard !busy && !AppDelegate.updating && (canStartOperation?() ?? false) else{note("Another device operation is active.");return}
+        busy=true;AppDelegate.updating=true;operationSink?(true);note(title+"…")
         DispatchQueue.global(qos:.userInitiated).async {
             let result=Result{try work()}
             DispatchQueue.main.async {
-                self.busy=false;AppDelegate.updating=false
+                self.busy=false;AppDelegate.updating=false;self.operationSink?(false)
                 switch result {case .success(let value):success(value);case .failure(let e): self.invalidate();self.refreshUSB();self.note("Stopped: "+e.localizedDescription)}
             }
         }
@@ -139,7 +141,7 @@ import SwiftUI
                 try require(current[1]==slot.kind && current[2]==slot.subtype && (current[3]==1)==slot.enabled,"Slot changed; refresh.")
                 _ = try l.lumen(19,[UInt8(slot.id),slot.enabled ? 0:1])
                 let after=try Rig.read(l,info)
-                try require(after.slots[slot.id].enabled != slot.enabled,"Bypass readback differs.")
+                try require(after.slots.indices.contains(slot.id) && after.slots[slot.id].enabled != slot.enabled,"Bypass readback differs.")
                 return after
             },success:{s in self.snapshot=s;self.params=[];self.selectedSlot=nil;self.note("Bypass changed and read back.")})
         }catch{note(error.localizedDescription)}

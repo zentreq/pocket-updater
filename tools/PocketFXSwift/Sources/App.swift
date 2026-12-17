@@ -997,7 +997,7 @@ struct ValueRow: View { let key: String;let value: String
     @ObservedObject var model: Model
     @StateObject private var bluetooth = BluetoothOTAProbe()
     @StateObject private var scriptLab = ScriptLabWorkspace()
-    @StateObject private var studio = StudioModel()
+    @ObservedObject var studio: StudioModel
     @StateObject private var hardwareProbe = HardwareProbe()
     @StateObject private var performance = PerformanceLab()
     private var probeAvailable:Bool {!model.busy && !studio.busy && bluetooth.canStartLab}
@@ -1032,7 +1032,19 @@ struct ValueRow: View { let key: String;let value: String
             }
         }.frame(minWidth:760,minHeight:680).font(pocketFont(13)).tint(Color.primary).onAppear {
             studio.activitySink = { [weak model] message in
-                if let model=model { model.log += "\nStudio · " + message + "\n" }
+                if let model=model {
+                    model.log += "\nStudio · " + message + "\n"
+                    if model.busy {model.status="Studio · "+message}
+                }
+            }
+            studio.canStartOperation = { [weak model, weak bluetooth] in
+                guard let model=model,let bluetooth=bluetooth else{return false}
+                return !model.busy && bluetooth.canStartLab
+            }
+            studio.operationSink = { [weak model] active in
+                guard let model=model else{return}
+                model.busy=active;model.fraction=nil
+                if active {model.detected=nil;model.consent=false;model.backupConfirmed=false}
             }
             if !CommandLine.arguments.contains("--smoke-test") {model.restoreRememberedBackup();model.scan()}
             else if CommandLine.arguments.contains("--smoke-studio") {page=11}
@@ -1344,8 +1356,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main struct PocketFXApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var model = Model()
+    @StateObject private var studio = StudioModel()
     init() { registerFonts() }
-    var body: some Scene { WindowGroup("Pocket Updater") { ContentView(model:model) }.commands { CommandGroup(replacing:.newItem) {} } }
+    var body: some Scene { WindowGroup("Pocket Updater") { ContentView(model:model,studio:studio) }.commands { CommandGroup(replacing:.newItem) {} } }
 }
 
 

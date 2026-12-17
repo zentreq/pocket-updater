@@ -6,7 +6,7 @@ Pocket Updater is the canonical desktop companion for device configuration, firm
 
 - The main native app exposes Studio. All existing Tank Studio functions are retained: stock and Lumen identity, logical stock settings/preset/name backup, live rig metadata and parameter edits, bypass, preset browsing/load/save, scene recall, software ROM request, physical NOR backup/verification, raw PRCT inspection, optional dry run, guarded PRCT installation, session diagnostics.
 - The full stock user-storage backup remains in Backups. One PocketTankProBackup helper, the advanced WL83 backend and the same approved loader/stock checks serve both workflows. PRCT support is the narrow owner-tested profile; no broadened admission, generic FWSC flashing, NAND writes or restoration.
-- Studio actions use exclusive operation state plus the existing app termination guard; the main navigation blocks concurrent Studio and updater/Bluetooth operations. Leaving Studio invalidates prior identity. The Tank Pro adapter deliberately retains its exact single-normal-device and single-ROM gate; it does not yet support multiple identical pedals concurrently.
+- Studio shares the app-root device model, busy state and app termination guard across windows; the main navigation blocks concurrent Studio and updater/Bluetooth operations. Leaving Studio invalidates prior identity. The Tank Pro adapter deliberately retains its exact single-normal-device and single-ROM gate; it does not yet support multiple identical pedals concurrently.
 - StudioFirmwareProfile and StudioCapability separate device detection from supported firmware operations. The Lumen rig/preset sections become visible only after a correlated firmware handshake. No unsupported capability is advertised.
 
 ## Direction
