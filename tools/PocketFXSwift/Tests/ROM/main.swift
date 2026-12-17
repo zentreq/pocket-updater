@@ -9,14 +9,14 @@ func reject(_ label: String, _ block: () throws -> Void) {
 final class FlashFixture: ROMCommands {
     var flashSize = 1 << 19
     var commands = [[UInt8]](), reads = 0
-    var different = false, uniform = false, short = false, product = "UBOOT1.00"
+    var different = false, uniform = false, short = false, product = "UBOOT1.00", vendor = "WL82", revision = "1.00"
     var reportedFlashID = 0xef4013
     var image: Data?
     var keyReply = [UInt8](repeating:0,count:14)
     func transfer(_ command: [UInt8], count: Int, outgoing: [UInt8]?) throws -> [UInt8] {
         try ROMBackup.allow(command,count:count,outgoing:outgoing != nil,flashSize:flashSize)
         commands.append(command)
-        if command[0] == 0x12 { return Array(repeating:0,count:16)+Array(product.padding(toLength:16,withPad:" ",startingAt:0).utf8)+Array("1.00".utf8) }
+        if command[0] == 0x12 { return Array(repeating:0,count:8)+Array(vendor.padding(toLength:8,withPad:" ",startingAt:0).utf8)+Array(product.padding(toLength:16,withPad:" ",startingAt:0).utf8)+Array(revision.utf8) }
         let opcode = ROMBackup.readBE(command,0,2)
         if outgoing != nil { return [] }
         if opcode == 0xFC0A { return [0xfc,0x0a,3,0]+ROMBackup.le(reportedFlashID,4)+Array(repeating:0,count:8) }
@@ -62,6 +62,21 @@ check(invalidReader.commands.isEmpty,"reader integrity checked before USB")
 let wrong = FlashFixture(); wrong.product = "NOT-UBOOT"
 reject("wrong ROM before RAM writes") { _ = try ROMReader(wrong).start(Array(repeating:1,count:ROMBackup.readerSize),verify:{ _ in }) }
 check(wrong.commands.count == 1,"only inquiry before wrong-product refusal")
+let inquiryOnly=FlashFixture()
+let verifiedInquiry=try ROMReader(inquiryOnly).inquire()
+check(verifiedInquiry.vendor=="WL82" && verifiedInquiry.product=="UBOOT1.00" && verifiedInquiry.revision=="1.00","strict WL82 SCSI identity")
+check(inquiryOnly.commands == [inquiry] && inquiryOnly.reads==0,"standalone inquiry emits exactly one CDB")
+for invalid in ["vendor","revision"] {
+    let bad=FlashFixture()
+    if invalid=="vendor"{bad.vendor="WL83"}else{bad.revision="2.00"}
+    reject("unrecognized SCSI identity before RAM") { _=try ROMReader(bad).start(Array(repeating:1,count:ROMBackup.readerSize),verify:{ _ in },tank:true,strictROM:true) }
+    check(bad.commands == [inquiry],"no RAM upload for invalid SCSI identity")
+}
+let geometry=FlashFixture();geometry.reportedFlashID=0xef4014
+let geomReader=ROMReader(geometry)
+let geomID=try geomReader.start(Array(repeating:1,count:ROMBackup.readerSize),verify:{ _ in },tank:true,strictROM:true,readChipKey:false)
+check(geomID==0xef4014 && geomReader.flashSize==1048576 && geomReader.tankKey==nil,"geometry-only probe")
+check(geometry.commands.count==50 && geometry.reads==0 && !geometry.commands.contains(where:{$0.count==16 && ROMBackup.readBE($0,0,2)==0xFC09}),"geometry probe sends no key or flash read")
 let fixture = FlashFixture(), reader = ROMReader(fixture)
 let flashID = try reader.start(Array(repeating:1,count:ROMBackup.readerSize),verify:{ _ in })
 check(flashID == 0xef4013 && fixture.flashSize == 524288,"flash descriptor parsing")
