@@ -5,6 +5,37 @@ import Darwin
 var outputFolder: URL?
 do {
     let jobArgs=Array(CommandLine.arguments.dropFirst())
+    if ["--probe-rom","--probe-tank-v2"].contains(jobArgs.first ?? "") {
+        guard jobArgs.count==5,jobArgs[1]=="--location",let location=UInt32(jobArgs[2]),location != 0,
+              String(location)==jobArgs[2],jobArgs[3]=="--registry-id",let registryID=UInt64(jobArgs[4]),registryID != 0,
+              String(registryID)==jobArgs[4],geteuid()==0 else {
+            throw FXError("ROM probe requires explicit administrator authorization and one nonzero USB location.")
+        }
+        let ramProbe=jobArgs[0]=="--probe-tank-v2"
+        var fields:[String:Any]=["usb_id":"4C4A:8057","usb_location":Int(location),"ram_reader_started":ramProbe]
+        // Verify the exact bundled RAM blob before taking USB ownership.
+        var loader=[UInt8]()
+        if ramProbe {
+            let resources=URL(fileURLWithPath:CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/Backup")
+            loader=Array(try Data(contentsOf:resources.appendingPathComponent("wl82loader.bin")))
+            try ROMBackup.verifyReader(loader)
+        }
+        do {
+            let connection=try NativeUSB.open(expectedLocation:location,expectedRegistryID:registryID);defer{connection.close()}
+            let reader=ROMReader(ROMBulk(connection))
+            if ramProbe {
+                let flashID=try reader.start(loader,tank:true,strictROM:true,readChipKey:false)
+                fields["flash_id"]=String(format:"%06X",flashID)
+                fields["flash_bytes"]=reader.flashSize
+                // Geometry only; the chip key is not queried.
+            } else {
+                let identity=try reader.inquire()
+                fields["vendor"]=identity.vendor;fields["product"]=identity.product;fields["revision"]=identity.revision
+            }
+        }
+        fields["flash_contents_read"]=false;fields["flash_erased"]=false;fields["flash_programmed"]=false
+        ROMBackup.emit("complete",fields);ROMBackup.emit("helper_exit",["status":0]);exit(0)
+    }
     if ["--tank-install","--tank-restore","--tank-test-stock"].contains(jobArgs.first ?? "") {
         guard geteuid()==0 else{throw FXError("Tank application operation requires administrator authorization.")}
         let job=try TankInstallArguments(jobArgs)

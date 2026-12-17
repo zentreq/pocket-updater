@@ -10,6 +10,8 @@ struct JieliUSBID: Hashable {
 struct JieliUSBDevice: Equatable {
     let id: JieliUSBID
     let location: UInt32
+    let registryID: UInt64
+    init(id:JieliUSBID,location:UInt32,registryID:UInt64=0) {self.id=id;self.location=location;self.registryID=registryID}
 }
 struct JieliROMRoute: Equatable {
     let name: String

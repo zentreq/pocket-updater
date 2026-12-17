@@ -262,6 +262,12 @@ struct BackupRunner {
     let tankProNative: URL
 
     static func validateAdministratorArguments(_ arguments: [String]) throws {
+        if ["--probe-rom","--probe-tank-v2"].contains(arguments.first ?? "") {
+            guard arguments.count==5,arguments[1]=="--location",let location=UInt32(arguments[2]),location != 0,
+                  String(location)==arguments[2],arguments[3]=="--registry-id",let registryID=UInt64(arguments[4]),registryID != 0,
+                  String(registryID)==arguments[4] else {throw FXError("Invalid ROM probe authorization.")}
+            return
+        }
         if arguments.first=="--tank-pro-dump" {
             guard arguments.count==7,arguments[1]=="--output",arguments[3]=="--loader",arguments[5]=="--stock",
                   [arguments[2],arguments[4],arguments[6]].allSatisfy({$0.hasPrefix("/") && !$0.utf8.contains(0)}) else {

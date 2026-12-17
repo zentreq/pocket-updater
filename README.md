@@ -4,7 +4,7 @@
 
 Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
-**Current version: 0.3.48 (experimental guarded JieLi software ROM entry).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
+**Current version: 0.3.49 (experimental direct WL82 ROM and Tank v2 flash geometry probes).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
 
 ## Features
 
@@ -33,6 +33,12 @@ Reviewed software routes (not a promise of hardware compatibility):
 Tank Pro additionally retains the reviewed original v040 stock FWSC / wl83loader.bin admission checks and correlated read-only Lumen HELLO exclusion used by Tank Studio. These checks do not prove an unmodified application. Other firmware identities remain detection-only for this standalone action; existing supported backup/OTA routes have not been changed.
 
 **Check USB ROM Devices** is read-only USB enumeration: known WL82, WL83 and BR25 ROM VID/PID candidates are labeled, other JieLi IDs are unclassified. USB descriptors alone are not ROM protocol authentication. This is a software-dependent reboot, not independent cold recovery or a replacement for the nonstandard GPIO [USB_KEY method](https://github.com/kagaimiq/jielie/blob/main/isp/usb/usb-key.md). GHR's handler is documented in [tg_usb.c at the reviewed revision](https://github.com/zentreq/ghr-ambient-tank-g/blob/e59e7adeaa8c939edfa4d2c41ab1b2439c78eaa0/firmware/tg_usb.c); Tank Pro's existing implementation is in [Tank Studio](TankStudio/Sources/StudioModel.swift). The new standalone action has not yet been hardware-tested; ROM observation does not establish recovery with a corrupt or missing application.
+
+### ROM protocol and flash geometry (0.3.49)
+
+On one owner Tank Bv2 running GHR AMBIENT 0.11, 0.3.48 recorded the normal identity, one software recovery request and `4C4A:8057` at the original USB location one second later. macOS reported the USB descriptor `WL80UBOOT1.00` and SCSI identity `WL82 / UBOOT1.00 / 1.00`. This is application-dependent ROM entry, not independent cold recovery.
+
+**Validate WL82 ROM…** captures one expected USB device with administrator authorization, then issues only standard SCSI INQUIRY, requiring all three expected identity fields. **Inspect Tank v2 Flash…** requires a fresh same-session software transition from a reviewed Tank v2 identity (including GHR 0.11), with the original USB location and current registry instance matching. It uses the existing integrity-checked volatile RAM reader to query the expected 1 MiB SPI NOR geometry; no flash contents are read, and no erase or program command is submitted. The geometry probe does not query the chip key. The RAM reader may remain running; power-cycle after the helper exits before normal use. No automatic retry. Neither new probe has yet been hardware-tested, and the ROM identifier alone is not unique-unit authentication.
 
 ## Tank Studio — Tank Pro editor and PRCT installer
 

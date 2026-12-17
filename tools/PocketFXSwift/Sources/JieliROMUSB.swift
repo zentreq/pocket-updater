@@ -18,7 +18,9 @@ enum JieliUSBInventory {
                 IORegistryEntryCreateCFProperty(item,key as CFString,kCFAllocatorDefault,0)?.takeRetainedValue() as? NSNumber
             }
             if let vid=number("idVendor"),let pid=number("idProduct") {
-                result.append(JieliUSBDevice(id:JieliUSBID(vendor:vid.intValue,product:pid.intValue),location:number("locationID")?.uint32Value ?? 0))
+                var registryID:UInt64=0
+                _=IORegistryEntryGetRegistryEntryID(item,&registryID)
+                result.append(JieliUSBDevice(id:JieliUSBID(vendor:vid.intValue,product:pid.intValue),location:number("locationID")?.uint32Value ?? 0,registryID:registryID))
             }
         }
         return result
