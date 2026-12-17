@@ -44,6 +44,12 @@ final class Model: ObservableObject {
     @Published var tankProBackupFolder: URL?
     @Published var tankProStockResult = ""
     @Published var tankProPhysicalFolder: URL?
+    @Published var jieliROMReport = ""
+    var selectedROMRoute:JieliROMRoute? {
+        guard let d=detected,ports == [d.port],selected==d.port.source else{return nil}
+        return JieliROMRoute.profile(d.identity)
+    }
+    var canEnterJieliROM:Bool {!busy && !flashing && selectedROMRoute != nil}
     var canBackUpTankPro: Bool {
         guard let d=detected else{return false}
         return !busy && TankProRead.eligible(ports,d)
@@ -128,6 +134,79 @@ final class Model: ObservableObject {
                 guard let t=self.transport else { throw FXError("Scan devices first.") }; let d = try self.updater(t).detect(p)
                 DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=TankProRead.eligible(self.ports,d) ? "Tank Pro identified. Read-only user backups available in Backups." : CubeBabyRead.eligible(self.ports,d) ? "Cube Baby AC identified. Read-only backup available in Backups." : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (TankGBackup.original(d.identity) || TankGBackup.customIdentity(d.identity) || OTA.fm1(d.identity)) ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
             } catch { DispatchQueue.main.async { self.fail(error) } }
+        }
+    }
+    // Enter recovery only; distinct from all privileged backup/install helpers.
+    func inspectJieliROM() {
+        guard !busy else{return}
+        do{jieliROMReport=JieliROMRoute.describe(try JieliUSBInventory.snapshot());append(jieliROMReport)}
+        catch{jieliROMReport=error.localizedDescription}
+    }
+    func requestJieliROMEntry() {
+        guard canEnterJieliROM,let d=detected,let route=selectedROMRoute else{return}
+        let alert=NSAlert()
+        alert.messageText="Enter USB ROM on "+d.identity+"?"
+        alert.informativeText="Connect only this physical device directly by USB. Save edits and stop audio/MIDI performance; close other editors. This sends a single reviewed software reboot request and observes the expected USB location and ROM VID/PID. It does not upload a loader, read or write flash, or prove that recovery works with a broken application. Do not initialize or format the USB disk."
+        alert.addButton(withTitle:"Enter ROM");alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn,canEnterJieliROM,detected==d else{return}
+        var proStock:URL?,proLoader:URL?
+        if route.needsTankProInputs {
+            // Preserve Tank Studio's existing stock v040 / reviewed loader gate,
+            // even though this action never uploads the loader.
+            let stock=NSOpenPanel();stock.title="Choose exact original Tank Pro v040 FWSC";stock.canChooseDirectories=false;stock.allowsMultipleSelection=false
+            guard stock.runModal() == .OK,let u=stock.url else{return};proStock=u
+            let loader=NSOpenPanel();loader.title="Choose reviewed wl83loader.bin";loader.canChooseDirectories=false;loader.allowsMultipleSelection=false
+            guard loader.runModal() == .OK,let b=loader.url else{return};proLoader=b
+        }
+        guard canEnterJieliROM,detected==d else{return}
+        let stockInput=proStock,loaderInput=proLoader
+        busy=true;consent=false;backupConfirmed=false;fraction=nil;jieliROMReport=""
+        status="Rechecking identity and USB recovery capability…";AppDelegate.updating=true
+        work.async{
+            var sent=false
+            do {
+                guard let t=self.transport,t.ports()==[d.port],
+                      let location=route.preflight(try JieliUSBInventory.snapshot()) else{throw FXError("Require one reviewed normal USB device, one MIDI pair, known physical USB location and no already-connected ROM.")}
+                if route.needsTankProInputs {
+                    guard let s=stockInput,let b=loaderInput else{throw FXError("Tank Pro stock reference and reviewed loader are required.")}
+                    let original=try TankProPhysical.stock(TankProPhysical.readFile(s,exact:TankProPhysical.stockSize,maximum:2_000_000))
+                    _=try TankProPhysical.image(TankProPhysical.readFile(b,exact:TankProPhysical.loaderSize,maximum:40_000),config:original.config)
+                }
+                do {
+                    let link=try t.open(d.port);defer{link.close()}
+                    if route.needsTankProInputs,try t.tankProHasLumenReply(link){throw FXError("Lumen response detected; stock-only ROM entry blocked.")}
+                    guard try self.updater(t).identity(link)==d.identity,t.ports()==[d.port],
+                          route.preflight(try JieliUSBInventory.snapshot())==location else{throw FXError("USB location or device identity changed. Scan again.")}
+                    // If the host reports a send error the device outcome can still
+                    // be unknown. Never retry this reboot automatically.
+                    sent=true
+                    try link.send(JieliROMRoute.softKey)
+                }
+                DispatchQueue.main.async{self.detected=nil;self.status="Waiting for "+route.rom.description+" at the original USB port…";self.append("Software ROM request sent once; no loader or flash commands.")}
+                let deadline=ProcessInfo.processInfo.systemUptime+20
+                while ProcessInfo.processInfo.systemUptime<deadline {
+                    let observed=route.inspect(try JieliUSBInventory.snapshot(),at:location,midiCount:t.ports().count)
+                    if observed == .conflict{throw FXError("Unexpected USB recovery identity or location. Do not retry blindly.")}
+                    if observed == .arrived {
+                        DispatchQueue.main.async{
+                            self.ports=[];self.selected=0;self.detected=nil;self.busy=false;AppDelegate.updating=false
+                            self.jieliROMReport="Observed "+route.rom.description+" at the original port. USB descriptor evidence only; no INQUIRY, loader or flash command. Not independent power-on recovery."
+                            self.status="USB ROM observed. Do not format the USB disk.";self.append(self.jieliROMReport)
+                        }
+                        return
+                    }
+                    Thread.sleep(forTimeInterval:0.25)
+                }
+                throw FXError("Expected ROM USB descriptor was not observed within 20 seconds. No automatic retry.")
+            }catch{
+                let requestMayHaveReachedDevice=sent
+                DispatchQueue.main.async{
+                    self.detected=nil;self.busy=false;AppDelegate.updating=false
+                    self.jieliROMReport=error.localizedDescription
+                    self.status=requestMayHaveReachedDevice ? "ROM transition not verified; power-cycle and scan when safe. No flash commands were sent." : "ROM request blocked before sending."
+                    self.append(self.jieliROMReport)
+                }
+            }
         }
     }
     func pickFile() {
@@ -467,7 +546,7 @@ final class Model: ObservableObject {
     func requestTankProPhysical() {
         guard !busy else{return}
         let alert=NSAlert();alert.messageText="Back up Tank Pro physical NOR (8 MiB)?"
-        alert.informativeText="This is a new, experimental macOS ROM reader, not the Tank B/G helper. Connect only your Tank Pro and enter the WL83 USB ROM bootloader (4C4A:2942) separately. Stock v040 has no verified automatic ROM-entry path. Pocket Updater does not send a mode-switch or install a probe. If you have not entered ROM, stop here; do not flash a probe just to obtain an untouched stock backup.\n\nYou will select the exact reviewed wl83loader.bin and original v040 stock FWSC. The stock file supplies only the compiled configuration; nothing is flashed. A patched, verified reader is uploaded to volatile RAM and reads the 8 MiB NOR twice (EF4017 Winbond or C84017 GigaDevice). Administrator access is required for raw USB. Ignore any macOS disk-initialization prompt. Keep power connected. No erase, program or restore. If a probe was already installed, its bytes will be in the dump."
+        alert.informativeText="This is a new, experimental macOS ROM reader, not the Tank B/G helper. Connect only your Tank Pro and enter the WL83 USB ROM bootloader (4C4A:2942) separately. For identified stock v040, Firmware / USB → Enter ROM can request the experimental software entry separately. It does not establish independent power-on recovery or prove untouched stock. If you have not entered ROM, stop here; do not flash a probe just to obtain an untouched stock backup.\n\nYou will select the exact reviewed wl83loader.bin and original v040 stock FWSC. The stock file supplies only the compiled configuration; nothing is flashed. A patched, verified reader is uploaded to volatile RAM and reads the 8 MiB NOR twice (EF4017 Winbond or C84017 GigaDevice). Administrator access is required for raw USB. Ignore any macOS disk-initialization prompt. Keep power connected. No erase, program or restore. If a probe was already installed, its bytes will be in the dump."
         alert.addButton(withTitle:"Continue — Already in ROM")
         alert.addButton(withTitle:"Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else{return}
@@ -1096,6 +1175,18 @@ struct ContentView: View {
                 else { HStack { Picker("MIDI port",selection:$model.selected) { ForEach(model.ports,id:\.source) { p in Text(p.name).tag(p.source) } }.onChange(of:model.selected) { _ in model.detected=nil;model.consent=false;model.backupConfirmed=false };Button("Identify") { model.identify() } }.disabled(model.busy) }
                 if let d=model.detected { ValueRow(key:"Identity",value:d.identity);ValueRow(key:"Update support",value:model.supportLabel(d)) }
             }
+            Card(title:"JieLi ROM recovery",symbol:"cpu") {
+                if let route=model.selectedROMRoute {
+                    Text("Reviewed software-entry route: "+route.name+" → "+route.rom.description+". No firmware transfer.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                } else {
+                    Text("Identify a single supported device to enable software ROM entry. Other JieLi devices can be observed if already in ROM; USB_KEY hardware recovery is separate.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+                HStack {
+                    Button("Enter ROM…"){model.requestJieliROMEntry()}.buttonStyle(.borderedProminent).disabled(!model.canEnterJieliROM || !probeAvailable)
+                    Button("Check USB ROM Devices"){model.inspectJieliROM()}.disabled(model.busy)
+                }
+                if !model.jieliROMReport.isEmpty {Text(model.jieliROMReport).font(pocketFont(11)).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)}
+            }
             Card(title:"Firmware",symbol:"doc") {
                 Text("Open an FWSC or ZIP, or paste a public GitHub release link to download firmware and its SHA-256.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
                 Button("Choose Firmware…") {model.pickFile()}.disabled(model.busy)
@@ -1261,7 +1352,7 @@ struct ContentView: View {
         VStack(alignment:.leading,spacing:9) {
                 Divider()
                 Text("Physical NOR · WL83 ROM (8 MiB)").font(pocketFont(13,"SemiBold"))
-                Text("Requires the pedal already in ROM 4C4A:2942, the reviewed vendor wl83loader.bin, and your archived stock v040 FWSC. Supports EF4017 Winbond and C84017 GigaDevice NOR. Administrator USB capture; two independent full raw reads. No automatic ROM entry, NAND backup, flash write or restore.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                Text("Requires the pedal already in ROM 4C4A:2942, the reviewed vendor wl83loader.bin, and your archived stock v040 FWSC. Supports EF4017 Winbond and C84017 GigaDevice NOR. Administrator USB capture; two independent full raw reads. Separate experimental software entry (Firmware / USB). No NAND backup, flash write or restore.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
                 HStack {
                     Button("Back Up Physical NOR…"){model.requestTankProPhysical()}.buttonStyle(.borderedProminent).disabled(model.busy)
                     Button("Verify Physical Backup…"){model.verifyTankProPhysical()}.disabled(model.busy)
