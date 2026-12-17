@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Privileged Tank Pro ROM reader and separately gated PRCT installer. No MIDI mode switch.
+// Privileged Tank Pro ROM reader and guarded PRCT installer. No MIDI mode switch.
 import Foundation
 import Darwin
 
@@ -54,7 +54,7 @@ func save(_ data:Data,to url:URL,owner:(uid_t,gid_t))throws {
     try f.write(contentsOf:data);try f.synchronize();try f.close()
     guard try TankProPhysical.readFile(url,exact:data.count,maximum:data.count)==data else{throw FXError("Saved file readback mismatch.")}
 }
-// Plan and (when separately qualified) install using only the stock v040 C84017 profile.
+// Plan and install using only the stock v040 C84017 profile.
 func runPRCT(_ args:[String])throws {
     let p=TankProPhysical.self
     let install=args[0]=="--tank-pro-install-prct"
@@ -64,7 +64,7 @@ func runPRCT(_ args:[String])throws {
           geteuid()==0 else{throw FXError("Invalid privileged PRCT arguments.")}
     if install {
         guard PRCTInstaller.hardwareWritesEnabled else{throw FXError(PRCTInstaller.lockReason)}
-        guard args[11]=="--confirm-independent-rom" else{throw FXError("Fresh plan hash and independent ROM confirmation required.")}
+        guard args[11]=="--confirm-independent-rom" else{throw FXError("Independent ROM confirmation required; a fresh plan is computed inside the helper.")}
     }
     let folder=URL(fileURLWithPath:args[2],isDirectory:true),owner=try folderOwner(folder)
     var durable=false

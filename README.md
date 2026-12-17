@@ -17,6 +17,10 @@ Native macOS firmware management for M-VAVE and compatible devices. This standal
 
 An accepted package or successful CI test is not a guarantee of flashability. Back up your device, use only compatible firmware, and do not disconnect during a write. CPU-view pad backups are not physical ROM recovery images.
 
+## Tank Studio — Tank Pro editor and PRCT installer
+
+[Tank Studio](TankStudio/README.md) is currently built separately in this repository. Following the owner's successful real-device PRCT installation report, v0.6 promotes the guarded stock v040 / GigaDevice C84017 WL83 installation path to the standard Tank Studio build. The installer retains fresh verified dual NOR backups, scoped application-sector writes, full verification, independent ROM recovery confirmation and administrator authorization. Other hardware, NAND, arbitrary raw restore and interrupted-write recovery are not qualified. This is not yet a PRCT writer in Pocket Updater's main app; it is intended for integration into the universal Occean companion.
+
 ## Build and downloads
 
 The public GitHub Actions workflow builds and tests the native app, retains the original icon and helper executables, verifies its signature, runs a non-writing UI smoke test and uploads a versioned ZIP with SHA-256. No private GitHub credentials or private firmware fixtures are needed. See [developer notes](tools/PocketFXSwift/README.md).

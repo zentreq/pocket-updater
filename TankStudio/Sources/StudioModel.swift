@@ -211,7 +211,7 @@ import SwiftUI
             let ref:Data?
             if let f=stock{ref=try TankProPhysical.stock(readLocal(f,max:2_000_000)).primary}else{ref=nil}
             return try PRCT.inspect(d,reference:ref)
-        },success:{self.report=$0;self.reportText=$0.description;self.note("PRCT validation passed; run the live dry run before installation.")})
+        },success:{self.report=$0;self.reportText=$0.description;self.note("PRCT validation passed. Installation performs its own fresh backup and plan; live dry run is optional.")})
     }
     func enterROM(){
         do{
@@ -278,8 +278,8 @@ import SwiftUI
               let img=imageFile,let r=report,r.stockCompatible else{note("Require one WL83 ROM, verified stock, loader and compatible PRCT.");return}
         if install {
             guard PRCTInstaller.hardwareWritesEnabled else{note(PRCTInstaller.lockReason);return}
-            let alert=NSAlert();alert.messageText="Experimental PRCT installation"
-            alert.informativeText="This erases and programs application sectors. A failure can brick your pedal. Confirm you have independently entered WL83 ROM from power-on (without MIDI or BOOT2PROBE), on this exact unit, and can do so again. Keep power connected. The NAND is not backed up."
+            let alert=NSAlert();alert.messageText="Install Tank Pro PRCT"
+            alert.informativeText="This erases and programs application sectors after verifying two fresh NOR backups. A failure can brick your pedal. Confirm you have independently entered WL83 ROM from power-on (without MIDI or BOOT2PROBE), on this exact unit, and can do so again. Keep power connected. The NAND is not backed up and automated raw restoration is not available."
             alert.alertStyle = .critical
             alert.addButton(withTitle:"Cancel");alert.addButton(withTitle:"I confirm independent ROM recovery")
             guard alert.runModal() == .alertSecondButtonReturn else{return}
