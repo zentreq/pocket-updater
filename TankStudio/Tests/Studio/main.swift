@@ -1,6 +1,7 @@
 import Foundation
 func check(_ value:Bool,_ what:String){if !value{fatalError(what)}}
 func reject(_ f:()throws->Void){do{try f();fatalError("Unexpected success")}catch{}}
+check(PRCTInstaller.hardwareWritesEnabled,"Standard build must offer guarded PRCT installation")
 check(Wire.recovery==[0xf0,0x22,0x24,0x35,0x7d,0xf7],"Recovery vector")
 let raw=Array(UInt8.min...UInt8.max)
 check(Wire.pack(Wire.pack(raw,widthIn:8,widthOut:7),widthIn:7,widthOut:8)==raw,"7-bit encoding")

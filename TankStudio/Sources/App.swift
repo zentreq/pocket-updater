@@ -53,7 +53,7 @@ struct StudioView: View {
                 }
                 .listStyle(.sidebar)
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
-                VStack(alignment:.leading,spacing:6){Label(model.mode,systemImage:model.mode=="Not identified" ? "circle.dotted":"circle.fill").foregroundStyle(model.mode=="Not identified" ? Color.secondary:Color.primary).font(.caption.bold());Text("Native arm64 · v0.5").font(.caption2).foregroundStyle(.secondary)}
+                VStack(alignment:.leading,spacing:6){Label(model.mode,systemImage:model.mode=="Not identified" ? "circle.dotted":"circle.fill").foregroundStyle(model.mode=="Not identified" ? Color.secondary:Color.primary).font(.caption.bold());Text("Native arm64 · v0.6").font(.caption2).foregroundStyle(.secondary)}
                     .padding(18)
             }
             .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
@@ -219,10 +219,10 @@ struct StudioView: View {
                 if !model.reportText.isEmpty{Text(model.reportText).font(.system(.callout,design:.monospaced)).textSelection(.enabled)}
             }
             card("WL83 PRCT installation"){
-                Text("For GigaDevice C84017 / 8 MiB only. Select the reviewed loader and stock v040 in Recovery, then enter WL83 ROM. Dry run saves two complete reads and compares validated application sectors. Choose a new folder, authorise USB access and allow removable-volume access if asked.")
+                Text("For GigaDevice C84017 / 8 MiB with byte-exact stock v040 only. Verify the reviewed loader and stock file, then enter WL83 ROM. Installation saves and verifies two fresh NOR backups and computes its own sector plan before writing. A separate live dry run is optional. Choose a new private folder and authorise USB access.")
                 HStack{
                     Button("Live Dry Run…"){model.prctRecovery()}.buttonStyle(.borderedProminent).disabled(!model.prctDryRunBlockers.isEmpty)
-                    Button("Install PRCT…"){model.prctRecovery(install:true)}.disabled(model.busy || !PRCTInstaller.hardwareWritesEnabled || model.prctPlanBefore == nil || model.rom != 1 || model.normal != 0 || model.report?.stockCompatible != true)
+                    Button("Install PRCT…"){model.prctRecovery(install:true)}.disabled(!PRCTInstaller.hardwareWritesEnabled || !model.prctDryRunBlockers.isEmpty)
                 }
                 if !model.prctDryRunBlockers.isEmpty {
                     VStack(alignment:.leading,spacing:6) {
@@ -233,7 +233,7 @@ struct StudioView: View {
                 }
                 if !model.prctPlanText.isEmpty{Text(model.prctPlanText).font(.system(.caption,design:.monospaced)).textSelection(.enabled)}
                 if !PRCTInstaller.hardwareWritesEnabled{Label(PRCTInstaller.lockReason,systemImage:"lock.shield").foregroundStyle(.orange)}
-                else{Label("Experimental writer · independent ROM recovery required",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
+                else{Label("Independent ROM recovery required · hardware-tested profile only",systemImage:"exclamationmark.triangle").foregroundStyle(.orange)}
                 Text("No bootloader, chip-key, OTP, whole-chip erase, or NAND write. Full readback does not prove that the new firmware boots.").font(.caption).foregroundStyle(.secondary)
             }
         }
