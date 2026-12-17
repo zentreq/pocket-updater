@@ -56,7 +56,7 @@ final class Model: ObservableObject {
         return PadStockRead.eligible(ports,d)
     }
     func supportLabel(_ d: Detected) -> String {
-        if TankProRead.knownIdentity(d.identity) {return "Tank Pro · experimental read-only user backup"}
+        if TankProRead.knownIdentity(d.identity) {return "Tank Pro · Studio and stock user backup"}
         if CubeBabyRead.eligible(ports,d) {return "Cube Baby AC · experimental read-only backup"}
         if HushResearch.isHushIdentity(d.identity) {return "HUSH-I Pro · identity only, no writes"}
         if PadStockRead.knownIdentity(d.identity) {return "Pad · read-only backup (private port required)"}
@@ -82,7 +82,7 @@ final class Model: ObservableObject {
         if busy { return "An operation is in progress." }
         guard let d = detected else { return ports.isEmpty ? "No eligible USB MIDI port. Connect the device in normal USB MIDI mode, then Scan." : "Identify the connected device (Scan or Identify)." }
         guard ports == [d.port] else { return "Disconnect other MIDI hardware and scan again." }
-        if OTA.family(d.identity) == "TANK PRO" { return "Tank Pro firmware writes are not qualified. Use its read-only backup and stock file verification tools." }
+        if OTA.family(d.identity) == "TANK PRO" { return "Tank Pro FWSC writes are not supported here. Use Studio for validated PRCT installation and Backups for stock user data." }
         guard let p = package else { return hasFirmwareInput ? "Verify the firmware's expected SHA-256 before installing." : "Choose firmware or load a GitHub release." }
         guard p.trusted else { return "Firmware is not approved. Reopen it and verify its checksum." }
         guard p.permits(d.identity) else { return "This firmware cannot be installed from the detected identity." }
@@ -126,7 +126,7 @@ final class Model: ObservableObject {
         work.async {
             do {
                 guard let t=self.transport else { throw FXError("Scan devices first.") }; let d = try self.updater(t).detect(p)
-                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=TankProRead.eligible(self.ports,d) ? "Tank Pro identified. Read-only user backups available in Backups." : CubeBabyRead.eligible(self.ports,d) ? "Cube Baby AC identified. Read-only backup available in Backups." : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (TankGBackup.original(d.identity) || TankGBackup.customIdentity(d.identity) || OTA.fm1(d.identity)) ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
+                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=TankProRead.eligible(self.ports,d) ? "Tank Pro identified. Open Studio or Backups." : CubeBabyRead.eligible(self.ports,d) ? "Cube Baby AC identified. Read-only backup available in Backups." : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (TankGBackup.original(d.identity) || TankGBackup.customIdentity(d.identity) || OTA.fm1(d.identity)) ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
             } catch { DispatchQueue.main.async { self.fail(error) } }
         }
     }
@@ -467,7 +467,7 @@ final class Model: ObservableObject {
     func requestTankProPhysical() {
         guard !busy else{return}
         let alert=NSAlert();alert.messageText="Back up Tank Pro physical NOR (8 MiB)?"
-        alert.informativeText="This is a new, experimental macOS ROM reader, not the Tank B/G helper. Connect only your Tank Pro and enter the WL83 USB ROM bootloader (4C4A:2942) separately. Stock v040 has no verified automatic ROM-entry path. Pocket Updater does not send a mode-switch or install a probe. If you have not entered ROM, stop here; do not flash a probe just to obtain an untouched stock backup.\n\nYou will select the exact reviewed wl83loader.bin and original v040 stock FWSC. The stock file supplies only the compiled configuration; nothing is flashed. A patched, verified reader is uploaded to volatile RAM and reads the 8 MiB NOR twice (EF4017 Winbond or C84017 GigaDevice). Administrator access is required for raw USB. Ignore any macOS disk-initialization prompt. Keep power connected. No erase, program or restore. If a probe was already installed, its bytes will be in the dump."
+        alert.informativeText="This is a new, experimental macOS ROM reader, not the Tank B/G helper. Connect only your Tank Pro and enter the WL83 USB ROM bootloader (4C4A:2942) separately. This read-only backup operation does not send a mode-switch or install a probe. The separate Studio workspace offers the stock v040 ROM request; independent recovery must be established before installing. If you have not entered ROM, stop here; do not flash a probe just to obtain an untouched stock backup.\n\nYou will select the exact reviewed wl83loader.bin and original v040 stock FWSC. The stock file supplies only the compiled configuration; nothing is flashed. A patched, verified reader is uploaded to volatile RAM and reads the 8 MiB NOR twice (EF4017 Winbond or C84017 GigaDevice). Administrator access is required for raw USB. Ignore any macOS disk-initialization prompt. Keep power connected. No erase, program or restore. If a probe was already installed, its bytes will be in the dump."
         alert.addButton(withTitle:"Continue — Already in ROM")
         alert.addButton(withTitle:"Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else{return}
@@ -495,14 +495,9 @@ final class Model: ObservableObject {
         busy=true;fraction=0;detected=nil;tankProPhysicalFolder=nil;AppDelegate.updating=true
         status="Authorize the Tank Pro read-only ROM helper…"
         work.async {
-            var assertion:IOPMAssertionID=0
-            let result=IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep as CFString,IOPMAssertionLevel(kIOPMAssertionLevelOn),"Pocket Updater Tank Pro NOR backup" as CFString,&assertion)
-            guard result==kIOReturnSuccess else{DispatchQueue.main.async{self.fail(FXError("Could not prevent sleep; backup not started."))};return}
-            defer{IOPMAssertionRelease(assertion)}
             do {
                 if let t=self.transport,!t.ports().isEmpty {throw FXError("Disconnect other USB MIDI hardware and ensure the Tank Pro is already in ROM mode, not normal MIDI.")}
-                let runner=try BackupRunner()
-                try runner.run(["--tank-pro-dump","--output",folder.path,"--loader",loader.path,"--stock",stock.path],administrator:true){object in
+                try RecoveryAuthorization.run(["--tank-pro-dump","--output",folder.path,"--loader",loader.path,"--stock",stock.path]){object in
                     if object["event"] as? String=="progress" {
                         let message=object["message"] as? String ?? "Reading Tank Pro NOR…", progress=object["fraction"] as? Double
                         DispatchQueue.main.async{self.status=message;self.fraction=progress}
@@ -998,21 +993,25 @@ struct Card<Content: View>: View {
 struct ValueRow: View { let key: String;let value: String
     var body: some View { HStack(alignment:.firstTextBaseline) { Text(key).foregroundColor(.secondary);Spacer();Text(value).multilineTextAlignment(.trailing).textSelection(.enabled) }.font(pocketFont(12)) }
 }
-struct ContentView: View {
+@MainActor struct ContentView: View {
     @ObservedObject var model: Model
     @StateObject private var bluetooth = BluetoothOTAProbe()
     @StateObject private var scriptLab = ScriptLabWorkspace()
+    @ObservedObject var studio: StudioModel
     @StateObject private var hardwareProbe = HardwareProbe()
     @StateObject private var performance = PerformanceLab()
-    private var probeAvailable:Bool {!model.busy && bluetooth.canStartLab}
+    private var probeAvailable:Bool {!model.busy && !studio.busy && bluetooth.canStartLab}
+    private var studioAvailable:Bool {!model.busy && !studio.busy && bluetooth.canStartLab && !AppDelegate.updating}
     @State private var page=0
     var body: some View {
         HStack(spacing:0) {
             VStack(alignment:.leading,spacing:12) {
                 Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:49,height:49).padding(.bottom,5)
-                Text("Pocket Updater").font(pocketFont(18,"Medium")).fixedSize(horizontal:false,vertical:true);Text("Firmware & backup").font(pocketFont(11)).foregroundColor(.secondary).padding(.bottom,16)
-                nav("Firmware / USB", "arrow.up.circle",0);nav("Pad USB Write","cable.connector",4);nav("Bluetooth OTA","antenna.radiowaves.left.and.right",3);nav("Bluetooth Lab","waveform.path.ecg",6);nav("Pad Settings","slider.horizontal.3",5);nav("Script Lab","doc.text",7);nav("HUSH Lab","guitars",10);nav("Hardware Probe","waveform.path.ecg",8);nav("Performance Lab","music.note.list",9);nav("Backups","externaldrive",2);nav("Diagnostics","waveform.path",1)
-                Spacer();Text("Native macOS · \(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.12")").font(pocketFont(10)).foregroundColor(.secondary)
+                Text("Pocket Updater").font(pocketFont(18,"Medium")).fixedSize(horizontal:false,vertical:true);Text("Device companion").font(pocketFont(11)).foregroundColor(.secondary).padding(.bottom,16)
+                ScrollView { VStack(alignment:.leading,spacing:4) {
+                nav("Firmware / USB", "arrow.up.circle",0);nav("Studio","slider.horizontal.3",11);nav("Pad USB Write","cable.connector",4);nav("Bluetooth OTA","antenna.radiowaves.left.and.right",3);nav("Bluetooth Lab","waveform.path.ecg",6);nav("Pad Settings","slider.horizontal.3",5);nav("Script Lab","doc.text",7);nav("HUSH Lab","guitars",10);nav("Hardware Probe","waveform.path.ecg",8);nav("Performance Lab","music.note.list",9);nav("Backups","externaldrive",2);nav("Diagnostics","waveform.path",1)
+                }}.frame(maxHeight:.infinity)
+                Spacer(minLength:0);Text("Native macOS · \(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.12")").font(pocketFont(10)).foregroundColor(.secondary)
             }.padding(20).frame(width:185).background(Color(nsColor:.windowBackgroundColor))
             Divider()
             VStack(alignment:.leading,spacing:0) {
@@ -1020,18 +1019,35 @@ struct ContentView: View {
                     VStack(alignment:.leading,spacing:5) {
                         Text(pageTitle).font(pocketFont(24,"Medium"))
                         Text(pageSubtitle).font(pocketFont(12)).foregroundColor(.secondary)
-                    };Spacer();Button { if page == 9 {performance.refresh()} else if page == 8 {hardwareProbe.refresh()} else if page == 6 {bluetooth.scanLab()} else if page == 3 {bluetooth.scan()} else {model.scan()} } label: { Label("Scan",systemImage:"arrow.clockwise") }.disabled(model.busy || ((page == 8 || page == 9) && !probeAvailable) || (page == 6 && !bluetooth.canStartLab) || (page == 3 && (bluetooth.active || bluetooth.scanning || bluetooth.writing)))
+                    };Spacer();Button { if page == 11 {studio.scan()} else if page == 9 {performance.refresh()} else if page == 8 {hardwareProbe.refresh()} else if page == 6 {bluetooth.scanLab()} else if page == 3 {bluetooth.scan()} else {model.scan()} } label: { Label("Scan",systemImage:"arrow.clockwise") }.disabled(model.busy || studio.busy || (page == 11 && !studioAvailable) || ((page == 8 || page == 9) && !probeAvailable) || (page == 6 && !bluetooth.canStartLab) || (page == 3 && (bluetooth.active || bluetooth.scanning || bluetooth.writing)))
                 }.padding(24)
                 Divider()
-                ScrollView { VStack(alignment:.leading,spacing:18) { if page == 0 { firmware } else if page == 2 { originalBackup } else if page == 3 { BluetoothOTAView(model:model,probe:bluetooth) } else if page == 4 { PadUSBWriteView(model:model) } else if page == 5 { PadSettingsView(model:model) } else if page == 6 { BLELabView(model:model,probe:bluetooth) } else if page == 7 { ScriptLabView(workspace:scriptLab) } else if page == 8 { HardwareProbeView(probe:hardwareProbe,available:probeAvailable) } else if page == 9 { PerformanceLabView(lab:performance,available:probeAvailable) } else if page == 10 { HushLabView(identity:model.detected?.identity) } else { diagnostics } }.padding(24).frame(maxWidth:850) }
+                ScrollView { VStack(alignment:.leading,spacing:18) { if page == 0 { firmware } else if page == 2 { originalBackup } else if page == 3 { BluetoothOTAView(model:model,probe:bluetooth) } else if page == 4 { PadUSBWriteView(model:model) } else if page == 5 { PadSettingsView(model:model) } else if page == 6 { BLELabView(model:model,probe:bluetooth) } else if page == 7 { ScriptLabView(workspace:scriptLab) } else if page == 8 { HardwareProbeView(probe:hardwareProbe,available:probeAvailable) } else if page == 9 { PerformanceLabView(lab:performance,available:probeAvailable) } else if page == 10 { HushLabView(identity:model.detected?.identity) } else if page == 11 { TankStudioWorkspace(model:studio) } else { diagnostics } }.padding(24).frame(maxWidth:850) }
                 Divider()
                 VStack(alignment:.leading,spacing:7) {
-                    Text(page == 9 ? performance.status : page == 8 ? hardwareProbe.status : (page == 3 || page == 6 ? bluetooth.status : model.status)).font(pocketFont(12)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-                    if model.busy { if let f=model.fraction { ProgressView(value:f) } else { ProgressView().progressViewStyle(.linear) } }
+                    Text(page == 11 ? studio.status : page == 9 ? performance.status : page == 8 ? hardwareProbe.status : (page == 3 || page == 6 ? bluetooth.status : model.status)).font(pocketFont(12)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                    if studio.busy { ProgressView().progressViewStyle(.linear) }
+                    else if model.busy { if let f=model.fraction { ProgressView(value:f) } else { ProgressView().progressViewStyle(.linear) } }
                 }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
             }
         }.frame(minWidth:760,minHeight:680).font(pocketFont(13)).tint(Color.primary).onAppear {
+            studio.activitySink = { [weak model] message in
+                if let model=model {
+                    model.log += "\nStudio · " + message + "\n"
+                    if model.busy {model.status="Studio · "+message}
+                }
+            }
+            studio.canStartOperation = { [weak model, weak bluetooth] in
+                guard let model=model,let bluetooth=bluetooth else{return false}
+                return !model.busy && bluetooth.canStartLab
+            }
+            studio.operationSink = { [weak model] active in
+                guard let model=model else{return}
+                model.busy=active;model.fraction=nil
+                if active {model.detected=nil;model.consent=false;model.backupConfirmed=false}
+            }
             if !CommandLine.arguments.contains("--smoke-test") {model.restoreRememberedBackup();model.scan()}
+            else if CommandLine.arguments.contains("--smoke-studio") {page=11}
             else if let path=ProcessInfo.processInfo.environment["POCKETFX_UI_FIRMWARE_FIXTURE"] {
                 model.openFirmware(URL(fileURLWithPath:path),expectedSHA:ProcessInfo.processInfo.environment["POCKETFX_UI_FIRMWARE_SHA"] ?? "")
             }
@@ -1050,6 +1066,7 @@ struct ContentView: View {
     }
     private var pageTitle:String {
         switch page {
+        case 11:return "Studio"
         case 10:return "HUSH Lab"
         case 9:return "Performance Lab"
         case 8:return "Hardware Probe"
@@ -1061,6 +1078,7 @@ struct ContentView: View {
     }
     private var pageSubtitle:String {
         switch page {
+        case 11:return "Configure a connected Tank Pro · stock or Lumen"
         case 10:return "Offline firmware and model-bank research · no writes"
         case 9:return "Multi-pad MIDI and LED playback"
         case 8:return "MIDI monitoring and LED feedback measurement"
@@ -1070,8 +1088,20 @@ struct ContentView: View {
         default:return model.detected.map{"Firmware \(OTA.version($0.identity))"} ?? "USB MIDI firmware updater"
         }
     }
+    private func switchPage(_ index:Int) {
+        guard !studio.busy else{return}
+        if index == 11 && !studioAvailable {return}
+        if page == 8 && index != 8 {hardwareProbe.stop()}
+        if page == 9 && index != 9 {performance.stop()}
+        if page == 11 && index != 11 {
+            studio.invalidate()
+            model.detected=nil;model.consent=false;model.backupConfirmed=false
+            model.status="Scan and identify the current device after leaving Studio."
+        }
+        page=index
+    }
     private func nav(_ label:String,_ icon:String,_ index:Int)->some View {
-        Button {if page == 8 && index != 8 {hardwareProbe.stop()};if page == 9 && index != 9 {performance.stop()};page=index} label: {
+        Button {switchPage(index)} label: {
             HStack(spacing:9) {
                 Image(systemName:icon).font(.system(size:18,weight:.light))
                 Text(label).font(pocketFont(13,page==index ? "SemiBold":"Regular"))
@@ -1080,7 +1110,7 @@ struct ContentView: View {
             .padding(.horizontal,10).frame(maxWidth:.infinity,minHeight:44,alignment:.leading)
             .background(RoundedRectangle(cornerRadius:7).fill(Color.primary.opacity(page==index ? 0.09 : 0)))
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(label).disabled(model.flashing || bluetooth.firmwareWriting)
+        }.buttonStyle(.plain).accessibilityLabel(label).disabled(model.flashing || bluetooth.firmwareWriting || studio.busy || (index == 11 && !studioAvailable))
     }
     private var firmware: some View {
         VStack(alignment:.leading,spacing:18) {
@@ -1095,6 +1125,7 @@ struct ContentView: View {
                 }
                 else { HStack { Picker("MIDI port",selection:$model.selected) { ForEach(model.ports,id:\.source) { p in Text(p.name).tag(p.source) } }.onChange(of:model.selected) { _ in model.detected=nil;model.consent=false;model.backupConfirmed=false };Button("Identify") { model.identify() } }.disabled(model.busy) }
                 if let d=model.detected { ValueRow(key:"Identity",value:d.identity);ValueRow(key:"Update support",value:model.supportLabel(d)) }
+                Button("Open Tank Pro Studio"){switchPage(11)}.disabled(!studioAvailable)
             }
             Card(title:"Firmware",symbol:"doc") {
                 Text("Open an FWSC or ZIP, or paste a public GitHub release link to download firmware and its SHA-256.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -1254,6 +1285,7 @@ struct ContentView: View {
                 if let folder=model.tankProBackupFolder {Button("Show Tank Pro Backup in Finder"){NSWorkspace.shared.open(folder)}}
                 Button("Verify Stock v036/v040 FWSC…"){model.inspectTankProStock()}.disabled(model.busy)
                 if !model.tankProStockResult.isEmpty {Text(model.tankProStockResult).font(pocketFont(11)).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)}
+                Button("Open Tank Pro Studio · Recovery and PRCT"){switchPage(11)}.disabled(!studioAvailable)
                 tankProPhysicalControls
             }
     }
@@ -1261,7 +1293,7 @@ struct ContentView: View {
         VStack(alignment:.leading,spacing:9) {
                 Divider()
                 Text("Physical NOR · WL83 ROM (8 MiB)").font(pocketFont(13,"SemiBold"))
-                Text("Requires the pedal already in ROM 4C4A:2942, the reviewed vendor wl83loader.bin, and your archived stock v040 FWSC. Supports EF4017 Winbond and C84017 GigaDevice NOR. Administrator USB capture; two independent full raw reads. No automatic ROM entry, NAND backup, flash write or restore.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                Text("Requires the pedal already in ROM 4C4A:2942, the reviewed vendor wl83loader.bin, and your archived stock v040 FWSC. Supports EF4017 Winbond and C84017 GigaDevice NOR. Administrator USB capture; two independent full raw reads. This backup operation does not enter ROM or write flash. Studio offers the separate guarded PRCT installer and stock v040 ROM request. No NAND backup or raw restoration.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
                 HStack {
                     Button("Back Up Physical NOR…"){model.requestTankProPhysical()}.buttonStyle(.borderedProminent).disabled(model.busy)
                     Button("Verify Physical Backup…"){model.verifyTankProPhysical()}.disabled(model.busy)
@@ -1293,11 +1325,15 @@ struct ContentView: View {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static var updating = false
     static var smokeImportVerified = false
+    static var smokeStudioRendered = false
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard CommandLine.arguments.contains("--smoke-test") else { return }
         DispatchQueue.main.asyncAfter(deadline:.now()+3) {
             if ProcessInfo.processInfo.environment["POCKETFX_UI_FIRMWARE_FIXTURE"] != nil && !Self.smokeImportVerified {
                 fputs("UI smoke test: firmware import did not verify.\n",stderr);exit(1)
+            }
+            if CommandLine.arguments.contains("--smoke-studio") && !Self.smokeStudioRendered {
+                fputs("UI smoke test: Studio workspace was not rendered.\n",stderr);exit(1)
             }
             guard let view = NSApp.windows.first(where: { $0.contentView != nil })?.contentView,
                   let bitmap = view.bitmapImageRepForCachingDisplay(in:view.bounds) else {
@@ -1320,8 +1356,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main struct PocketFXApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var model = Model()
+    @StateObject private var studio = StudioModel()
     init() { registerFonts() }
-    var body: some Scene { WindowGroup("Pocket Updater") { ContentView(model:model) }.commands { CommandGroup(replacing:.newItem) {} } }
+    var body: some Scene { WindowGroup("Pocket Updater") { ContentView(model:model,studio:studio) }.commands { CommandGroup(replacing:.newItem) {} } }
 }
 
 
