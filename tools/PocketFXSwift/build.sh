@@ -40,8 +40,15 @@ echo "cf8cef6c78438eea8b2d33608a51464397ee104e02500df74ddbebbd53350d16  $ghr" | 
 xcrun swiftc -swift-version 5 -O Sources/Protocol.swift Sources/Backup.swift Sources/ROMBackup.swift Sources/TankGInstall.swift Tests/ROM/main.swift -o build/native-rom-tests
 POCKET_GHR_APP="$ghr" ./build/native-rom-tests
 python3 Backup/test_dump.py
-xcrun swiftc -swift-version 5 -O Sources/Protocol.swift Sources/TankProPhysical.swift Tests/TankProROM/main.swift -o build/tank-pro-rom-tests
+# Shared WL83 backend: keep the original read-only regression suite and add the
+# Tank Studio PRCT writer / capability suites. All tests are offline.
+studio_core=(Sources/Protocol.swift Sources/TankStudioProtocol.swift Sources/TankProPhysical.swift Sources/PRCTInstall.swift Sources/StudioCapabilities.swift)
+xcrun swiftc -swift-version 5 -O "${studio_core[@]}" Tests/TankProROM/main.swift -o build/tank-pro-rom-tests
 ./build/tank-pro-rom-tests
+xcrun swiftc -swift-version 5 -O "${studio_core[@]}" Tests/TankProPRCT/main.swift -o build/tank-pro-prct-tests
+./build/tank-pro-prct-tests
+xcrun swiftc -swift-version 5 -O "${studio_core[@]}" Tests/TankStudio/main.swift -o build/tank-studio-tests
+./build/tank-studio-tests
 app="$PWD/build/Pocket Updater.app"
 # Stage the new bundle separately: an unsuccessful build does not replace a prior build.
 stage=$(mktemp -d "$PWD/build/stage.XXXXXX")
@@ -51,10 +58,12 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/Fonts"
 cp Resources/Info.plist "$bundle/Contents/Info.plist"
 cp LICENSE "$bundle/Contents/Resources/LICENSE.txt"
 cp README.md "$bundle/Contents/Resources/README.txt"
+cp ../../TankStudio/Documentation/ANALYSIS.md "$bundle/Contents/Resources/Tank-Pro-protocol.md"
+cp ../../TankStudio/Documentation/FLASH-QUALIFICATION.md "$bundle/Contents/Resources/Tank-Pro-qualification.md"
 # Compile before fetching assets so source errors appear immediately.
 echo "Compiling native Swift application for ${arch}..."
 xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O -sdk "$sdk" -target "$arch-apple-macos12.0" \
-  Sources/Protocol.swift Sources/TankProPhysical.swift Sources/FirmwareDownload.swift Sources/Updater.swift Sources/MIDI.swift Sources/Backup.swift Sources/App.swift Sources/BluetoothOTA.swift Sources/BLELabSnapshot.swift Sources/BLELabView.swift Sources/ScriptLab.swift Sources/ScriptLabView.swift Sources/V100Management.swift Sources/HardwareProbeProtocol.swift Sources/HardwareProbe.swift Sources/HardwareProbeView.swift Sources/PerformanceProtocol.swift Sources/PerformanceLab.swift Sources/PerformanceLabView.swift Sources/BluetoothOTAProtocol.swift Sources/JieliHashPair.swift Sources/PadFirmwareFile.swift Sources/PadRCSPTransfer.swift Sources/PadUSBWriter.swift Sources/PadMIDIVerifier.swift Sources/PadSettings.swift Sources/PadSettingsView.swift Sources/PadWriteAdmission.swift Sources/RCSPInstallSession.swift Sources/VendorFirmwareHandoff.swift \
+  Sources/Protocol.swift Sources/TankProPhysical.swift Sources/PRCTInstall.swift Sources/TankStudioProtocol.swift Sources/StudioCapabilities.swift Sources/TankStudioMIDI.swift Sources/TankStudioModel.swift Sources/TankRecoveryAuthorization.swift Sources/TankStudioWorkspace.swift Sources/FirmwareDownload.swift Sources/Updater.swift Sources/MIDI.swift Sources/Backup.swift Sources/App.swift Sources/BluetoothOTA.swift Sources/BLELabSnapshot.swift Sources/BLELabView.swift Sources/ScriptLab.swift Sources/ScriptLabView.swift Sources/V100Management.swift Sources/HardwareProbeProtocol.swift Sources/HardwareProbe.swift Sources/HardwareProbeView.swift Sources/PerformanceProtocol.swift Sources/PerformanceLab.swift Sources/PerformanceLabView.swift Sources/BluetoothOTAProtocol.swift Sources/JieliHashPair.swift Sources/PadFirmwareFile.swift Sources/PadRCSPTransfer.swift Sources/PadUSBWriter.swift Sources/PadMIDIVerifier.swift Sources/PadSettings.swift Sources/PadSettingsView.swift Sources/PadWriteAdmission.swift Sources/RCSPInstallSession.swift Sources/VendorFirmwareHandoff.swift \
   -framework SwiftUI -framework AppKit -framework CoreMIDI -framework CoreText -framework IOKit -framework Security -framework CoreBluetooth -framework IOBluetooth \
   -o "$bundle/Contents/MacOS/PocketFX"
 xcrun --sdk macosx swiftc -swift-version 5 -O -sdk "$sdk" -target "$arch-apple-macos12.0" \
@@ -73,7 +82,7 @@ tar -xOzf "$libusb_src" "$header" > build/wl83-include/libusb.h
 xcrun --sdk macosx clang -O2 -target "$arch-apple-macos12.0" -isysroot "$sdk" -I build/wl83-include \
   -c TankProHelper/WL83USB.c -o build/wl83-usb.o
 xcrun --sdk macosx swiftc -swift-version 5 -O -sdk "$sdk" -target "$arch-apple-macos12.0" \
-  -import-objc-header TankProHelper/WL83USB.h Sources/Protocol.swift Sources/TankProPhysical.swift TankProHelper/main.swift build/wl83-usb.o \
+  -import-objc-header TankProHelper/WL83USB.h Sources/Protocol.swift Sources/TankStudioProtocol.swift Sources/TankProPhysical.swift Sources/PRCTInstall.swift TankProHelper/main.swift build/wl83-usb.o \
   -o "$bundle/Contents/MacOS/PocketTankProBackup"
 codesign --force --sign - "$bundle/Contents/MacOS/PocketTankProBackup"
 python3 -I -S -B "$bundle/Contents/Resources/Backup/dump.py" --check-runtime

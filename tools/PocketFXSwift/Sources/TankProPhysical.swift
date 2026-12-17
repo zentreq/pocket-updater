@@ -116,7 +116,7 @@ enum TankProPhysical {
         guard let image=primary else{throw FXError("Tank Pro stock flash member not found.")}
         return Stock(primary:Data(image),config:try bootConfig(image))
     }
-    static func image(_ loader:Data,config:[UInt8])throws->[UInt8] {
+    static func image(_ loader:Data,config:[UInt8],prctWriter:Bool=false)throws->[UInt8] {
         guard loader.count==loaderSize,sha(loader)==loaderSHA else{throw FXError("Select the exact reviewed wl83loader.bin (SHA-256 mismatch).")}
         let raw=Array(loader),h=FirmwarePackage.decode(Array(raw.prefix(32)))
         guard Array(h.prefix(4))==Array("JLFV".utf8) else{throw FXError("Unexpected WL83 loader container.")}
@@ -127,17 +127,22 @@ enum TankProPhysical {
                   crc(Array(raw[off..<off+len]))==OTA.le(e,2,2) else{throw FXError("WL83 loader entry CRC mismatch.")}
             if i==1 && (off != 0xc0 || len != 0x8c00) {throw FXError("Unexpected WL83 loader code entry.")}
         }
-        return try patched(crypt(Array(raw[0xc0..<0x8cc0])),config:config)
+        return try patched(crypt(Array(raw[0xc0..<0x8cc0])),config:config,prctWriter:prctWriter)
     }
-    static func patched(_ plain:[UInt8],config:[UInt8])throws->[UInt8] {
+    static func patched(_ plain:[UInt8],config:[UInt8],prctWriter:Bool=false)throws->[UInt8] {
         guard plain.count==0x8c00,config.count==configLength,crc(config)==configCRC else{throw FXError("Invalid WL83 loader or configuration dimensions.")}
         var code=plain
         for p in patches {
             let off=p.address-ram
             guard off>=0,off+p.before.count<=code.count,Array(code[off..<off+p.before.count])==p.before else{throw FXError("WL83 read-only patch preimage differs at \(String(format:"%06x",p.address)).")}
-            code.replaceSubrange(off..<off+p.after.count,with:p.after)
+            code.replaceSubrange(off..<off+p.after.count,with:patchBytes(p,prctWriter:prctWriter))
         }
         return code+crypt(config+[UInt8](repeating:0,count:0x400-config.count))
+    }
+    // Keep block erase, chip erase, OTP/key and both configuration writes disabled.
+    // Candidate installation restores only the documented 4 KiB erase/program handlers.
+    static func patchBytes(_ p:Patch,prctWriter:Bool)->[UInt8] {
+        prctWriter && [0x1080b0,0x1080b6].contains(p.address) ? p.before:p.after
     }
     static func cdb(_ op:Int,_ address:Int=0xffffffff,_ length:Int=0xffff,checksum:Int?=nil)->[UInt8] {
         var b=be(op,2)+be(address,4)+be(length,2)+[UInt8](repeating:255,count:8)
@@ -184,9 +189,13 @@ final class WL83Reader {
     private(set) var phase:Phase = .rom
     private var tag=0, identified=false, verifiedUpload=false, flashReady=false
     private(set) var jedec=0, buffer=0
+    private let prctWriter:Bool
+    private var authorized:[Int:Data]=[:], erased:Int?
+    private(set) var mutationStarted=false
+    private(set) var mutationFinished=false
     let pipe:WL83Pipe, deadline:TimeInterval
-    init(_ pipe:WL83Pipe,deadline:TimeInterval=ProcessInfo.processInfo.systemUptime+600){self.pipe=pipe;self.deadline=deadline}
-    static func admit(_ command:[UInt8],count:Int,outgoing:[UInt8]?,phase:Phase,identified:Bool,upload:Bool,flashReady:Bool,buffer:Int)throws {
+    init(_ pipe:WL83Pipe,deadline:TimeInterval=ProcessInfo.processInfo.systemUptime+600,prctWriter:Bool=false){self.pipe=pipe;self.deadline=deadline;self.prctWriter=prctWriter}
+    static func admit(_ command:[UInt8],count:Int,outgoing:[UInt8]?,phase:Phase,identified:Bool,upload:Bool,flashReady:Bool,buffer:Int,authorizedSector:Int?=nil,approvedPayload:Data?=nil)throws {
         let p=TankProPhysical.self
         if phase == .rom && !identified && command==p.inquiry && count==36 && outgoing==nil{return}
         guard identified,phase != .done,command.count==16,count>0,count<=p.chunk else{throw FXError("Blocked malformed or out-of-phase WL83 command.")}
@@ -204,11 +213,18 @@ final class WL83Reader {
                a%p.chunk==0,n==p.chunk,command==p.cdb(op,a,n){return}
             if op==0xfc0c,count==16,command==p.cdb(op,200){return}
         }
-        throw FXError("Blocked command outside the read-only WL83 backup procedure.")
+        // Only the exact sector chosen by the transaction planner can be mutated.
+        if phase == .loader, flashReady, let sector=authorizedSector, sector==a,
+           a>=PRCT.appStart,a<PRCT.size,a%p.chunk==0,buffer>=p.chunk {
+            if op==0xfb01,outgoing==nil,count==16,command==p.cdb(op,a){return}
+            if op==0xfb04,let data=outgoing,let expected=approvedPayload,n==p.chunk,count==n,
+               Data(data)==expected,expected.count==n,command==p.cdb(op,a,n){return}
+        }
+        throw FXError("Blocked command outside the approved WL83 procedure.")
     }
-    private func transact(_ c:[UInt8],count:Int,outgoing:[UInt8]?=nil,timeout:Int=5000,reset:Bool=false)throws->[UInt8] {
+    private func transact(_ c:[UInt8],count:Int,outgoing:[UInt8]?=nil,timeout:Int=5000,reset:Bool=false,authorizedSector:Int?=nil,approvedPayload:Data?=nil)throws->[UInt8] {
         let p=TankProPhysical.self
-        try Self.admit(c,count:count,outgoing:outgoing,phase:phase,identified:identified,upload:verifiedUpload,flashReady:flashReady,buffer:buffer)
+        try Self.admit(c,count:count,outgoing:outgoing,phase:phase,identified:identified,upload:verifiedUpload,flashReady:flashReady,buffer:buffer,authorizedSector:authorizedSector,approvedPayload:approvedPayload)
         guard reset || ProcessInfo.processInfo.systemUptime<=deadline else{throw FXError("WL83 physical backup timed out.")}
         tag=tag%0xffffffff+1
         try pipe.send(p.wrapper(tag:tag,cdb:c,count:count,outgoing:outgoing != nil),timeout:timeout)
@@ -246,7 +262,7 @@ final class WL83Reader {
         let whole=try readRAM(p.configAddress,p.block),half=try readRAM(p.configAddress+256,256)
         let expectedHalf=p.xor(p.xor(Array(test.suffix(256)),Array(p.keystream.suffix(256))),Array(p.keystream.prefix(256)))
         guard whole==test,half==expectedHalf else{throw FXError("Unexpected WL83 ROM RAM transform. Stopping before jump.")}
-        progress("Uploading and verifying patched read-only RAM loader…")
+        progress(prctWriter ? "Uploading and verifying bounded PRCT RAM loader…":"Uploading and verifying patched read-only RAM loader…")
         for o in stride(from:0,to:image.count,by:p.block) {try writeRAM(p.ram+o,p.crypt(Array(image[o..<o+p.block])))}
         for o in stride(from:0,to:image.count,by:p.block) {
             guard try readRAM(p.ram+o,p.block)==p.crypt(Array(image[o..<o+p.block])) else{throw FXError("WL83 RAM readback mismatch; no jump performed.")}
@@ -256,7 +272,7 @@ final class WL83Reader {
         guard Array(jump.prefix(2))==[0xfb,0x08] else{throw FXError("WL83 loader jump was not acknowledged.")}
         phase = .loader
         for patch in p.patches {
-            guard try readRAM(patch.address,patch.after.count)==patch.after else{throw FXError("WL83 read-only patch not confirmed live.")}
+            guard try readRAM(patch.address,patch.after.count)==p.patchBytes(patch,prctWriter:prctWriter) else{throw FXError("WL83 safety patch not confirmed live.")}
         }
         let info=try reply(0xfc0a),id=try reply(0xfc0b)
         let chip=OTA.le(info,4,4)
@@ -266,12 +282,42 @@ final class WL83Reader {
         buffer=p.readBE(buf,2,4)
         guard buffer>=p.chunk,buffer<=0x8000 else{throw FXError("Unsupported WL83 loader buffer size.")}
         jedec=chip;flashReady=true
-        progress("Confirmed 8 MiB \(model) NOR (\(String(format:"%06x",chip))) and all seven RAM safety patches.")
+        progress("Confirmed 8 MiB \(model) NOR (\(String(format:"%06x",chip))) and all seven RAM handler checks.")
     }
     func read(_ address:Int)throws->Data {
         Data(try transact(TankProPhysical.cdb(0xfd05,address,TankProPhysical.chunk),count:TankProPhysical.chunk,timeout:10000))
     }
+    // Never call from the backup path; authorization is per-session and one-shot.
+    func authorizePRCT(_ plan:PRCTInstaller.Plan)throws {
+        guard prctWriter,phase == .loader,flashReady,jedec==PRCTInstaller.jedec,
+              !mutationStarted,!mutationFinished,authorized.isEmpty,!plan.changed.isEmpty,
+              plan.changed.allSatisfy({PRCTInstaller.writable($0,limit:plan.limit)}) else {
+            throw FXError("PRCT write admission failed.")
+        }
+        authorized=Dictionary(uniqueKeysWithValues:plan.changed.map{($0,Data(plan.expected[$0..<$0+TankProPhysical.chunk]))})
+    }
+    func erasePRCT(_ address:Int)throws {
+        guard prctWriter,erased==nil,authorized.keys.min()==address else{throw FXError("Unexpected PRCT sector erase.")}
+        mutationStarted=true
+        let r=try transact(TankProPhysical.cdb(0xfb01,address),count:16,timeout:15000,authorizedSector:address)
+        guard Array(r.prefix(2))==[0xfb,0x01] else{throw FXError("Sector erase acknowledgement mismatch.")}
+        erased=address
+    }
+    func programPRCT(_ address:Int,bytes:Data)throws {
+        guard prctWriter,erased==address,authorized[address]==bytes else{throw FXError("Unexpected PRCT sector program.")}
+        _=try transact(TankProPhysical.cdb(0xfb04,address,bytes.count),count:bytes.count,outgoing:Array(bytes),timeout:15000,authorizedSector:address,approvedPayload:bytes)
+    }
+    func completePRCTSector(_ address:Int,readback:Data)throws {
+        guard erased==address,authorized[address]==readback else{throw FXError("PRCT sector verification failed.")}
+        authorized.removeValue(forKey:address);erased=nil
+    }
+    func completePRCT(_ verified:Bool)throws {
+        guard prctWriter,verified,authorized.isEmpty,erased==nil else{throw FXError("PRCT final verification failed.")}
+        mutationFinished=true
+    }
     func reset()throws {
+        guard !mutationStarted || mutationFinished else{throw FXError("Write failed or incomplete: keep WL83 ROM powered; automatic reset blocked.")}
         if phase == .loader {_=try transact(TankProPhysical.cdb(0xfc0c,200),count:16,timeout:2000,reset:true)}
     }
 }
+

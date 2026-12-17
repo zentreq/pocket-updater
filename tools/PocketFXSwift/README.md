@@ -1,3 +1,7 @@
+# 0.3.48 — Integrated Tank Pro Studio (build 60)
+
+The main Pocket Updater now builds the Tank Studio editor and one shared WL83 reader/PRCT writer. Open Studio for the stock/Lumen adapter; existing Backups operations remain available. No separate app is needed for the ported functions. The standard PRCT installer is limited to the previously admitted stock v040 / GigaDevice C84017 profile and retains all hardware/confirmation checks. It is not generic FWSC or raw-NOR restoration. Live hardware verification of this combined build remains pending. See [unified Studio architecture](../../docs/UNIFIED-STUDIO.md).
+
 # 0.3.42 — Performance Lab (build 54)
 
 Fix 0.3.41 Swift spacing error (probe unit tests passed, app build failed). Mac-hosted one/two-pad MIDI merge to separate physical instrument, synchronized binary LED patterns, and reactive feedback as separate modes. Explicit per-pad note mapping and measured palette confirmation, no persistent changes or proprietary writes. No direct pad-to-pad topology or verified V100 LED response claimed. CI/hardware pending.

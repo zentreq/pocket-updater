@@ -4,7 +4,7 @@
 
 Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
-**Current version: 0.3.47 (experimental Tank Pro physical NOR backup, GigaDevice support).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
+**Current source version: 0.3.48 (integrated Tank Pro Studio).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
 
 ## Features
 
@@ -19,7 +19,7 @@ An accepted package or successful CI test is not a guarantee of flashability. Ba
 
 ## Tank Studio — Tank Pro editor and PRCT installer
 
-[Tank Studio](TankStudio/README.md) is currently built separately in this repository. Following the owner's successful real-device PRCT installation report, v0.6 promotes the guarded stock v040 / GigaDevice C84017 WL83 installation path to the standard Tank Studio build. The installer retains fresh verified dual NOR backups, scoped application-sector writes, full verification, independent ROM recovery confirmation and administrator authorization. Other hardware, NAND, arbitrary raw restore and interrupted-write recovery are not qualified. This is not yet a PRCT writer in Pocket Updater's main app; it is intended for integration into the universal Occean companion.
+Pocket Updater 0.3.48 integrates the existing Tank Studio functionality under **Studio**: USB identity (stock and Lumen), stock settings/name backup, live Lumen rig and effects, presets and scenes, stock v040 ROM request, physical NOR capture and verification, raw PRCT inspection, optional live dry run and guarded install. The owner reported successful installation on the stock v040 / GigaDevice C84017 WL83 profile. The unified app preserves exact input checks, fresh verified dual NOR backups, scoped application-sector writes, full verification, independent ROM recovery confirmation and administrator authorization. Other hardware, NAND, arbitrary raw restore and interrupted-write recovery are not qualified. The existing more extensive stock user-data backups remain under Backups. See [the integrated Studio architecture](docs/UNIFIED-STUDIO.md). The separate Tank Studio source/build is retained temporarily as a fallback.
 
 ## Build and downloads
 
