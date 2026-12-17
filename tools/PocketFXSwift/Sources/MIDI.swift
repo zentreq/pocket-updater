@@ -77,12 +77,19 @@ final class CoreTransport: DeviceTransport {
         return lines.joined(separator:"\n")
     }
     func open(_ port: DevicePort) throws -> DeviceLink { try CoreLink(client:client,port:port) }
+    // Read-only Lumen HELLO discrimination, matching Tank Studio's stock-only gate.
+    func tankProHasLumenReply(_ link:DeviceLink)throws->Bool {
+        guard let core=link as? CoreLink else{throw FXError("Cannot verify stock-only Tank Pro MIDI link.")}
+        return try core.probeLumenHello()
+    }
 }
 private final class CoreLink: DeviceLink {
     private var input: MIDIPortRef = 0, output: MIDIPortRef = 0
     private let port: DevicePort
     private let condition = NSCondition()
     private var queue = [OTAFrame](), splitter = SysExSplitter(), closed = false
+    private var lumenProbeID: UInt8?
+    private var lumenProbeSeen=false
     private var receivedPackets = 0, receivedFrames = 0, rejectedFrames = 0
     private var trace = [String]()
     private func note(_ s: String) { if trace.count == 12 { trace.removeFirst() }; trace.append(s) }
@@ -110,11 +117,32 @@ private final class CoreLink: DeviceLink {
             note("RX packet \(bytes.count)B: " + OTA.hex(Array(bytes.prefix(12))))
             for raw in splitter.feed(bytes) {
                 receivedFrames += 1
+                // Notice even malformed or negative correlated Lumen replies:
+                // uncertainty must block the stock software reboot.
+                if let id=lumenProbeID,raw.count>=9,
+                   Array(raw.prefix(5)) == [0xf0,0x7d,0x4f,0x58,0x78],
+                   raw[6]==id,raw[7]==0 {lumenProbeSeen=true}
                 if let m = OTA.parse(raw), queue.count < 4096 { queue.append(m); note("RX command 0x" + String(m.command,radix:16) + " payload \(m.payload.count)B") } else { rejectedFrames += 1; note("RX rejected SysEx \(raw.count)B: " + OTA.hex(Array(raw.prefix(12)))) }
             }
             packet = UnsafePointer(MIDIPacketNext(packet))
         }
         condition.broadcast()
+    }
+    func probeLumenHello()throws->Bool {
+        let id=UInt8.random(in:1...127)
+        condition.lock()
+        lumenProbeID=id;lumenProbeSeen=false
+        condition.unlock()
+        defer{condition.lock();lumenProbeID=nil;lumenProbeSeen=false;condition.unlock()}
+        // Tank Studio Wire.lumen(op:0,id:...), no persistent command.
+        try send([0xf0,0x7d,0x4f,0x58,0x38,1,id,0,0xf7])
+        condition.lock();defer{condition.unlock()}
+        let until=Date().addingTimeInterval(2)
+        while !lumenProbeSeen && !closed {
+            if !condition.wait(until:until){break}
+        }
+        if closed{throw FXError("MIDI link closed during Lumen HELLO probe.")}
+        return lumenProbeSeen
     }
     func clear() { condition.lock(); queue.removeAll(keepingCapacity:true); splitter=SysExSplitter(); receivedPackets=0;receivedFrames=0;rejectedFrames=0;trace.removeAll(keepingCapacity:true); condition.unlock() }
     func read(_ seconds: TimeInterval) throws -> OTAFrame? {
