@@ -1120,47 +1120,112 @@ struct ContentView: View {
     @State private var page=0
     var body: some View {
         HStack(spacing:0) {
-            VStack(alignment:.leading,spacing:12) {
-                Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:49,height:49).padding(.bottom,5)
-                Text("Pocket Updater").font(pocketFont(18,"Medium")).fixedSize(horizontal:false,vertical:true);Text("Firmware & backup").font(pocketFont(11)).foregroundColor(.secondary).padding(.bottom,16)
-                nav("Firmware / USB", "arrow.up.circle",0);nav("Pad USB Write","cable.connector",4);nav("Bluetooth OTA","antenna.radiowaves.left.and.right",3);nav("Bluetooth Lab","waveform.path.ecg",6);nav("Pad Settings","slider.horizontal.3",5);nav("Script Lab","doc.text",7);nav("HUSH Lab","guitars",10);nav("Hardware Probe","waveform.path.ecg",8);nav("Performance Lab","music.note.list",9);nav("Backups","externaldrive",2);nav("Diagnostics","waveform.path",1)
-                Spacer();Text("Native macOS · \(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.12")").font(pocketFont(10)).foregroundColor(.secondary)
-            }.padding(20).frame(width:185).background(Color(nsColor:.windowBackgroundColor))
+            sidebar
             Divider()
-            VStack(alignment:.leading,spacing:0) {
-                HStack {
-                    VStack(alignment:.leading,spacing:5) {
-                        Text(pageTitle).font(pocketFont(24,"Medium"))
-                        Text(pageSubtitle).font(pocketFont(12)).foregroundColor(.secondary)
-                    };Spacer();Button { if page == 9 {performance.refresh()} else if page == 8 {hardwareProbe.refresh()} else if page == 6 {bluetooth.scanLab()} else if page == 3 {bluetooth.scan()} else {model.scan()} } label: { Label("Scan",systemImage:"arrow.clockwise") }.disabled(model.busy || ((page == 8 || page == 9) && !probeAvailable) || (page == 6 && !bluetooth.canStartLab) || (page == 3 && (bluetooth.active || bluetooth.scanning || bluetooth.writing)))
-                }.padding(24)
-                Divider()
-                ScrollView { VStack(alignment:.leading,spacing:18) { if page == 0 { firmware } else if page == 2 { originalBackup } else if page == 3 { BluetoothOTAView(model:model,probe:bluetooth) } else if page == 4 { PadUSBWriteView(model:model) } else if page == 5 { PadSettingsView(model:model) } else if page == 6 { BLELabView(model:model,probe:bluetooth) } else if page == 7 { ScriptLabView(workspace:scriptLab) } else if page == 8 { HardwareProbeView(probe:hardwareProbe,available:probeAvailable) } else if page == 9 { PerformanceLabView(lab:performance,available:probeAvailable) } else if page == 10 { HushLabView(identity:model.detected?.identity) } else { diagnostics } }.padding(24).frame(maxWidth:850) }
-                Divider()
-                VStack(alignment:.leading,spacing:7) {
-                    Text(page == 9 ? performance.status : page == 8 ? hardwareProbe.status : (page == 3 || page == 6 ? bluetooth.status : model.status)).font(pocketFont(12)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
-                    if model.busy { if let f=model.fraction { ProgressView(value:f) } else { ProgressView().progressViewStyle(.linear) } }
-                }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
-            }
-        }.frame(minWidth:760,minHeight:680).font(pocketFont(13)).tint(Color.primary).onAppear {
+            mainPane
+        }
+        .frame(minWidth:760,minHeight:680)
+        .font(pocketFont(13)).tint(Color.primary)
+        .onAppear {
             if !CommandLine.arguments.contains("--smoke-test") {model.restoreRememberedBackup();model.scan()}
             else if let path=ProcessInfo.processInfo.environment["POCKETFX_UI_FIRMWARE_FIXTURE"] {
                 model.openFirmware(URL(fileURLWithPath:path),expectedSHA:ProcessInfo.processInfo.environment["POCKETFX_UI_FIRMWARE_SHA"] ?? "")
             }
         }
-            .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in hardwareProbe.stop();performance.stop()}
-            .alert("Update Firmware?",isPresented:$model.confirm) {
-                Button("Cancel",role:.cancel) {};Button("Update",role:.destructive) { model.update() }
-            } message: {
-                if model.package?.isGalaxia == true {
-                    Text("Flash "+(model.package?.product ?? "firmware")+"? Confirm this is the physical "+(model.galaxiaBackup.map{OTA.family($0.identity)} ?? "pedal")+" from your original backup. The two stock models share USB IDs and SDK identity; a backup hash does not prove unique-unit ownership. This may overwrite settings. Keep power and USB connected and turn down audio. Restart identity is not flash readback. "+(model.package?.galaxiaApproved==true ? "Local checksum is not a publisher signature." : "Reviewed release checksum verified."))
-                } else if model.package?.isFM1 == true {
-                    Text("Flash \(model.filename) to \(model.detected?.identity ?? "FM-1")? Confirm this is your physical FM-1, the selected recovery file is appropriate and you accept experimental installation risk. Only resume your own interrupted update. Keep power and USB connected. Recovery FWSC is not a raw backup; a non-booting FM-1 may need ROM rescue. Same-version restart does not prove which build is installed. " + (model.package?.fm1Approved == true ? "Local checksum is not a publisher signature." : "Reviewed package checksum matches."))
-                } else {
-                    Text("Flash \(model.package?.product ?? "firmware") to \(model.detected?.identity ?? "device")? By continuing, you confirm that the recovery backup is from this physical device and accept the experimental firmware risk. No new backup will be taken. Only resume your own interrupted update. Keep power and USB connected. " + (model.package?.customApproved == true ? "This local build has a matching checksum, not a publisher signature. Only continue if you trust its source." : "Release checksum verified."))
-                }
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.willTerminateNotification)){_ in hardwareProbe.stop();performance.stop()}
+        .alert("Update Firmware?",isPresented:$model.confirm) {
+            Button("Cancel",role:.cancel) {}
+            Button("Update",role:.destructive) {model.update()}
+        } message: {Text(confirmationMessage)}
+    }
+    private var sidebar:some View {
+        VStack(alignment:.leading,spacing:12) {
+            Image(nsImage:NSApp.applicationIconImage).resizable().frame(width:49,height:49).padding(.bottom,5)
+            Text("Pocket Updater").font(pocketFont(18,"Medium")).fixedSize(horizontal:false,vertical:true)
+            Text("Firmware & backup").font(pocketFont(11)).foregroundColor(.secondary).padding(.bottom,16)
+            Group {
+                nav("Firmware / USB","arrow.up.circle",0);nav("Pad USB Write","cable.connector",4)
+                nav("Bluetooth OTA","antenna.radiowaves.left.and.right",3);nav("Bluetooth Lab","waveform.path.ecg",6)
+                nav("Pad Settings","slider.horizontal.3",5);nav("Script Lab","doc.text",7)
+                nav("HUSH Lab","guitars",10);nav("Hardware Probe","waveform.path.ecg",8)
+                nav("Performance Lab","music.note.list",9);nav("Backups","externaldrive",2)
             }
-
+            nav("Diagnostics","waveform.path",1)
+            Spacer()
+            Text("Native macOS · \(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.3.12")").font(pocketFont(10)).foregroundColor(.secondary)
+        }.padding(20).frame(width:185).background(Color(nsColor:.windowBackgroundColor))
+    }
+    private var mainPane:some View {
+        VStack(alignment:.leading,spacing:0) {
+            header
+            Divider()
+            ScrollView {
+                VStack(alignment:.leading,spacing:18) {pageContent}.padding(24).frame(maxWidth:850)
+            }
+            Divider()
+            statusArea
+        }
+    }
+    private var header:some View {
+        HStack {
+            VStack(alignment:.leading,spacing:5) {
+                Text(pageTitle).font(pocketFont(24,"Medium"))
+                Text(pageSubtitle).font(pocketFont(12)).foregroundColor(.secondary)
+            }
+            Spacer()
+            Button(action:scanCurrentPage) {Label("Scan",systemImage:"arrow.clockwise")}.disabled(scanDisabled)
+        }.padding(24)
+    }
+    private func scanCurrentPage() {
+        switch page {
+        case 9:performance.refresh()
+        case 8:hardwareProbe.refresh()
+        case 6:bluetooth.scanLab()
+        case 3:bluetooth.scan()
+        default:model.scan()
+        }
+    }
+    private var scanDisabled:Bool {
+        model.busy || ((page==8 || page==9) && !probeAvailable) ||
+            (page==6 && !bluetooth.canStartLab) || (page==3 && (bluetooth.active || bluetooth.scanning || bluetooth.writing))
+    }
+    @ViewBuilder private var pageContent:some View {
+        switch page {
+        case 0:firmware
+        case 2:originalBackup
+        case 3:BluetoothOTAView(model:model,probe:bluetooth)
+        case 4:PadUSBWriteView(model:model)
+        case 5:PadSettingsView(model:model)
+        case 6:BLELabView(model:model,probe:bluetooth)
+        case 7:ScriptLabView(workspace:scriptLab)
+        case 8:HardwareProbeView(probe:hardwareProbe,available:probeAvailable)
+        case 9:PerformanceLabView(lab:performance,available:probeAvailable)
+        case 10:HushLabView(identity:model.detected?.identity)
+        default:diagnostics
+        }
+    }
+    private var statusArea:some View {
+        VStack(alignment:.leading,spacing:7) {
+            Text(page==9 ? performance.status : (page==8 ? hardwareProbe.status : ((page==3 || page==6) ? bluetooth.status : model.status)))
+                .font(pocketFont(12)).fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+            if model.busy {
+                if let f=model.fraction {ProgressView(value:f)}
+                else {ProgressView().progressViewStyle(.linear)}
+            }
+        }.padding(16).frame(maxWidth:.infinity,alignment:.leading)
+    }
+    private var confirmationMessage:String {
+        if let p=model.package,p.isGalaxia {
+            let device=model.galaxiaBackup.map{OTA.family($0.identity)} ?? "pedal"
+            let trust=p.galaxiaApproved ? "Local checksum is not a publisher signature." : "Reviewed release checksum verified."
+            return "Flash \(p.product)? Confirm this is the physical \(device) from your original backup. The two stock models share USB IDs and SDK identity; a backup hash does not prove unique-unit ownership. This may overwrite settings. Keep power and USB connected and turn down audio. Restart identity is not flash readback. "+trust
+        }
+        if model.package?.isFM1==true {
+            let trust=model.package?.fm1Approved==true ? "Local checksum is not a publisher signature." : "Reviewed package checksum matches."
+            return "Flash \(model.filename) to \(model.detected?.identity ?? "FM-1")? Confirm this is your physical FM-1, the selected recovery file is appropriate and you accept experimental installation risk. Only resume your own interrupted update. Keep power and USB connected. Recovery FWSC is not a raw backup; a non-booting FM-1 may need ROM rescue. Same-version restart does not prove which build is installed. "+trust
+        }
+        let trust=model.package?.customApproved==true ? "This local build has a matching checksum, not a publisher signature. Only continue if you trust its source." : "Release checksum verified."
+        return "Flash \(model.package?.product ?? "firmware") to \(model.detected?.identity ?? "device")? By continuing, you confirm that the recovery backup is from this physical device and accept the experimental firmware risk. No new backup will be taken. Only resume your own interrupted update. Keep power and USB connected. "+trust
     }
     private var pageTitle:String {
         switch page {
