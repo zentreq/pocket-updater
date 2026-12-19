@@ -76,6 +76,17 @@ final class CoreTransport: DeviceTransport {
         for i in 0..<MIDIGetNumberOfDestinations() { let ep=MIDIGetDestination(i);lines.append("Global OUT: \(midiName(ep)) [\(ep)]") }
         return lines.joined(separator:"\n")
     }
+    func galaxiaUSBLocation() throws -> UInt32? {
+        let devices=try JieliUSBInventory.snapshot()
+        let known=devices.filter{JieliROMRoute.knownNormal.contains($0.id) || $0.id==JieliROMRoute.galaxiaSDKUSB || JieliROMRoute.romIDs.contains($0.id)}
+        guard !known.isEmpty else {return nil}
+        guard known.count==1,let match=known.first,
+              [JieliROMRoute.fm1USB,JieliROMRoute.galaxiaSDKUSB].contains(match.id),
+              match.location != 0,devices.filter({$0.location==match.location}).count==1 else {
+            throw FXError("Ambiguous or unexpected stereo-pedal USB topology.")
+        }
+        return match.location
+    }
     func open(_ port: DevicePort) throws -> DeviceLink { try CoreLink(client:client,port:port) }
     // Read-only Lumen HELLO discrimination, matching Tank Studio's stock-only gate.
     func tankProHasLumenReply(_ link:DeviceLink)throws->Bool {
@@ -173,4 +184,5 @@ private final class CoreLink: DeviceLink {
     }
     deinit { close() }
 }
+
 

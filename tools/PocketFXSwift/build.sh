@@ -15,6 +15,14 @@ if [[ -z ${POCKET_FOMAJAM_FIXTURE:-} ]]; then
   curl -fsSL --retry 2 -o "$POCKET_FOMAJAM_FIXTURE" https://github.com/konsumer/fomajam/releases/download/v0.1.12/fomajam-bt-0.1.12.fwsc
 fi
 echo "8821af5045646b35e671ae328d8e94dfa6f4ffa885c8e392a03532de47e32852  $POCKET_FOMAJAM_FIXTURE" | shasum -a 256 -c -
+# Actual public GalaxiaSDK installer fixtures. Fetch the immutable pages commit;
+# no vendor firmware or private backup is needed by CI.
+mkdir -p build/fixtures
+export POCKET_GALAXIA_FIXTURES="$PWD/build/fixtures/gx-reverb.fwsc:$PWD/build/fixtures/gx-multi-fx.fwsc"
+gxbase='https://raw.githubusercontent.com/dhilowitz/GalaxiaSDK/45d83961646602954565695eb312f4708be60823/firmware'
+curl -fsSL --retry 2 -o build/fixtures/gx-reverb.fwsc "$gxbase/reverb.fwsc"
+curl -fsSL --retry 2 -o build/fixtures/gx-multi-fx.fwsc "$gxbase/multi-fx.fwsc"
+printf '%s\n' 'de31580dad0dd51557cd2ef06fe322db33d6e898bdf32f07aede52b9a7c3f4b9  build/fixtures/gx-reverb.fwsc' '1b4170e076e4ed986a7303fae2326772d2a13aa4269f638e83a258e0baf2a681  build/fixtures/gx-multi-fx.fwsc' | shasum -a 256 -c -
 xcrun swiftc -swift-version 5 Sources/Protocol.swift Sources/Updater.swift Sources/Backup.swift Tests/main.swift -o build/protocol-tests
 ./build/protocol-tests
 xcrun swiftc -swift-version 5 Sources/Protocol.swift Sources/Updater.swift Sources/PadSettings.swift Tests/PadSettings/main.swift -o build/pad-settings-tests
@@ -111,5 +119,6 @@ mv "$bundle" "$app"
 echo "Built: $app"
 echo 'Nothing has been written to a connected device.'
 if [[ ${POCKETFX_NO_REVEAL:-0} != 1 ]]; then open -R "$app"; fi
+
 
 

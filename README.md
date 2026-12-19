@@ -4,7 +4,7 @@
 
 Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
-**Current version: 0.3.48 (experimental guarded JieLi software ROM entry).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
+**Current version: 0.3.49 (experimental Galaxia / Elemental Pro USB recognition and OTA).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
 
 ## Features
 
@@ -17,7 +17,19 @@ Native macOS firmware management for M-VAVE and compatible devices. This standal
 
 An accepted package or successful CI test is not a guarantee of flashability. Back up your device, use only compatible firmware, and do not disconnect during a write. CPU-view pad backups are not physical ROM recovery images.
 
-## Experimental JieLi software ROM entry (0.3.48)
+## Galaxia / Elemental Pro (0.3.49, experimental)
+
+Both pedals report JieLi USB **4C4A:C755**, often with a generic USB composite device or FM-1 MIDI name. Pocket Updater identifies the model through the live MIDI handshake, not the USB name or individual serial number. Stock identities `Galaxia_001…004` and `ELEMENTAL PRO_001…004` are recognized; a normal `SDK-Galaxia_N` identity represents either physical pedal. The two stock models are separate targets. Use only one pedal at a time; no USB serials or firmware backups are published.
+
+1. In Firmware / USB, connect the pedal and **Scan → Identify**. Check the returned model/version. Diagnostics lists the shared normal USB descriptor even if CoreMIDI has not exposed a paired endpoint.
+2. Before installing, obtain a private full 1 MiB stock backup with [GalaxiaSDK's ROM backup procedure](https://github.com/dhilowitz/GalaxiaSDK/blob/60820d5780ee0cca42fa96f3a22906d60decc53b/docs/INSTALL.md). Pocket Updater can request the stock/SDK software ROM entry, but does not yet include a stereo-pedal physical ROM reader or writer. Use the upstream `gx_flash.py backup` tool; it reads twice, compares, then saves one raw file. Ignore any macOS disk-initialization prompt. Keep a second private copy.
+3. Choose **Original Stereo Pedal Backup…**. The first implementation validates full size, flash key, JLFS directory/member CRCs, cfg hash and the known original V04 app hashes. Backups of other revisions are not yet qualified. File verification is not unique-unit attestation; confirm the backup really came from the attached pedal. If still on an older stock release without a qualified backup, do not flash using this experimental route.
+4. Choose the [upstream Reverb or Multi-FX FWSC packages](https://dhilowitz.github.io/GalaxiaSDK/) (whole-file SHA-256 pinned), a local `SDK-Galaxia_N` FWSC built with the exact reviewed SDK loader and explicit full SHA-256, or the corresponding official V04 FWSC from [M-VAVE](https://www.m-vave.com/download). The Galaxia stock marker's 'x' collides with the terminator; the exact official hash overrides the marker. SDK package admission checks key, application and cfg CRCs, matching embedded identity, package extents, blank tail and exact loader digest. The stock package's model must match the verified original backup; no direct Galaxia-to-Elemental stock crossflash.
+5. Flash Firmware is enabled only with verified firmware and an appropriate backup. Lower audio output, close editors, and leave the device powered and directly connected. The standard two-stage USB MIDI protocol requires one paired MIDI endpoint and a unique supported USB location, confirms loader identity at that location, then confirms restart identity. A blank vendor loader reply is accepted only during the bound stock-package handoff; unknown or separately connected loaders cannot be blindly resumed. The updater does not verify installed bytes or same-version builds, and settings may change. In case of failure, leave it powered and follow the upstream recovery procedure.
+
+Protocol/board reference: [GalaxiaSDK 60820d5](https://github.com/dhilowitz/GalaxiaSDK/tree/60820d5780ee0cca42fa96f3a22906d60decc53b); published [installer package manifest 45d8396](https://github.com/dhilowitz/GalaxiaSDK/blob/45d83961646602954565695eb312f4708be60823/index.html). Upstream tested the shared board on both model labels, but Pocket Updater's new path is not yet physically validated. No stock or custom firmware binaries are distributed here.
+
+## Experimental JieLi software ROM entry (0.3.48+)
 
 Connect only one target directly via USB, identify it in Firmware / USB, save edits, stop performance and close other editors. **Enter ROM…** requests the reviewed application-level MIDI SysEx `F0 22 24 35 7D F7` once. The action requires a fresh exact identity, the expected normal USB VID/PID, and one known USB location; it waits up to 20 seconds for the expected ROM descriptor at that same location and loss of the normal MIDI pair. There is no automatic retry, loader upload, INQUIRY, flash read, erase, write, or install. If macOS prompts to initialize a disk, select Ignore.
 
@@ -28,6 +40,8 @@ Reviewed software routes (not a promise of hardware compatibility):
 | GHR-AMBIENT-0.11 Rxx | 1209:000A | 4C4A:8057 (WL82) |
 | TANK-Bv2_099 / TANK-B2_099 / TANK-Gv2_097 | 3654:7756 | 4C4A:8057 (WL82) |
 | FM-1_015 / FM-1_016 | 4C4A:C755 | 4C4A:8057 (WL82) |
+| Galaxia_001…004 / ELEMENTAL PRO_001…004 | 4C4A:C755 | 4C4A:8057 (WL82) |
+| SDK-Galaxia_N (SDK default USB ID) | 1209:0007 | 4C4A:8057 (WL82) |
 | TANK PRO_040 | 3654:7756 | 4C4A:2942 (WL83) |
 
 Tank Pro additionally retains the reviewed original v040 stock FWSC / wl83loader.bin admission checks and correlated read-only Lumen HELLO exclusion used by Tank Studio. These checks do not prove an unmodified application. Other firmware identities remain detection-only for this standalone action; existing supported backup/OTA routes have not been changed.
@@ -162,3 +176,4 @@ The code checks the full loader hash, JLFV member CRCs, firmware hash, UFW heade
 **Hardware validation (2026-12-16, one Tank Pro v040 / GigaDevice):** After the software ROM-entry test above, Pocket Updater 0.3.47 captured two 8,388,608-byte raw reads. The capture manifest reported `C84017`, both ROM transforms, seven verified RAM patches, and matching compiled config. An independent offline inspection verified ZIP CRCs, both SHA-256 values, byte-for-byte equality of the two reads, and exact matching of the first `0x13C000` bytes to the installed v040 BOOT2PROBE package's raw primary flash member. The decrypted app also matched the patch build exactly. The primary flash region differs from stock by exactly 44 bytes (the expected patch and CRC bytes); the bootloader region is unchanged. Earlier quick-backup styleuser data matched the raw NOR at `0x4BF000`; its live RAM preset table differed from the saved NOR table by 775 bytes over 110 of 120 records, consistent with the distinction between saved flash and live RAM views, but preservation of all live preset state cannot be inferred. No unit-specific dump, hash, preset data or proprietary firmware is published. The test did not validate raw restore, a subsequent cold boot, or NAND capture.
 
 The helper requests a loader reset only after a confirmed jump; scan to verify restart, or power-cycle only after the helper stops. If macOS offers to initialize a disk, click Ignore, never Initialize. A physical NOR backup is unit-specific and may include private data. No looper NAND capture, restore support, unique-unit authentication or automatic ROM entry is provided by the physical reader. A separate experimental software ROM-entry action is described below. Upstream [physical flash research](https://github.com/unlikelytheorist/mvave-re/blob/e09e4109bdf192529577d6fa2e14bb1d5dd6f217/tank-pro/FLASH_DUMP.md) demonstrated the protocol on macOS, and Pocket Updater 0.3.47 has now demonstrated the physical read path on one owner unit. Other devices, raw restoration, and entry from untouched stock firmware remain unverified.
+

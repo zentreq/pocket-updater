@@ -38,6 +38,7 @@ final class Model: ObservableObject {
     @Published var consent = false
     @Published var confirm = false
     @Published var backup: BackupEvidence?
+    @Published var galaxiaBackup:GalaxiaBackupEvidence?
     @Published var fm1Recovery: FM1Recovery?
     @Published var fm1Backup: FM1BackupEvidence?
     var canBackUpFM1:Bool { guard let d=detected else {return false};return !busy && OTA.fm1Normal(d.identity) && ports == [d.port] && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 14 }
@@ -66,6 +67,8 @@ final class Model: ObservableObject {
         if CubeBabyRead.eligible(ports,d) {return "Cube Baby AC · experimental read-only backup"}
         if HushResearch.isHushIdentity(d.identity) {return "HUSH-I Pro · identity only, no writes"}
         if PadStockRead.knownIdentity(d.identity) {return "Pad · read-only backup (private port required)"}
+        if OTA.galaxiaStock(d.identity) {return OTA.family(d.identity)+" · experimental USB MIDI OTA / WL82 ROM"}
+        if OTA.galaxiaSDK(d.identity) {return "Galaxia SDK · shared Galaxia / Elemental Pro board · physical model from original backup"}
         if OTA.fm1(d.identity) {return "FM-1 · experimental OTA"}
         if TankGBackup.customIdentity(d.identity) {return "GHR AMBIENT · Tank v2 custom firmware · same-unit application restore only (verified original backup required)"}
         if TankGBackup.supported(d.identity) {return "Tank v2 · backup and experimental GHR app-only install"}
@@ -92,6 +95,12 @@ final class Model: ObservableObject {
         guard let p = package else { return hasFirmwareInput ? "Verify the firmware's expected SHA-256 before installing." : "Choose firmware or load a GitHub release." }
         guard p.trusted else { return "Firmware is not approved. Reopen it and verify its checksum." }
         guard p.permits(d.identity) else { return "This firmware cannot be installed from the detected identity." }
+        if p.isGalaxia {
+            guard let b=galaxiaBackup,b.permits(p,device:d.identity) else {
+                return "Select this pedal's verified original V04 1 MiB backup. The two stock models cannot be cross-flashed."
+            }
+            return nil
+        }
         if p.isFM1 {
             guard let r=fm1Recovery,r.permits(p,device:d.identity) else {return "Choose a separate compatible FM-1 recovery FWSC before installing."}
             return nil
@@ -114,7 +123,8 @@ final class Model: ObservableObject {
             do {
                 if self.transport == nil { self.transport = try CoreTransport() }
                 let ports = self.transport!.ports()
-                let inventory = self.transport!.inventory()
+                let usb=(try? JieliUSBInventory.snapshot()).map{JieliROMRoute.describe($0)} ?? "USB descriptor inventory unavailable."
+                let inventory = self.transport!.inventory()+"\n"+usb
                 let service = ports.filter { PadStockRead.privateName($0.name) }
                 DispatchQueue.main.async { self.ports=ports; self.midiInventory=inventory; self.selected=(service.count == 1 ? service.first : ports.first)?.source ?? 0; self.busy=false; self.status=ports.isEmpty ? "No eligible USB MIDI port. Check the Device card and Diagnostics." : "Select a device and identify it."; self.append("Found \(ports.count) paired MIDI port(s).")
                     if !inventory.isEmpty { self.append(inventory) }
@@ -132,7 +142,7 @@ final class Model: ObservableObject {
         work.async {
             do {
                 guard let t=self.transport else { throw FXError("Scan devices first.") }; let d = try self.updater(t).detect(p)
-                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=TankProRead.eligible(self.ports,d) ? "Tank Pro identified. Read-only user backups available in Backups." : CubeBabyRead.eligible(self.ports,d) ? "Cube Baby AC identified. Read-only backup available in Backups." : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (TankGBackup.original(d.identity) || TankGBackup.customIdentity(d.identity) || OTA.fm1(d.identity)) ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
+                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=TankProRead.eligible(self.ports,d) ? "Tank Pro identified. Read-only user backups available in Backups." : CubeBabyRead.eligible(self.ports,d) ? "Cube Baby AC identified. Read-only backup available in Backups." : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (TankGBackup.original(d.identity) || TankGBackup.customIdentity(d.identity) || OTA.fm1(d.identity) || OTA.galaxiaNormal(d.identity)) ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
             } catch { DispatchQueue.main.async { self.fail(error) } }
         }
     }
@@ -283,6 +293,23 @@ final class Model: ObservableObject {
             let input=try catalog.download(asset)
             self.verifyFirmware(input,expectedSHA:"",source:"GitHub "+catalog.source.owner+"/"+catalog.source.repository+" · "+catalog.tag)
         } catch {DispatchQueue.main.async {self.fail(error)}}
+    }
+    func chooseGalaxiaBackup() {
+        guard !busy else{return}
+        let panel=NSOpenPanel();panel.title="Choose Original Galaxia / Elemental Pro V04 1 MiB Backup"
+        panel.message="Select the private raw .bin file from gx_flash.py backup on this physical pedal."
+        panel.canChooseDirectories=false;panel.allowsMultipleSelection=false
+        guard panel.runModal() == .OK,let url=panel.url else{return}
+        galaxiaBackup=nil;busy=true;status="Verifying stereo-pedal original backup…"
+        work.async{
+            do {
+                let b=try GalaxiaBackupEvidence.verify(url,hash:self.backupHash)
+                DispatchQueue.main.async{
+                    self.galaxiaBackup=b;self.busy=false;self.status="Original "+b.identity+" backup checked. Confirm physical ownership before flashing."
+                    self.append("Stereo-pedal backup verified: "+b.identity+" · 1 MiB · SHA-256 "+b.sha256)
+                }
+            } catch {DispatchQueue.main.async{self.fail(error)}}
+        }
     }
     func chooseFM1Recovery() {
         guard !busy else {return}
@@ -1025,8 +1052,8 @@ final class Model: ObservableObject {
     }
     func update() {
         guard canUpdate,let d=detected,let p=package else { return }
-        let evidence=backup, fmRecovery=fm1Recovery
-        if !p.isFM1,let evidence=evidence {
+        let evidence=backup, fmRecovery=fm1Recovery, gxBackup=galaxiaBackup
+        if !p.isFM1,!p.isGalaxia,let evidence=evidence {
             UserDefaults.standard.set(evidence.directory.path,forKey:"RecoveryBackupPath")
             UserDefaults.standard.set(evidence.sha256,forKey:"RecoveryBackupSHA")
         }
@@ -1037,7 +1064,13 @@ final class Model: ObservableObject {
             guard result == kIOReturnSuccess else { DispatchQueue.main.async { self.fail(FXError("Could not prevent system sleep; update not started.")) }; return }
             defer { IOPMAssertionRelease(assertion) }
             do {
-                if p.isFM1 {
+                if p.isGalaxia {
+                    guard let b=gxBackup,b.permits(p,device:d.identity),
+                          try GalaxiaBackupEvidence.verify(b.url,hash:self.backupHash)==b else {
+                        throw FXError("Stereo pedal backup changed or is incompatible.")
+                    }
+                    DispatchQueue.main.async {self.append("Original "+b.identity+" backup rechecked; same-unit ownership explicitly confirmed.")}
+                } else if p.isFM1 {
                     guard let r=fmRecovery, r.permits(p,device:d.identity),
                           try FM1Recovery.verify(r.url,hash:self.backupHash)==r else {throw FXError("FM-1 recovery file changed or is incompatible.")}
                     DispatchQueue.main.async {self.append("FM-1 recovery FWSC rechecked. This is not a full flash backup.")}
@@ -1055,7 +1088,7 @@ final class Model: ObservableObject {
                 }
                 guard let t=self.transport else { throw FXError("No MIDI transport.") }
                 let id=try self.updater(t).update(p,d)
-                DispatchQueue.main.async { self.busy=false;self.flashing=false;AppDelegate.updating=false;self.detected=nil;self.status="Update verified: \(id). Scan to reconnect.";self.fraction=1 }
+                DispatchQueue.main.async { self.busy=false;self.flashing=false;AppDelegate.updating=false;self.detected=nil;self.status="Restart identity verified: \(id). Scan to reconnect.";self.fraction=1 }
             } catch { DispatchQueue.main.async { self.detected=nil; self.fail(error);self.append("Keep the device powered. Re-scan before any further update attempt.") } }
         }
     }
@@ -1119,7 +1152,9 @@ struct ContentView: View {
             .alert("Update Firmware?",isPresented:$model.confirm) {
                 Button("Cancel",role:.cancel) {};Button("Update",role:.destructive) { model.update() }
             } message: {
-                if model.package?.isFM1 == true {
+                if model.package?.isGalaxia == true {
+                    Text("Flash "+(model.package?.product ?? "firmware")+"? Confirm this is the physical "+(model.galaxiaBackup.map{OTA.family($0.identity)} ?? "pedal")+" from your original backup. The two stock models share USB IDs and SDK identity; a backup hash does not prove unique-unit ownership. This may overwrite settings. Keep power and USB connected and turn down audio. Restart identity is not flash readback. "+(model.package?.galaxiaApproved==true ? "Local checksum is not a publisher signature." : "Reviewed release checksum verified."))
+                } else if model.package?.isFM1 == true {
                     Text("Flash \(model.filename) to \(model.detected?.identity ?? "FM-1")? Confirm this is your physical FM-1, the selected recovery file is appropriate and you accept experimental installation risk. Only resume your own interrupted update. Keep power and USB connected. Recovery FWSC is not a raw backup; a non-booting FM-1 may need ROM rescue. Same-version restart does not prove which build is installed. " + (model.package?.fm1Approved == true ? "Local checksum is not a publisher signature." : "Reviewed package checksum matches."))
                 } else {
                     Text("Flash \(model.package?.product ?? "firmware") to \(model.detected?.identity ?? "device")? By continuing, you confirm that the recovery backup is from this physical device and accept the experimental firmware risk. No new backup will be taken. Only resume your own interrupted update. Keep power and USB connected. " + (model.package?.customApproved == true ? "This local build has a matching checksum, not a publisher signature. Only continue if you trust its source." : "Release checksum verified."))
@@ -1226,7 +1261,13 @@ struct ContentView: View {
             }
             Card(title:"Before updating",symbol:"exclamationmark.triangle") {
                 let recoveryKind = UpdateRecoveryKind.choose(identity:model.detected?.identity,packageIsFM1:model.package?.isFM1)
-                if recoveryKind == .fm1 {
+                if model.detected.map({OTA.galaxiaNormal($0.identity)}) == true || model.package?.isGalaxia == true {
+                    Text("Original same-unit V04 backup required. Use GalaxiaSDK gx_flash.py backup first (dual-read capture); import its 1 MiB .bin here. SDK and stock V04 OTA are experimental. A stock FWSC alone is not a raw backup.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                    if let b=model.galaxiaBackup {ValueRow(key:"Verified original backup",value:b.identity+" · 1 MiB")}
+                    Button("Choose Original Stereo Pedal Backup…"){model.chooseGalaxiaBackup()}.disabled(model.busy)
+                    Link("GalaxiaSDK backup and recovery instructions",destination:URL(string:"https://github.com/dhilowitz/GalaxiaSDK/blob/60820d5780ee0cca42fa96f3a22906d60decc53b/docs/INSTALL.md")!)
+                    Link("SDK Reverb / Multi-FX packages",destination:URL(string:"https://dhilowitz.github.io/GalaxiaSDK/")!)
+                } else if recoveryKind == .fm1 {
                     if let r=model.fm1Recovery {ValueRow(key:"FM-1 recovery file",value:r.url.lastPathComponent)}
                     Button("Choose FM-1 Recovery FWSC…") {model.chooseFM1Recovery()}.disabled(model.busy)
                     Text("Required for FM-1 installation: compatible original V15/V16 or reviewed PlayLoop recovery FWSC. This is not a full-flash backup.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
@@ -1528,3 +1569,4 @@ struct HushLabView: View {
         } catch { message = error.localizedDescription }
     }
 }
+

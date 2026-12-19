@@ -5,6 +5,40 @@ import Security
 import Darwin
 #endif
 
+// A user-provided 1 MiB gx_flash.py backup is verified offline. The
+// upstream reader compares two reads but exports one file. This does not
+// attest unique-unit ownership, so confirmation is mandatory at install.
+struct GalaxiaBackupEvidence: Equatable {
+    let url:URL
+    let identity:String
+    let sha256:String
+    let byteCount:Int
+    static let stockApps: [String:String] = [
+        "83431fe7bec6683e9b7065323d1182ea4f7ff8054baaee3995d7a6155448196b":"Galaxia_004",
+        "ba82bab885139cab157b59b5f57b3c897dadc02615b218ef7145ab19c8f14107":"ELEMENTAL PRO_004"
+    ]
+    static func verify(_ url:URL,hash:(Data)->String)throws->GalaxiaBackupEvidence {
+        let data=try FirmwareInput.bounded(url,maximum:1048576)
+        guard data.count==1048576, let first=data.first,data.contains(where:{$0 != first}) else {
+            throw FXError("Select the original 1 MiB gx_flash.py backup, not a FWSC or app binary.")
+        }
+        let area=try FirmwarePackage.galaxiaApp(Array(data),hash:{hash(Data($0))})
+        guard area.cfgHash==FirmwarePackage.galaxiaCfgSHA,
+              let id=stockApps[area.appHash] else {
+            throw FXError("The original backup must contain a reviewed Galaxia or Elemental Pro V04 stock app. Other revisions remain identification/ROM-only.")
+        }
+        return GalaxiaBackupEvidence(url:url,identity:id,sha256:hash(data),byteCount:data.count)
+    }
+    func permits(_ p:FirmwarePackage,device:String)->Bool {
+        guard byteCount==1048576,p.isGalaxia,p.permits(device),OTA.galaxiaStock(identity) else {return false}
+        // SDK identity is shared; use the verified stock backup's model and
+        // require explicit physical ownership confirmation in the UI.
+        if OTA.galaxiaStock(device),OTA.family(device) != OTA.family(identity) {return false}
+        if OTA.galaxiaStock(p.product),OTA.family(p.product) != OTA.family(identity) {return false}
+        return true
+    }
+}
+
 struct BackupEvidence: Equatable {
     static let readerBlob = "3b47cffaf7bd87f27163ca7bf0c7deb0c783ac87"
     let directory: URL
@@ -465,4 +499,5 @@ struct BackupRunner {
         }
     }
 }
+
 

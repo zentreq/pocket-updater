@@ -58,6 +58,22 @@ enum OTA {
         return s.range(of:"^Pocket AMP_[0-9]{3}$",options:.regularExpression) != nil
     }
     // Separate profile: never broaden OTA.allowed (AMP ROM helper authorization).
+    // 4C4A:C755 and the MIDI name FM-1 are shared with unrelated hardware.
+    // Model admission depends on the returned SINCO identity, not descriptors.
+    static func galaxiaStock(_ id:String) -> Bool {
+        id.range(of:"^(Galaxia|ELEMENTAL PRO)_(001|002|003|004)$",options:.regularExpression) != nil
+    }
+    static func galaxiaSDK(_ id:String) -> Bool {
+        id.range(of:"^SDK-Galaxia_[0-9]{1,8}$",options:.regularExpression) != nil
+    }
+    static func galaxiaNormal(_ id:String) -> Bool { galaxiaStock(id) || galaxiaSDK(id) }
+    static func galaxiaLoader(_ id:String,product:String) -> Bool {
+        if galaxiaSDK(product) { return id == "ota-SDK-Galaxia_900" }
+        // Blank vendor identity is allowed only in a location-bound handoff,
+        // never as a standalone detected device or a resume target.
+        return id == "ota-(unnamed)_0" || (id.hasPrefix("ota-") && family(id) == family(product) &&
+            id.range(of:"^(ota-Galaxia|ota-ELEMENTAL PRO)_[0-9]{1,3}$",options:.regularExpression) != nil)
+    }
     static func fm1Normal(_ id:String) -> Bool {
         id == "FM-1_015" || id == "FM-1_016" || id.range(of:"^FM-1_9([0-9]{2}|[0-9]{7})$",options:.regularExpression) != nil
     }
@@ -134,6 +150,26 @@ struct FirmwarePackage {
         "db1642b2b6fa5c2cccb11ffd13878068bb28601678d3644049f99dc40e7edb8a":"FM-1_015",
         "d017fb65e70aca97ee29d944470c3515a74581df5c0576bf70de917c7b2b61d5":"FM-1_016"
     ]
+    // Upstream GalaxiaSDK installer metadata (gh-pages) and actual loader bytes;
+    // stock digests independently matched against the vendor V04 packages.
+    static let galaxiaStockPins: [String:String] = [
+        "b26f4e5807d18e46bcb08924249d8490ebca135e370afcbc0dca47ca975a0f77":"Galaxia_004",
+        "0642a11425d269b2663e0f3bc695d33773b4f20677bcdd62a474c1b1fd751c14":"ELEMENTAL PRO_004"
+    ]
+    static let galaxiaSDKPins: Set<String> = [
+        "de31580dad0dd51557cd2ef06fe322db33d6e898bdf32f07aede52b9a7c3f4b9",
+        "1b4170e076e4ed986a7303fae2326772d2a13aa4269f638e83a258e0baf2a681"
+    ]
+    static let galaxiaSDKLoader = "9b1133a76a3ff4052184fcb71e6866304bb158ad24abdb0799d768b44c233c34"
+    static let galaxiaStockLoader = "9c62bbdfd55f6527a3cffe43abc16c621d0900a8ff47685240abb1ee596eb66e"
+    private(set) var galaxiaLayout = false
+    private(set) var galaxiaApproved = false
+    var isGalaxia: Bool { OTA.galaxiaNormal(product) }
+    var galaxiaCandidate: Bool { OTA.galaxiaSDK(product) && galaxiaLayout && loaderHash == Self.galaxiaSDKLoader }
+    var galaxiaPinned: Bool {
+        galaxiaLayout && ((galaxiaCandidate && Self.galaxiaSDKPins.contains(sha)) ||
+            (Self.galaxiaStockPins[sha] == product && loaderHash == Self.galaxiaStockLoader))
+    }
     static let officialSHA = "9584e81da98215e8e70ddffc28311423ceaa1a5a8a12a478dc68f4679e10902b"
     static let loaderSHA = "ef1f2db89b011fa53e71df363f0122de0ea896618c53fb53e8da676322004541"
     let product: String, image: [UInt8], sha: String, loaderHash: String
@@ -153,7 +189,7 @@ struct FirmwarePackage {
     var pinnedBeta: Bool { Self.betaHashes[product] == sha && loaderHash == Self.pendelLoaderSHA && customLayout }
     var usesPendelLoader: Bool { customApproved || pendelRollback || pinnedBeta }
     func acceptsBackup(identity: String, size: Int, for device: String) -> Bool {
-        guard !isFM1, permits(device) else { return false }
+        guard !isFM1, !isGalaxia, permits(device) else { return false }
         if usesPendelLoader {
             guard size == 1048576 else { return false }
             if OTA.custom(device) || OTA.pendel(device) || (pendelRollback && device == "ota-Pocket AMP_900") {
@@ -165,6 +201,13 @@ struct FirmwarePackage {
         return identity == (device.hasPrefix("ota-") ? String(device.dropFirst(4)) : device)
     }
     func approvingCustom(expectedSHA: String) throws -> FirmwarePackage {
+        if isGalaxia {
+            guard galaxiaCandidate, expectedSHA == sha,
+                  expectedSHA.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil else {
+                throw FXError("Galaxia SDK requires the reviewed loader, app layout and full local SHA-256.")
+            }
+            var copy=self;copy.galaxiaApproved=true;return copy
+        }
         if isFM1 {
             guard fm1Candidate, expectedSHA == sha, expectedSHA.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil else {
                 throw FXError("FM-1 layout, reviewed Felucca loader or local checksum does not match.")
@@ -178,6 +221,10 @@ struct FirmwarePackage {
     func permits(_ identity: String) -> Bool {
         // USB1 and USB2 have the same reported ID. Same-ID installs are permitted
         // only for the separate reviewed FM-1 profile; restart ID cannot prove suffix.
+        if isGalaxia {
+            guard trusted, OTA.galaxiaNormal(identity) else {return false}
+            return OTA.galaxiaSDK(product) || OTA.galaxiaSDK(identity) || OTA.family(product)==OTA.family(identity)
+        }
         if isFM1 { return trusted && OTA.fm1(identity) }
         guard trusted, OTA.allowed(identity), identity != product else { return false }
         if pendelRollback {
@@ -201,9 +248,14 @@ struct FirmwarePackage {
     // SHA implementation is injected: CryptoKit on macOS, synthetic tests on Linux.
     static func parse(_ raw: [UInt8], sha256: ([UInt8]) -> String) throws -> FirmwarePackage {
         guard (1024...2097152).contains(raw.count) else { throw FXError("Invalid package size.") }
+        let digest=sha256(raw)
+        // The vendor Galaxia marker collides with the 0x7D terminator. Only
+        // exact official whole-file hashes may override a product marker.
+        let stockIdentity=galaxiaStockPins[digest]
         var img = [UInt8](), product = [UInt8](), ended = false
         for i in 0..<20 {
             img += raw[i*48..<i*48+47]; let marker = raw[i*48+47]
+            if stockIdentity != nil { continue }
             if marker == 125 { ended = true } else {
                 let c = (Int(marker)-i-1) & 255
                 guard !ended, (32...126).contains(c) else { throw FXError("Invalid package product name.") }; product.append(UInt8(c))
@@ -229,7 +281,7 @@ struct FirmwarePackage {
         }
         guard flashSizes.count == 1, (16384...1044480).contains(flashSizes[0]), flashSizes[0] % 4096 == 0,
               loaders.count == 1, (1..<32768).contains(loaders[0].count) else { throw FXError("Invalid flash or loader entry.") }
-        var package = FirmwarePackage(product:OTA.asciiZ(product),image:img,sha:sha256(raw),loaderHash:sha256(loaders[0]))
+        var package = FirmwarePackage(product:stockIdentity ?? OTA.asciiZ(product),image:img,sha:digest,loaderHash:sha256(loaders[0]))
         package.flashEntry = flash
         let marker = Array("PENDEL-LOADER-01".utf8)
         let loader = loaders[0]
@@ -237,6 +289,25 @@ struct FirmwarePackage {
         package.customLayout = count == 2 && flashSizes[0] == 0xA5000 &&
             loader.count >= 96 && loader.count <= 0x4e00 &&
             prefix.indices.contains(where:{ i in i+marker.count <= prefix.count && Array(prefix[i..<i+marker.count]) == marker })
+        if package.isGalaxia {
+            if let stock=stockIdentity {
+                guard count == 7, package.loaderHash == Self.galaxiaStockLoader,
+                      loader.count == 19958, flash.count == (stock=="Galaxia_004" ? 0x42000 : 0x56000),
+                      raw.count == (stock=="Galaxia_004" ? 294900 : 376820) else {
+                    throw FXError("Reviewed stock stereo-pedal package layout differs.")
+                }
+            } else {
+                guard package.galaxiaCandidateIdentity, count==2, flash.count==0x93000,
+                      package.loaderHash==Self.galaxiaSDKLoader, loader.count==7544 else {
+                    throw FXError("Unreviewed Galaxia SDK loader or flash layout.")
+                }
+                let area=try galaxiaApp(flash,hash:sha256)
+                guard area.cfgHash==galaxiaCfgSHA, area.end<=0x7c000,
+                      flash[0x7c000...].allSatisfy({$0==0xff}),
+                      area.identity==package.product else {throw FXError("Galaxia SDK app, cfg or identity mismatch.")}
+            }
+            package.galaxiaLayout=true
+        }
         if package.isFM1 {
             guard count == 2, flash.count == 0x93000,
                   Self.fm1Loaders[package.loaderHash] == loader.count,
@@ -247,6 +318,51 @@ struct FirmwarePackage {
             package.fm1Layout=true
         }
         return package
+    }
+    private var galaxiaCandidateIdentity: Bool { OTA.galaxiaSDK(product) }
+    static let galaxiaCfgSHA = "276579954f076886a6a7694f65dc71c034a63a2c204b76749065c0ac7b010d1b"
+    // Structural verification of a WL82 JLFS app: no read/write USB operations.
+    // The full-file loader pin, not the marker text, authorizes executable code.
+    static func galaxiaApp(_ flash:[UInt8],hash:([UInt8])->String) throws -> (appHash:String,cfgHash:String,end:Int,identity:String?) {
+        guard flash.count>=0x5000, try flashKey(flash)==0x980f else {throw FXError("Stereo pedal flash key or size mismatch.")}
+        let base=0x4000
+        var area=[UInt8]();area.reserveCapacity(flash.count-base)
+        for i in stride(from:0,to:flash.count-base,by:32) {
+            var k=0x980f^(i>>2)
+            for x in flash[base+i..<base+min(i+32,flash.count-base)] {
+                area.append(x^UInt8(k&255));k=((k<<1)^((k&0x8000) != 0 ? 0x1021 : 0))&65535
+            }
+        }
+        func row(_ at:Int,_ name:String)throws->[UInt8] {
+            let e=Array(area[at..<at+32])
+            guard crc(Array(e.dropFirst(2)))==OTA.le(e,0,2),
+                  OTA.asciiZ(Array(e[16..<32]))==name else {throw FXError("Invalid stereo-pedal JLFS directory: "+name)}
+            return e
+        }
+        let h=try row(0,"app_area_head"), size=OTA.le(h,8,4)
+        guard h[12]==0x83, OTA.le(h,4,4)==0x02000120, size>=0x120, size<=area.count,
+              crc(Array(area[32..<size]))==OTA.le(h,2,2) else {throw FXError("Invalid stereo-pedal app area.")}
+        func member(_ e:[UInt8],at:Int)throws->[UInt8] {
+            let n=OTA.le(e,8,4)
+            guard e[12]==0x82,OTA.le(e,4,4)==at,at>=0x120,at<=size,n>0,n<=size-at else {throw FXError("Invalid stereo-pedal app member extent.")}
+            let bytes=Array(area[at..<at+n])
+            guard crc(bytes)==OTA.le(e,2,2) else {throw FXError("Stereo-pedal app member CRC differs.")}
+            return bytes
+        }
+        let app=try member(row(32,"app.bin"),at:0x120)
+        let cfg=try member(row(64,"cfg_tool.bin"),at:0x120+app.count)
+        guard 0x120+app.count+cfg.count==size else {throw FXError("Stereo-pedal app extent differs.")}
+        // Identity comes from an exact NUL-terminated embedded SDK marker.
+        let pattern=Array("SDK-Galaxia_".utf8)
+        var ids=Set<String>()
+        for i in app.indices where i+pattern.count<app.count && app[i]==pattern[0] {
+            if Array(app[i..<i+pattern.count]) != pattern {continue}
+            let start=i+pattern.count
+            let digits=app[start..<min(start+9,app.count)].prefix(while:{(48...57).contains($0)})
+            let end=start+digits.count
+            if (1...8).contains(digits.count),end<app.count,app[end]==0 {ids.insert("SDK-Galaxia_"+String(decoding:digits,as:UTF8.self))}
+        }
+        return (hash(app),hash(cfg),base+size,ids.count==1 ? ids.first : nil)
     }
     private static func checkFM1Area(_ flash:[UInt8]) throws {
         let base=0x4000
@@ -366,7 +482,7 @@ struct FirmwarePackage {
         }
         guard ended,app,vm,prct,btif,otp,usr else { throw FXError("App or protected-region layout differs from Pendel Pocket AMP.") }
     }
-    var trusted: Bool { if isFM1 { return fm1Pinned || (fm1Approved && fm1Candidate) }; return (product == "Pocket AMP_105" && sha == Self.officialSHA && loaderHash == Self.loaderSHA) || (customApproved && customCandidate) || pendelRollback || pinnedBeta }
+    var trusted: Bool { if isGalaxia {return galaxiaPinned || (galaxiaApproved && galaxiaCandidate)}; if isFM1 { return fm1Pinned || (fm1Approved && fm1Candidate) }; return (product == "Pocket AMP_105" && sha == Self.officialSHA && loaderHash == Self.loaderSHA) || (customApproved && customCandidate) || pendelRollback || pinnedBeta }
 }
 
 
@@ -758,3 +874,4 @@ extension HushResearch {
         return Layout(key:key,plain:w,app:app,appSize:n,cfg:cfg,cfgSize:cn,end:end,directorySize:dsize,custom:custom)
     }
  }
+
