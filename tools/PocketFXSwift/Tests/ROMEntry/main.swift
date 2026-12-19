@@ -34,3 +34,13 @@ check(JieliROMRoute.describe([other,rom]).contains("2 · ROM VID/PID candidate")
 check(ghr.inspect([rom],at:9,midiCount:2) == .conflict,"Unexpected MIDI pair")
 check(ghr.inspect([rom,JieliUSBDevice(id:normal.id,location:10)],at:9,midiCount:0) == .conflict,"Unexpected normal USB location")
 print("JieLi ROM entry policy tests passed; simulated USB inventory only.")
+
+
+for id in ["Galaxia_002","Galaxia_004","ELEMENTAL PRO_001","ELEMENTAL PRO_004"] {
+    guard let route=JieliROMRoute.profile(id) else {fatalError("Missing stereo pedal ROM route")}
+    check(route.rom==JieliROMRoute.wl82 && route.normal==[JieliROMRoute.fm1USB],"Stereo pedal WL82 route")
+    let usb=JieliUSBDevice(id:JieliROMRoute.fm1USB,location:9)
+    check(route.preflight([usb])==9 && route.preflight([usb,usb])==nil,"Shared VID/PID must be unique")
+}
+check(JieliROMRoute.profile("SDK-Galaxia_900")?.normal==[JieliROMRoute.galaxiaSDKUSB],"SDK test ID route")
+check(JieliROMRoute.profile("USB Composite Device")==nil && JieliROMRoute.profile("ota-SDK-Galaxia_900")==nil,"USB label and loader not model evidence")

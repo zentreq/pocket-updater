@@ -10,6 +10,7 @@ struct JieliUSBID: Hashable {
 struct JieliUSBDevice: Equatable {
     let id: JieliUSBID
     let location: UInt32
+    var serial:String?=nil
 }
 struct JieliROMRoute: Equatable {
     let name: String
@@ -25,12 +26,19 @@ struct JieliROMRoute: Equatable {
     static let sinco = JieliUSBID(vendor:0x3654,product:0x7756)
     static let customUSB = JieliUSBID(vendor:0x1209,product:0x000a)
     static let fm1USB = JieliUSBID(vendor:0x4c4a,product:0xc755)
-    static let knownNormal: Set<JieliUSBID> = [sinco,customUSB,fm1USB]
+    static let galaxiaSDKUSB = JieliUSBID(vendor:0x1209,product:0x0007)
+    static let knownNormal: Set<JieliUSBID> = [sinco,customUSB,fm1USB,galaxiaSDKUSB]
     static func profile(_ identity: String) -> JieliROMRoute? {
         // GHR v0.11 source handles the exact software key; Rxx is reset source,
         // not a board ID. This is intentionally not a general GHR grammar.
         if identity.range(of:"^GHR-AMBIENT-0\\.11 R[0-9A-Fa-f]{2}$",options:.regularExpression) != nil {
             return JieliROMRoute(name:"GHR AMBIENT 0.11",normal:[customUSB],rom:wl82,needsTankProInputs:false)
+        }
+        if identity.range(of:"^(Galaxia|ELEMENTAL PRO)_(001|002|003|004)$",options:.regularExpression) != nil {
+            return JieliROMRoute(name:identity.hasPrefix("Galaxia") ? "Galaxia stock" : "Elemental Pro stock",normal:[fm1USB],rom:wl82,needsTankProInputs:false)
+        }
+        if identity.range(of:"^SDK-Galaxia_[0-9]{1,8}$",options:.regularExpression) != nil {
+            return JieliROMRoute(name:"Galaxia SDK (shared stereo board)",normal:[galaxiaSDKUSB],rom:wl82,needsTankProInputs:false)
         }
         switch identity {
         case "TANK-Gv2_097","TANK-Bv2_099","TANK-B2_099":
@@ -72,8 +80,9 @@ struct JieliROMRoute: Equatable {
         guard !jieli.isEmpty else{return "No JieLi USB identifiers observed. This is not a hardware recovery capability test."}
         let ids=Dictionary(grouping:jieli,by:{$0.id})
         return ids.keys.sorted{$0.description<$1.description}.map { id in
-            let label = romIDs.contains(id) ? "ROM VID/PID candidate" : "unclassified JieLi USB"
+            let label = romIDs.contains(id) ? "ROM VID/PID candidate" : (id==fm1USB ? "shared FM-1 / Galaxia / Elemental Pro normal USB candidate; identify via MIDI" : "unclassified JieLi USB")
             return "\(id.description) · \(ids[id]!.count) · \(label)"
         }.joined(separator:"\n")
     }
 }
+

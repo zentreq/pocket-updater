@@ -14,6 +14,10 @@ extension DeviceLink { func diagnostics() -> String { "No transport counters" } 
 protocol DeviceTransport {
     func ports() -> [DevicePort]
     func open(_ port: DevicePort) throws -> DeviceLink
+    func galaxiaUSBLocation() throws -> UInt32?
+}
+extension DeviceTransport {
+    func galaxiaUSBLocation() throws -> UInt32? {nil}
 }
 struct Detected: Equatable { let port: DevicePort; let identity: String }
 final class Updater {
@@ -21,7 +25,7 @@ final class Updater {
     let log: (String) -> Void
     let progress: (String, Double?) -> Void
     init(_ transport: DeviceTransport, log: @escaping (String)->Void, progress: @escaping (String,Double?)->Void) { self.transport=transport;self.log=log;self.progress=progress }
-    func identity(_ link: DeviceLink) throws -> String? {
+    func identity(_ link: DeviceLink,allowUnnamedGalaxiaLoader:Bool=false) throws -> String? {
         Thread.sleep(forTimeInterval:0.3)
         link.clear()
         for attempt in 1...4 {
@@ -29,6 +33,7 @@ final class Updater {
             let end = ProcessInfo.processInfo.systemUptime + 1.0
             while ProcessInfo.processInfo.systemUptime < end {
                 if let m = try link.read(max(0,end-ProcessInfo.processInfo.systemUptime)), m.command == OTA.identity {
+                    if allowUnnamedGalaxiaLoader,m.payload.count==27,m.payload.allSatisfy({$0==0}) {return "ota-(unnamed)_0"}
                     let id = OTA.asciiZ(m.payload)
                     if !id.isEmpty && id.utf8.allSatisfy({ (32...126).contains($0) }) { return id }
                     log("Rejected identity payload: " + OTA.hex(m.payload))
@@ -47,11 +52,19 @@ final class Updater {
         guard let id = try identity(link), !id.isEmpty else { throw FXError("No valid identity response. Check USB and close other MIDI apps.") }
         log("\(port.name): \(id)"); return Detected(port:port,identity:id)
     }
-    func update(_ pkg: FirmwarePackage, _ device: Detected) throws -> String {
+    func update(_ pkg: FirmwarePackage, _ device: Detected, requiredGalaxiaLocation:UInt32?=nil) throws -> String {
         guard pkg.permits(device.identity) else { throw FXError("Unsupported device or firmware, or already updated.") }
         guard transport.ports() == [device.port] else { throw FXError("Disconnect other MIDI hardware and detect the device again.") }
+        let location:UInt32?
+        if pkg.isGalaxia {
+            guard let l=try transport.galaxiaUSBLocation(),l != 0, requiredGalaxiaLocation == nil || requiredGalaxiaLocation == l else {throw FXError("Connect exactly one reviewed Galaxia/Elemental Pro USB device at the verified location.")}
+            location=l
+        } else {location=nil}
         var link = try transport.open(device.port); defer { link.close() }
         guard try identity(link) == device.identity else { throw FXError("Device identity changed; detect again.") }
+        if let location=location {
+            guard try transport.galaxiaUSBLocation()==location,transport.ports()==[device.port] else {throw FXError("Stereo pedal USB location or MIDI endpoint changed.")}
+        }
         if !device.identity.hasPrefix("ota-") {
             progress("Preparing update loader",0); try link.send(OTA.arm)
             if pkg.isFM1 { Thread.sleep(forTimeInterval:2.0) }
@@ -61,16 +74,50 @@ final class Updater {
             // Custom installation from the unrelated Fame identity or a pre-existing
             // loader is deliberately disallowed; the current verified backup is required.
             let expected = pkg.isFM1 ? "ota-FM-1_900" : (pkg.usesPendelLoader ? "ota-Pocket AMP_900" : "ota-" + device.identity)
-            link = try waitFor(expected,40)
+            if let location=location {
+                link = try waitForGalaxia(pkg.product,location:location,loader:true,timeout:40)
+            } else {link = try waitFor(expected,40)}
+        }
+        if let location=location {
+            guard try transport.galaxiaUSBLocation()==location,transport.ports().count==1 else {throw FXError("Stereo pedal USB binding lost before write.")}
         }
         progress("Writing firmware",0); try link.send(OTA.arm)
         if pkg.isFM1 { Thread.sleep(forTimeInterval:2.0) }
         try serve(link,pkg.image,OTA.flashEnd,180,"Writing firmware",fm1:pkg.isFM1)
         link.close(); progress("Waiting for restart",nil)
-        link = try waitFor(pkg.product,60)
+        if let location=location {
+            link = try waitForGalaxia(pkg.product,location:location,loader:false,timeout:60)
+        } else {link = try waitFor(pkg.product,60)}
         progress("Update complete",1); log("Verified restart: \(pkg.product)")
+        if pkg.isGalaxia {log("Stereo pedal restart identity verified; this is not byte-for-byte flash readback or proof of a same-version build.")}
         if pkg.isFM1 { log("FM-1 restart identity only; build suffix and exact flashed bytes cannot be read back via this protocol.") }
         return pkg.product
+    }
+    // A loader is admitted only during a live same-session handoff, at the
+    // original physical USB location. No anonymous or foreign-loader resume.
+    private func waitForGalaxia(_ product:String,location:UInt32,loader:Bool,timeout:TimeInterval)throws->DeviceLink {
+        let end=ProcessInfo.processInfo.systemUptime+timeout
+        while ProcessInfo.processInfo.systemUptime<end {
+            let ports=transport.ports()
+            guard ports.count<=1 else {throw FXError("Multiple MIDI devices appeared; update stopped.")}
+            if let current=try transport.galaxiaUSBLocation() {
+                guard current==location else {throw FXError("Different USB location appeared; update stopped.")}
+                if let p=ports.first,let l=try? transport.open(p) {
+                    let id=try? identity(l,allowUnnamedGalaxiaLoader:loader && OTA.galaxiaStock(product))
+                    if let id=id, (loader ? OTA.galaxiaLoader(id,product:product) : id==product) {
+                        do {
+                            guard transport.ports()==[p],try transport.galaxiaUSBLocation()==location else {
+                                throw FXError("Stereo pedal endpoint changed during identification.")
+                            }
+                        } catch {l.close();throw error}
+                        log("Found "+id+" at original USB location.");return l
+                    }
+                    l.close()
+                }
+            }
+            Thread.sleep(forTimeInterval:0.6)
+        }
+        throw FXError("Expected stereo-pedal loader or restart not observed. Keep power connected. No blind resume; inspect recovery instructions.")
     }
     private func waitFor(_ expected: String,_ timeout: TimeInterval) throws -> DeviceLink {
         let end = ProcessInfo.processInfo.systemUptime + timeout
@@ -489,3 +536,4 @@ enum TankProStock {
         }
     }
 }
+

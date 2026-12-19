@@ -11,12 +11,17 @@ final class FlashFixture: ROMCommands {
     var commands = [[UInt8]](), reads = 0
     var different = false, uniform = false, short = false, product = "UBOOT1.00"
     var reportedFlashID = 0xef4013
+    var vendor = ""
     var image: Data?
     var keyReply = [UInt8](repeating:0,count:14)
     func transfer(_ command: [UInt8], count: Int, outgoing: [UInt8]?) throws -> [UInt8] {
         try ROMBackup.allow(command,count:count,outgoing:outgoing != nil,flashSize:flashSize)
         commands.append(command)
-        if command[0] == 0x12 { return Array(repeating:0,count:16)+Array(product.padding(toLength:16,withPad:" ",startingAt:0).utf8)+Array("1.00".utf8) }
+        if command[0] == 0x12 {
+            let vendorBytes=Array(vendor.padding(toLength:8,withPad:" ",startingAt:0).utf8)
+            let productBytes=Array(product.padding(toLength:16,withPad:" ",startingAt:0).utf8)
+            return Array(repeating:0,count:8)+vendorBytes+productBytes+Array("1.00".utf8)
+        }
         let opcode = ROMBackup.readBE(command,0,2)
         if outgoing != nil { return [] }
         if opcode == 0xFC0A { return [0xfc,0x0a,3,0]+ROMBackup.le(reportedFlashID,4)+Array(repeating:0,count:8) }
@@ -281,3 +286,60 @@ reject("Tank Pro authorization refuses arbitrary mode"){try BackupRunner.validat
 reject("Tank Pro authorization refuses unknown flags"){try BackupRunner.validateAdministratorArguments(tankProReadArgs+["--erase"])}
 reject("Tank Pro authorization refuses relative loader"){var args=tankProReadArgs;args[4]="wl83loader.bin";try BackupRunner.validateAdministratorArguments(args)}
 print("PASS: Tank Pro physical helper restricted administrator arguments.")
+
+
+
+// Simulated original stereo capture: reuse a public SDK fixture's validated
+// boot/cfg geometry but synthesize an older stock identity and repair CRCs.
+// No vendor app or physical serial is used by this test.
+if let path=ProcessInfo.processInfo.environment["POCKET_GALAXIA_FIXTURES"]?.split(separator:":").first {
+    let wire=Array(try Data(contentsOf:URL(fileURLWithPath:String(path))))
+    var logical=[UInt8]()
+    for i in 0..<20 {logical += wire[i*48..<i*48+47]}
+    logical += wire.dropFirst(960)
+    let directory=FirmwarePackage.decode(Array(logical[64..<144]))
+    let off=OTA.le(directory,8,4),len=OTA.le(directory,12,4)
+    check(OTA.le(directory,0,2)==0,"public SDK first entry is flash")
+    var synthetic=Array(logical[off..<off+len])
+    synthetic += [UInt8](repeating:255,count:1048576-synthetic.count)
+    var area=TankGBackup.sfc(synthetic[0x4000...],key:0x980f)
+    let appSize=OTA.le(area,40,4),areaSize=OTA.le(area,8,4)
+    let sdkMark=Array("SDK-Galaxia_900".utf8)+[0]
+    let replacement=Array("Galaxia_002".utf8)+[UInt8](repeating:0,count:sdkMark.count-11)
+    var found=0
+    for i in 0x120..<(0x120+appSize-sdkMark.count+1) where area[i]==sdkMark[0] {
+        if Array(area[i..<i+sdkMark.count])==sdkMark {
+            area.replaceSubrange(i..<i+sdkMark.count,with:replacement);found+=1
+        }
+    }
+    check(found>0,"synthetic stock identity substituted")
+    func gxCRC(_ at:Int,_ range:Range<Int>) {
+        let c=FirmwarePackage.crc(Array(area[range]))
+        area[at]=UInt8(truncatingIfNeeded:c);area[at+1]=UInt8(truncatingIfNeeded:c>>8)
+    }
+    gxCRC(34,0x120..<0x120+appSize);gxCRC(32,34..<64)
+    gxCRC(2,32..<areaSize);gxCRC(0,2..<32)
+    synthetic.replaceSubrange(0x4000..<synthetic.count,with:TankGBackup.sfc(area[...],key:0x980f))
+    let source=Data(synthetic)
+    try GalaxiaBackupEvidence.validateStock(source,identity:"Galaxia_002",hash:ROMBackup.sha256)
+    reject("wrong original model"){try GalaxiaBackupEvidence.validateStock(source,identity:"ELEMENTAL PRO_002",hash:ROMBackup.sha256)}
+    let fixture=FlashFixture();fixture.vendor="WL82";fixture.reportedFlashID=0x856014;fixture.image=source
+    var c=TankGBackup.crcStep(TankGBackup.crcStep(0xffff,0xff),0xff)
+    c=TankGBackup.crcStep(c,0xc3);fixture.keyReply[5]=0x0f ^ UInt8(truncatingIfNeeded:c)
+    c=TankGBackup.crcStep(c,0xcf);fixture.keyReply[4]=0x98 ^ UInt8(truncatingIfNeeded:c)
+    let r=ROMReader(fixture)
+    let id=try r.start(Array(repeating:1,count:ROMBackup.readerSize),verify:{_ in},stereo:true)
+    let gxFolder=folder.appendingPathComponent("gx-full")
+    try FileManager.default.createDirectory(at:gxFolder,withIntermediateDirectories:false)
+    let args=try StereoBackupArguments(["--gx-dump","--output",gxFolder.path,"--identity","Galaxia_002","--location","1","--serial-sha256",String(repeating:"a",count:64)])
+    try StereoNativeBackup.capture(r,flashID:id,args:args)
+    let verified=try GalaxiaBackupEvidence.verify(gxFolder,hash:ROMBackup.sha256)
+    check(verified.identity=="Galaxia_002" && verified.nativeManifest != nil && fixture.reads==4096,"stereo dual pass and manifest validated")
+    check(try Data(contentsOf:gxFolder.appendingPathComponent("flash_full_1MiB.bin"))==source,"stereo raw export exact")
+    try Data(repeating:0,count:1048576).write(to:gxFolder.appendingPathComponent("flash-2.bin"))
+    reject("stereo capture tampering"){_=try GalaxiaBackupEvidence.verify(gxFolder,hash:ROMBackup.sha256)}
+    let wrong=FlashFixture();wrong.vendor="WL83"
+    reject("wrong ROM inquiry"){_=try ROMReader(wrong).start(Array(repeating:1,count:ROMBackup.readerSize),verify:{_ in},stereo:true)}
+    check(wrong.commands.count==1 && wrong.reads==0,"wrong ROM never gets RAM loader")
+    print("PASS: synthetic stereo native full dual read, export, CRC and tamper rejection.")
+}

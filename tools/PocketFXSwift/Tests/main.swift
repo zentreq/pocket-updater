@@ -28,6 +28,9 @@ let done=try OTA.response(req(OTA.loaderEnd,8),image:img,finish:OTA.loaderEnd)!;
 reject { _=try OTA.response(req(OTA.flashEnd,8),image:img,finish:OTA.loaderEnd) };reject { _=try OTA.response(req(img.count-1,2),image:img,finish:OTA.loaderEnd) };reject { _=try OTA.response(req(0,513),image:img,finish:OTA.loaderEnd) }
 final class FakeTransport: DeviceTransport {
     var id="URM Tour FX_007", arms=0, replies=0
+    var gxLocation:UInt32?=nil
+    var gxNextLocation:UInt32?=nil
+    func galaxiaUSBLocation()throws->UInt32? {gxLocation}
     var nextLoader="ota-URM Tour FX_007", nextProduct="Pocket AMP_105"
     let port=DevicePort(source:1,destination:2,name:"USB Composite Device")
     func ports()->[DevicePort]{[port]}
@@ -42,7 +45,7 @@ final class FakeLink: DeviceLink {
         guard let m=OTA.parse(b) else{throw FXError("bad fake message")}
         if m.command==OTA.identity{q.append(OTAFrame(command:OTA.identity,payload:Array(t.id.utf8)+[0]));return}
         t.replies+=1;let a=OTA.le(m.payload,1,4)
-        if a==OTA.loaderEnd{t.id=t.nextLoader};if a==OTA.flashEnd{t.id=t.nextProduct}
+        if a==OTA.loaderEnd{t.id=t.nextLoader;if let l=t.gxNextLocation{t.gxLocation=l}};if a==OTA.flashEnd{t.id=t.nextProduct}
     }
 }
 let fake=FakeTransport(), updater=Updater(fake,log:{_ in},progress:{_,_ in});let d=try updater.detect(fake.port);check(d.identity=="URM Tour FX_007","detect fake")
@@ -657,3 +660,101 @@ reject{_=try TankProRead.capture(pro,proDevice,full:false,preserve:{_,_ in},prog
 pro.corruptEcho=false;pro.id="TANK-Gv2_099"
 reject{_=try TankProRead.capture(pro,proDevice,full:false,preserve:{_,_ in},progress:{_,_ in})}
 print("PASS: Tank Pro exact identities, bounded 1 KiB reads, quick/full dual-pass backups, diagnostic retention, stock hash pins and no write admission.")
+
+
+// Galaxia/Elemental Pro must use the live model response, never the USB
+// descriptor, FM-1 name, a prefix of a serial, or a stale loader identity.
+for id in ["Galaxia_002","Galaxia_004","ELEMENTAL PRO_001","ELEMENTAL PRO_004","SDK-Galaxia_900"] {
+    check(OTA.galaxiaNormal(id) && !OTA.fm1(id) && !OTA.allowed(id),"isolated stereo-pedal identity "+id)
+}
+for id in ["FM-1_015","USB Composite Device","Galaxia","Galaxia_999","ota-SDK-Galaxia_900","ota-(unnamed)_0","ELEMENTAL PRO_004x"] {
+    check(!OTA.galaxiaNormal(id),"unqualified identity "+id)
+}
+check(OTA.galaxiaLoader("ota-SDK-Galaxia_900",product:"SDK-Galaxia_900"),"SDK loader identity")
+check(!OTA.galaxiaLoader("ota-FM-1_900",product:"SDK-Galaxia_900"),"FM1 loader denied")
+check(!OTA.galaxiaLoader("ota-(unnamed)_0",product:"SDK-Galaxia_900"),"blank SDK loader denied")
+check(OTA.galaxiaLoader("ota-(unnamed)_0",product:"Galaxia_004"),"vendor blank loader only in bound handoff")
+check(!OTA.galaxiaLoader("ota-ELEMENTAL PRO_004",product:"Galaxia_004"),"foreign vendor loader denied")
+let gxFake=FirmwarePackage(product:"SDK-Galaxia_900",image:img,sha:"de31580dad0dd51557cd2ef06fe322db33d6e898bdf32f07aede52b9a7c3f4b9",loaderHash:FirmwarePackage.galaxiaSDKLoader)
+check(!gxFake.trusted && !gxFake.permits("Galaxia_004"),"unparsed SDK metadata denied")
+reject{_=try gxFake.approvingCustom(expectedSHA:gxFake.sha)}
+// Synthetic package fixtures use injected hashes solely to exercise the
+// stock shape and conversion policy without distributing vendor firmware.
+func gxStockFixture(_ identity:String)throws->FirmwarePackage {
+    let g=identity=="Galaxia_004"
+    let rawSize=g ? 294900 : 376820
+    let flash=[UInt8](repeating:0x55,count:g ? 0x42000 : 0x56000)
+    let loader=[UInt8](repeating:0x39,count:19958)
+    let off=1024, next=1024+flash.count+loader.count
+    var table=entry(0,off,flash)+entry(100,off+flash.count,loader)
+    for i in 0..<5 {table += entry(101+i,next+i,[UInt8(i)])}
+    var head=[UInt8](repeating:0,count:64)
+    put(&head,2,2,FirmwarePackage.crc(table));put(&head,4,4,rawSize-20);put(&head,8,2,7)
+    head.replaceSubrange(16..<22,with:"AC791N".utf8)
+    put(&head,0,2,FirmwarePackage.crc(Array(head.dropFirst(2))))
+    var logical=FirmwarePackage.decode(head)+table
+    logical += [UInt8](repeating:0,count:off-logical.count)
+    logical += flash;logical += loader;logical += [0,1,2,3,4]
+    logical += [UInt8](repeating:0,count:rawSize-20-logical.count)
+    var wire=[UInt8]()
+    for i in 0..<20 {wire += logical[i*47..<i*47+47];wire.append(125)}
+    wire += logical.dropFirst(940)
+    let pin=FirmwarePackage.galaxiaStockPins.first(where:{$0.value==identity})!.key
+    return try FirmwarePackage.parse(wire,sha256:{ $0.count==rawSize ? pin : FirmwarePackage.galaxiaStockLoader })
+}
+let gxDigest=String(repeating:"a",count:64)
+let gxManifest=StereoPedalManifest(schema:1,kind:"pocketfx-stereo-original",original_identity:"Galaxia_004",flash_size:1048576,sha256:gxDigest,files:["flash-1.bin","flash-2.bin"],reads_match:true,flash_id:"856014",chip_key:"980f",loader_git_blob:GalaxiaBackupEvidence.loaderBlob,usb_serial_sha256:gxDigest,usb_location:1)
+try GalaxiaBackupEvidence.validateManifest(gxManifest)
+let gxExternal=GalaxiaBackupEvidence(url:URL(fileURLWithPath:"/tmp/owned.bin"),identity:"Galaxia_004",sha256:gxDigest,byteCount:1048576)
+var gxNative=gxExternal;gxNative.nativeManifest=gxManifest
+let gxOriginal=try gxStockFixture("Galaxia_004"),gxOpposite=try gxStockFixture("ELEMENTAL PRO_004")
+check(gxOriginal.galaxiaPinned && gxOpposite.galaxiaPinned,"both synthetic stock package shapes")
+check(!gxOpposite.permits("Galaxia_004"),"direct opposite-stock OTA blocked")
+check(gxNative.permits(gxOriginal,device:"SDK-Galaxia_900"),"same-model original restore via SDK")
+check(gxNative.needsCrossflashConsent(gxOpposite,device:"SDK-Galaxia_900"),"opposite target requires consent")
+check(!gxNative.permits(gxOpposite,device:"SDK-Galaxia_900") && gxNative.permits(gxOpposite,device:"SDK-Galaxia_900",crossflash:true),"native backup plus explicit crossflash consent")
+check(!gxExternal.permits(gxOpposite,device:"SDK-Galaxia_900",crossflash:true),"external backup alone cannot crossflash")
+let gxArgs=["--gx-dump","--output","/tmp/gx","--identity","Galaxia_004","--location","1","--serial-sha256",gxDigest]
+try BackupRunner.validateAdministratorArguments(gxArgs)
+_ = try StereoBackupArguments(gxArgs)
+var gxBadArgs=gxArgs;gxBadArgs[4]="FM-1_015"
+reject{try BackupRunner.validateAdministratorArguments(gxBadArgs)}
+gxBadArgs=gxArgs;gxBadArgs[6]="0"
+reject{_=try StereoBackupArguments(gxBadArgs)}
+gxBadArgs=gxArgs;gxBadArgs[8]="short"
+reject{_=try StereoBackupArguments(gxBadArgs)}
+print("PASS: stereo native backup manifest, admin argument gates and synthetic two-hop crossflash policy.")
+if let paths=ProcessInfo.processInfo.environment["POCKET_GALAXIA_FIXTURES"] {
+    func gxHash(_ bytes:[UInt8])->String {
+        let path=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try! Data(bytes).write(to:path);defer{try? FileManager.default.removeItem(at:path)}
+        let proc=Process(),pipe=Pipe()
+        proc.executableURL=URL(fileURLWithPath:"/usr/bin/shasum");proc.arguments=["-a","256",path.path]
+        proc.standardOutput=pipe;try! proc.run()
+        let out=pipe.fileHandleForReading.readDataToEndOfFile();proc.waitUntilExit()
+        precondition(proc.terminationStatus==0)
+        return String(data:out,encoding:.utf8)!.split(separator:" ").first.map(String.init)!
+    }
+    for path in paths.split(separator:":") {
+        let raw=Array(try Data(contentsOf:URL(fileURLWithPath:String(path))))
+        let p=try FirmwarePackage.parse(raw,sha256:gxHash)
+        check(p.galaxiaPinned && p.trusted && p.isGalaxia && p.product=="SDK-Galaxia_900","actual SDK release package")
+        check(p.permits("Galaxia_004") && p.permits("ELEMENTAL PRO_004") && p.permits(p.product),"both stereo pedals and SDK reflash")
+        check(!p.permits("FM-1_015") && !p.permits("ota-SDK-Galaxia_900") && !p.permits("Pocket AMP_105"),"foreign family and blind resume rejected")
+        let b=GalaxiaBackupEvidence(url:URL(fileURLWithPath:"/tmp/owned.bin"),identity:"Galaxia_004",sha256:"test",byteCount:1048576)
+        check(b.permits(p,device:"Galaxia_004") && !b.permits(p,device:"ELEMENTAL PRO_004"),"backup model requires same stock model")
+        var corrupt=raw;corrupt[corrupt.count-1]^=1
+        reject{_=try FirmwarePackage.parse(corrupt,sha256:gxHash)}
+        let t=FakeTransport();t.id="ELEMENTAL PRO_004";t.nextLoader="ota-SDK-Galaxia_900";t.nextProduct=p.product
+        let up=Updater(t,log:{_ in},progress:{_,_ in})
+        let d=try up.detect(t.port)
+        reject{_=try up.update(p,d)};check(t.arms==0,"missing USB binding cannot arm")
+        t.gxLocation=9
+        reject{_=try up.update(p,d,requiredGalaxiaLocation:10)};check(t.arms==0,"preverified USB location cannot change")
+        check(gxNative.permits(p,device:"ELEMENTAL PRO_004",crossflash:true) && !gxNative.permits(p,device:"ELEMENTAL PRO_004"),"crossed stock can return to SDK only with original evidence and consent")
+        check(try up.update(p,d)==p.product && t.arms==2,"two-phase SDK transfer with physical USB location")
+        t.id="Galaxia_004";t.arms=0;t.gxLocation=9;t.gxNextLocation=10
+        reject{_=try up.update(p,up.detect(t.port))};check(t.arms==1,"different USB location prevents second arm")
+    }
+    print("PASS: authentic upstream GalaxiaSDK FWSCs, model gates and simulated location-bound OTA.")
+}
