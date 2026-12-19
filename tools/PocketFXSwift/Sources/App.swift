@@ -39,6 +39,26 @@ final class Model: ObservableObject {
     @Published var confirm = false
     @Published var backup: BackupEvidence?
     @Published var galaxiaBackup:GalaxiaBackupEvidence?
+    private var stereoSession:(backupSHA:String, location:UInt32)?
+    private var stereoCrossflashAuthorization:String?
+    var canBackUpStereo:Bool {
+        guard let d=detected else{return false}
+        return !busy && OTA.galaxiaStock(d.identity) && ports==[d.port]
+    }
+    private func stereoNormalUSB(_ identity:String)throws->JieliUSBDevice {
+        let all=try JieliUSBInventory.snapshot()
+        guard let policy=JieliROMRoute.profile(identity),let location=policy.preflight(all),
+              let device=all.first(where:{$0.location==location && policy.normal.contains($0.id)}) else {
+            throw FXError("Connect exactly one identified stereo pedal directly to USB.")
+        }
+        return device
+    }
+    private func stereoSerialHash(_ usb:JieliUSBDevice)throws->String {
+        guard let serial=usb.serial?.trimmingCharacters(in:.whitespacesAndNewlines),!serial.isEmpty,serial.utf8.count<=128 else{
+            throw FXError("Normal-mode USB serial unavailable. Native backup or conversion not authorized.")
+        }
+        return backupHash(Data(serial.uppercased().utf8))
+    }
     @Published var fm1Recovery: FM1Recovery?
     @Published var fm1Backup: FM1BackupEvidence?
     var canBackUpFM1:Bool { guard let d=detected else {return false};return !busy && OTA.fm1Normal(d.identity) && ports == [d.port] && ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 14 }
@@ -94,10 +114,16 @@ final class Model: ObservableObject {
         if OTA.family(d.identity) == "TANK PRO" { return "Tank Pro firmware writes are not qualified. Use its read-only backup and stock file verification tools." }
         guard let p = package else { return hasFirmwareInput ? "Verify the firmware's expected SHA-256 before installing." : "Choose firmware or load a GitHub release." }
         guard p.trusted else { return "Firmware is not approved. Reopen it and verify its checksum." }
+        if p.isGalaxia,OTA.galaxiaStock(d.identity),OTA.galaxiaStock(p.product) {
+            return "Use M-UPGRADE for routine stock updates. For conversion, first install the reviewed GalaxiaSDK bridge."
+        }
         guard p.permits(d.identity) else { return "This firmware cannot be installed from the detected identity." }
         if p.isGalaxia {
-            guard let b=galaxiaBackup,b.permits(p,device:d.identity) else {
-                return "Select this pedal's verified original V04 1 MiB backup. The two stock models cannot be cross-flashed."
+            guard let b=galaxiaBackup,b.permits(p,device:d.identity,crossflash:true) else {
+                return "Preserve the original 1 MiB flash first. Crossflash requires a verified native backup."
+            }
+            if b.nativeManifest != nil,OTA.galaxiaSDK(d.identity),stereoSession?.backupSHA != b.sha256 {
+                return "The current SDK instance is not bound to this backup in this app session. For safety use the upstream same-unit recovery procedure."
             }
             return nil
         }
@@ -296,11 +322,11 @@ final class Model: ObservableObject {
     }
     func chooseGalaxiaBackup() {
         guard !busy else{return}
-        let panel=NSOpenPanel();panel.title="Choose Original Galaxia / Elemental Pro V04 1 MiB Backup"
-        panel.message="Select the private raw .bin file from gx_flash.py backup on this physical pedal."
-        panel.canChooseDirectories=false;panel.allowsMultipleSelection=false
+        let panel=NSOpenPanel();panel.title="Choose Original Stereo Pedal Backup"
+        panel.message="Select the native backup folder (preferred) or original V04 .bin from gx_flash.py backup."
+        panel.canChooseDirectories=true;panel.canChooseFiles=true;panel.allowsMultipleSelection=false
         guard panel.runModal() == .OK,let url=panel.url else{return}
-        galaxiaBackup=nil;busy=true;status="Verifying stereo-pedal original backup…"
+        galaxiaBackup=nil;stereoSession=nil;stereoCrossflashAuthorization=nil;busy=true;status="Verifying stereo-pedal original backup…"
         work.async{
             do {
                 let b=try GalaxiaBackupEvidence.verify(url,hash:self.backupHash)
@@ -310,6 +336,86 @@ final class Model: ObservableObject {
                 }
             } catch {DispatchQueue.main.async{self.fail(error)}}
         }
+    }
+    func requestStereoBackup() {
+        guard canBackUpStereo,let d=detected,let route=JieliROMRoute.profile(d.identity) else{return}
+        let alert=NSAlert();alert.messageText="Preserve original "+d.identity+"?"
+        alert.informativeText="Connect only this physical pedal. The reader enters WL82 ROM at the original USB location, uploads the reviewed RAM reader, checks chip key and flash ID, and captures all 1 MiB twice. It sends no flash erase/write command. The raw images and private manifest stay in your chosen folder. Ignore disk-initialization prompts. Power-cycle only after capture stops."
+        alert.addButton(withTitle:"Back Up Original Flash");alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn,canBackUpStereo,detected==d else{return}
+        let panel=NSSavePanel();panel.title="Save Original Stereo Pedal Backup";panel.prompt="Back Up"
+        panel.directoryURL=FileManager.default.homeDirectoryForCurrentUser
+        let date=DateFormatter();date.dateFormat="yyyyMMdd-HHmmss"
+        panel.nameFieldStringValue=d.identity.replacingOccurrences(of:" ",with:"-")+"-original-"+date.string(from:Date())
+        guard panel.runModal() == .OK,let folder=panel.url,canBackUpStereo,detected==d else{return}
+        do {
+            guard !FileManager.default.fileExists(atPath:folder.path) else{throw FXError("Choose a new private backup folder.")}
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        }catch{fail(error);return}
+        busy=true;fraction=nil;AppDelegate.updating=true;status="Checking original stereo pedal…"
+        work.async{
+            var assertion:IOPMAssertionID=0
+            let result=IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep as CFString,IOPMAssertionLevel(kIOPMAssertionLevelOn),"Pocket Updater stereo backup" as CFString,&assertion)
+            guard result==kIOReturnSuccess else{DispatchQueue.main.async{self.fail(FXError("Could not prevent sleep; backup not started."))};return}
+            defer{IOPMAssertionRelease(assertion)}
+            var inROM=false
+            do {
+                guard let t=self.transport,t.ports()==[d.port] else{throw FXError("Connect only the identified stereo pedal.")}
+                let runner=try BackupRunner(),usb=try self.stereoNormalUSB(d.identity)
+                let serialSHA=try self.stereoSerialHash(usb)
+                let suffix=["--output",folder.path,"--identity",d.identity,"--location",String(usb.location),"--serial-sha256",serialSHA]
+                try runner.run(["--preflight"],nativeUSB:true)
+                try runner.run(["--gx-check-output"]+suffix,administrator:true)
+                do {
+                    let l=try t.open(d.port);defer{l.close()}
+                    guard try self.updater(t).identity(l)==d.identity,t.ports()==[d.port],
+                          try self.stereoNormalUSB(d.identity)==usb else{throw FXError("Stereo-pedal identity or USB descriptor changed.")}
+                    inROM=true;try l.send(JieliROMRoute.softKey)
+                }
+                let deadline=ProcessInfo.processInfo.systemUptime+20
+                var observed=false
+                while ProcessInfo.processInfo.systemUptime<deadline {
+                    let state=route.inspect(try JieliUSBInventory.snapshot(),at:usb.location,midiCount:t.ports().count)
+                    if state == .conflict{throw FXError("Unexpected USB ROM transition; no capture started.")}
+                    if state == .arrived{observed=true;break}
+                    Thread.sleep(forTimeInterval:0.25)
+                }
+                guard observed else{throw FXError("Expected WL82 ROM did not appear at the original USB location.")}
+                DispatchQueue.main.async{self.detected=nil;self.status="Authorize read-only stereo-pedal ROM backup…"}
+                try runner.run(["--gx-dump"]+suffix,administrator:true){o in
+                    if o["event"] as? String=="progress" {
+                        let f=o["fraction"] as? Double,message=o["message"] as? String ?? "Reading stereo pedal…"
+                        DispatchQueue.main.async{self.fraction=f;self.status=message}
+                    }
+                }
+                let b=try GalaxiaBackupEvidence.verify(folder,hash:self.backupHash)
+                guard b.identity==d.identity,b.nativeManifest?.usb_serial_sha256==serialSHA else{throw FXError("Native original-backup identity mismatch.")}
+                DispatchQueue.main.async{
+                    self.galaxiaBackup=b;self.stereoSession=nil;self.busy=false;self.fraction=1;AppDelegate.updating=false
+                    self.status="Original 1 MiB captured twice and verified. Keep a second private copy. Power-cycle and scan again."
+                    self.append("Stereo-pedal native backup verified: "+b.identity+" · SHA-256 "+b.sha256)
+                    NSWorkspace.shared.open(folder)
+                }
+            }catch{
+                let entered=inROM
+                DispatchQueue.main.async{
+                    self.fail(error);if entered{self.detected=nil;self.append("Capture stopped; raw/partial files retained. Power-cycle only after the helper has stopped.")}
+                }
+            }
+        }
+    }
+    func requestFirmwareUpdate() {
+        guard canUpdate,let d=detected,let p=package else{return}
+        stereoCrossflashAuthorization=nil
+        if p.isGalaxia,let b=galaxiaBackup,b.needsCrossflashConsent(p,device:d.identity) {
+            let alert=NSAlert();alert.messageText="Experimental stereo-pedal conversion?"
+            alert.informativeText="Original backup: "+b.identity+". Running firmware: "+d.identity+". Target: "+p.product+". You are converting this physical pedal, not performing an ordinary stock update. Stock firmware may interpret settings differently. Keep the original raw backup private, lower audio output and leave USB/power connected. The SDK bridge and exact stock image do not prove this conversion on your unit. Raw restoration still uses the upstream ROM tool."
+            let f=NSTextField(frame:NSRect(x:0,y:0,width:240,height:24));f.placeholderString="Type CROSSFLASH"
+            alert.accessoryView=f;alert.addButton(withTitle:"Continue");alert.addButton(withTitle:"Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn,f.stringValue=="CROSSFLASH",canUpdate,detected==d,package?.sha==p.sha,galaxiaBackup==b else{return}
+            stereoCrossflashAuthorization=p.sha
+        }
+        confirm=true
     }
     func chooseFM1Recovery() {
         guard !busy else {return}
@@ -1052,7 +1158,10 @@ final class Model: ObservableObject {
     }
     func update() {
         guard canUpdate,let d=detected,let p=package else { return }
-        let evidence=backup, fmRecovery=fm1Recovery, gxBackup=galaxiaBackup
+        let evidence=backup, fmRecovery=fm1Recovery, gxBackup=galaxiaBackup, gxSession=stereoSession
+        let crossConsent=stereoCrossflashAuthorization==p.sha
+        stereoCrossflashAuthorization=nil
+        if p.isGalaxia,let b=gxBackup,b.needsCrossflashConsent(p,device:d.identity),!crossConsent {return}
         if !p.isFM1,!p.isGalaxia,let evidence=evidence {
             UserDefaults.standard.set(evidence.directory.path,forKey:"RecoveryBackupPath")
             UserDefaults.standard.set(evidence.sha256,forKey:"RecoveryBackupSHA")
@@ -1064,10 +1173,22 @@ final class Model: ObservableObject {
             guard result == kIOReturnSuccess else { DispatchQueue.main.async { self.fail(FXError("Could not prevent system sleep; update not started.")) }; return }
             defer { IOPMAssertionRelease(assertion) }
             do {
+                var gxLocation:UInt32?=nil
                 if p.isGalaxia {
-                    guard let b=gxBackup,b.permits(p,device:d.identity),
+                    guard let b=gxBackup,b.permits(p,device:d.identity,crossflash:crossConsent),
                           try GalaxiaBackupEvidence.verify(b.url,hash:self.backupHash)==b else {
                         throw FXError("Stereo pedal backup changed or is incompatible.")
+                    }
+                    let usb=try self.stereoNormalUSB(d.identity)
+                    gxLocation=usb.location
+                    if let m=b.nativeManifest {
+                        if OTA.galaxiaStock(d.identity) {
+                            guard try self.stereoSerialHash(usb)==m.usb_serial_sha256 else{throw FXError("Stock USB serial differs from the original native backup. Select the corresponding physical pedal's backup.")}
+                        }else{
+                            guard let session=gxSession,session.backupSHA==b.sha256,session.location==usb.location else{
+                                throw FXError("SDK bridge is not bound to this original backup at this USB location.")
+                            }
+                        }
                     }
                     DispatchQueue.main.async {self.append("Original "+b.identity+" backup rechecked; same-unit ownership explicitly confirmed.")}
                 } else if p.isFM1 {
@@ -1087,9 +1208,14 @@ final class Model: ObservableObject {
                 }
                 }
                 guard let t=self.transport else { throw FXError("No MIDI transport.") }
-                let id=try self.updater(t).update(p,d)
-                DispatchQueue.main.async { self.busy=false;self.flashing=false;AppDelegate.updating=false;self.detected=nil;self.status="Restart identity verified: \(id). Scan to reconnect.";self.fraction=1 }
-            } catch { DispatchQueue.main.async { self.detected=nil; self.fail(error);self.append("Keep the device powered. Re-scan before any further update attempt.") } }
+                let id=try self.updater(t).update(p,d,requiredGalaxiaLocation:gxLocation)
+                DispatchQueue.main.async {
+                    if p.isGalaxia {
+                        if OTA.galaxiaSDK(id),let b=gxBackup,b.nativeManifest != nil,let loc=gxLocation {self.stereoSession=(b.sha256,loc)}
+                        else {self.stereoSession=nil}
+                    }
+                    self.busy=false;self.flashing=false;AppDelegate.updating=false;self.detected=nil;self.status="Restart identity verified: \(id). Scan to reconnect.";self.fraction=1 }
+            } catch { DispatchQueue.main.async { self.detected=nil; if p.isGalaxia {self.stereoSession=nil}; self.fail(error);self.append("Keep the device powered. Re-scan before any further update attempt.") } }
         }
     }
     private func fail(_ error: Error) { busy=false;flashing=false;backupConfirmed=false;AppDelegate.updating=false;fraction=nil;status=error.localizedDescription;append("Error: \(status)") }
@@ -1327,11 +1453,7 @@ struct ContentView: View {
             Card(title:"Before updating",symbol:"exclamationmark.triangle") {
                 let recoveryKind = UpdateRecoveryKind.choose(identity:model.detected?.identity,packageIsFM1:model.package?.isFM1)
                 if model.detected.map({OTA.galaxiaNormal($0.identity)}) == true || model.package?.isGalaxia == true {
-                    Text("Original same-unit V04 backup required. Use GalaxiaSDK gx_flash.py backup first (dual-read capture); import its 1 MiB .bin here. SDK and stock V04 OTA are experimental. A stock FWSC alone is not a raw backup.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
-                    if let b=model.galaxiaBackup {ValueRow(key:"Verified original backup",value:b.identity+" · 1 MiB")}
-                    Button("Choose Original Stereo Pedal Backup…"){model.chooseGalaxiaBackup()}.disabled(model.busy)
-                    Link("GalaxiaSDK backup and recovery instructions",destination:URL(string:"https://github.com/dhilowitz/GalaxiaSDK/blob/60820d5780ee0cca42fa96f3a22906d60decc53b/docs/INSTALL.md")!)
-                    Link("SDK Reverb / Multi-FX packages",destination:URL(string:"https://dhilowitz.github.io/GalaxiaSDK/")!)
+                    stereoControls
                 } else if recoveryKind == .fm1 {
                     if let r=model.fm1Recovery {ValueRow(key:"FM-1 recovery file",value:r.url.lastPathComponent)}
                     Button("Choose FM-1 Recovery FWSC…") {model.chooseFM1Recovery()}.disabled(model.busy)
@@ -1358,9 +1480,26 @@ struct ContentView: View {
                 if model.package?.pendelRollback == true {
                     Text("Rollback uses your existing compatible same-unit recovery backup. Only resume your own interrupted update. This restores the Pendel app, not the original Fame raw flash.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
-                HStack { Button(model.package?.pendelRollback == true ? "Restore Pendel 1.1.0" : (model.detected?.identity.hasPrefix("ota-")==true ? "Resume Update":"Flash Firmware")) { model.confirm=true }.buttonStyle(.borderedProminent).tint(Color(nsColor:.labelColor)).disabled(!model.canUpdate);Spacer() }
+                HStack { Button(model.package?.pendelRollback == true ? "Restore Pendel 1.1.0" : (model.detected?.identity.hasPrefix("ota-")==true ? "Resume Update":"Flash Firmware")) { model.requestFirmwareUpdate() }.buttonStyle(.borderedProminent).tint(Color(nsColor:.labelColor)).disabled(!model.canUpdate);Spacer() }
             }
         }
+    }
+    private var stereoControls:some View {
+        VStack(alignment:.leading,spacing:10) {
+            Text("Preserve both physical pedals before converting either. Stock → reviewed SDK bridge → opposite official V04 FWSC. Routine stock updates belong in M-UPGRADE.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+            if let b=model.galaxiaBackup {
+                ValueRow(key:"Original backup",value:b.identity+" · 1 MiB")
+                ValueRow(key:"Capture",value:b.nativeManifest != nil ? "Native dual-read · serial associated" : "External V04 raw image")
+                Button("Show Original Backup in Finder"){NSWorkspace.shared.activateFileViewerSelecting([b.url])}
+            }
+            Button("Back Up Original Stereo Pedal…"){model.requestStereoBackup()}.buttonStyle(.borderedProminent).disabled(!model.canBackUpStereo)
+            Button("Choose Original Stereo Pedal Backup…"){model.chooseGalaxiaBackup()}.disabled(model.busy)
+            Link("SDK bridge packages",destination:URL(string:"https://dhilowitz.github.io/GalaxiaSDK/")!)
+            Link("Upstream raw backup restoration",destination:URL(string:"https://github.com/dhilowitz/GalaxiaSDK/blob/60820d5780ee0cca42fa96f3a22906d60decc53b/docs/INSTALL.md")!)
+        }
+    }
+    private var stereoCard:some View {
+        Card(title:"Stereo pedal platform",symbol:"externaldrive"){stereoControls}
     }
     private var originalBackup: some View {
         VStack(alignment:.leading,spacing:18) {
@@ -1369,6 +1508,7 @@ struct ContentView: View {
             Button("Verify Existing Backup…") {model.verifyBackup()}.disabled(model.busy)
         }
 
+        if model.detected.map({OTA.galaxiaStock($0.identity) || OTA.galaxiaSDK($0.identity)}) == true || model.galaxiaBackup != nil {stereoCard}
         if model.detected == nil || model.detected.map({OTA.family($0.identity) == "TANK PRO"}) == true || model.tankProBackupFolder != nil || model.tankProPhysicalFolder != nil {
             tankProCard
         }

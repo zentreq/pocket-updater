@@ -5,6 +5,27 @@ import Darwin
 var outputFolder: URL?
 do {
     let jobArgs=Array(CommandLine.arguments.dropFirst())
+    if jobArgs.first=="--gx-check-output" {
+        guard geteuid()==0 else{throw FXError("Stereo-pedal destination check requires administrator access.")}
+        let args=try StereoBackupArguments(jobArgs)
+        try ROMFiles.checkDestination(args.output)
+        ROMBackup.emit("ready",["destination_checked":true]);ROMBackup.emit("helper_exit",["status":0]);exit(0)
+    }
+    if jobArgs.first=="--gx-dump" {
+        guard geteuid()==0 else{throw FXError("Stereo-pedal ROM backup requires administrator access.")}
+        let args=try StereoBackupArguments(jobArgs)
+        _=try ROMFiles.validate(args.output);outputFolder=args.output
+        let resources=URL(fileURLWithPath:CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/Backup")
+        let loader=Array(try Data(contentsOf:resources.appendingPathComponent("wl82loader.bin")))
+        try ROMBackup.verifyReader(loader)
+        do {
+            let connection=try NativeUSB.open(expectedLocation:args.location);defer{connection.close()}
+            let reader=ROMReader(ROMBulk(connection))
+            let id=try reader.start(loader,stereo:true)
+            try StereoNativeBackup.capture(reader,flashID:id,args:args)
+        }
+        ROMBackup.emit("helper_exit",["status":0]);exit(0)
+    }
     if ["--tank-install","--tank-restore","--tank-test-stock"].contains(jobArgs.first ?? "") {
         guard geteuid()==0 else{throw FXError("Tank application operation requires administrator authorization.")}
         let job=try TankInstallArguments(jobArgs)
@@ -89,4 +110,5 @@ do {
     ROMBackup.emit("diagnostic",["details":details])
     ROMBackup.emit("error",["message":error.localizedDescription]); ROMBackup.emit("helper_exit",["status":1]); exit(1)
 }
+
 

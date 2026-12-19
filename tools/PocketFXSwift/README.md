@@ -1,6 +1,6 @@
-# 0.3.49 — Galaxia / Elemental Pro (build 61)
+# 0.3.50 — Galaxia / Elemental Pro (build 62)
 
-Recognize the two stock models from their live SINCO MIDI identity despite shared USB VID/PID/name; separate GalaxiaSDK and official V04 FWSC admission, location-bound two-stage OTA, dual-read upstream raw backup import (known stock V04 app only), guarded WL82 entry. No native stereo-pedal raw read/write, blind loader resume or cross-model stock transfer. Real public Reverb and Multi-FX fixtures exercised by CI; stock firmware and physical backups are not distributed. Hardware validation pending.
+Build 60 failed at SwiftUI type checking; build 61 passed all tests and app packaging after splitting ContentView. Native read-only WL82 stereo backup, independent dual 1 MiB read + raw export + manifest, local normal-mode serial digest, two-stage stock → GalaxiaSDK → opposite official V04 crossflash with explicit confirmation and same-session location binding. M-UPGRADE remains the routine stock updater. No native raw flash restore, direct cross-model stock transfer or blind loader resume. Actual public SDK FWSCs and synthetic stock/capture fixtures exercise the gates; no vendor binary or physical serial is published. Physical hardware qualification is pending.
 
 # 0.3.42 — Performance Lab (build 54)
 

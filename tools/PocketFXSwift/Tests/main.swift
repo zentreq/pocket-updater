@@ -678,6 +678,52 @@ check(!OTA.galaxiaLoader("ota-ELEMENTAL PRO_004",product:"Galaxia_004"),"foreign
 let gxFake=FirmwarePackage(product:"SDK-Galaxia_900",image:img,sha:"de31580dad0dd51557cd2ef06fe322db33d6e898bdf32f07aede52b9a7c3f4b9",loaderHash:FirmwarePackage.galaxiaSDKLoader)
 check(!gxFake.trusted && !gxFake.permits("Galaxia_004"),"unparsed SDK metadata denied")
 reject{_=try gxFake.approvingCustom(expectedSHA:gxFake.sha)}
+// Synthetic package fixtures use injected hashes solely to exercise the
+// stock shape and conversion policy without distributing vendor firmware.
+func gxStockFixture(_ identity:String)throws->FirmwarePackage {
+    let g=identity=="Galaxia_004"
+    let rawSize=g ? 294900 : 376820
+    let flash=[UInt8](repeating:0x55,count:g ? 0x42000 : 0x56000)
+    let loader=[UInt8](repeating:0x39,count:19958)
+    let off=1024, next=1024+flash.count+loader.count
+    var table=entry(0,off,flash)+entry(100,off+flash.count,loader)
+    for i in 0..<5 {table += entry(101+i,next+i,[UInt8(i)])}
+    var head=[UInt8](repeating:0,count:64)
+    put(&head,2,2,FirmwarePackage.crc(table));put(&head,4,4,rawSize-20);put(&head,8,2,7)
+    head.replaceSubrange(16..<22,with:"AC791N".utf8)
+    put(&head,0,2,FirmwarePackage.crc(Array(head.dropFirst(2))))
+    var logical=FirmwarePackage.decode(head)+table
+    logical += [UInt8](repeating:0,count:off-logical.count)
+    logical += flash;logical += loader;logical += [0,1,2,3,4]
+    logical += [UInt8](repeating:0,count:rawSize-20-logical.count)
+    var wire=[UInt8]()
+    for i in 0..<20 {wire += logical[i*47..<i*47+47];wire.append(125)}
+    wire += logical.dropFirst(940)
+    let pin=FirmwarePackage.galaxiaStockPins.first(where:{$0.value==identity})!.key
+    return try FirmwarePackage.parse(wire,sha256:{ $0.count==rawSize ? pin : FirmwarePackage.galaxiaStockLoader })
+}
+let gxDigest=String(repeating:"a",count:64)
+let gxManifest=StereoPedalManifest(schema:1,kind:"pocketfx-stereo-original",original_identity:"Galaxia_004",flash_size:1048576,sha256:gxDigest,files:["flash-1.bin","flash-2.bin"],reads_match:true,flash_id:"856014",chip_key:"980f",loader_git_blob:GalaxiaBackupEvidence.loaderBlob,usb_serial_sha256:gxDigest,usb_location:1)
+try GalaxiaBackupEvidence.validateManifest(gxManifest)
+let gxExternal=GalaxiaBackupEvidence(url:URL(fileURLWithPath:"/tmp/owned.bin"),identity:"Galaxia_004",sha256:gxDigest,byteCount:1048576)
+var gxNative=gxExternal;gxNative.nativeManifest=gxManifest
+let gxOriginal=try gxStockFixture("Galaxia_004"),gxOpposite=try gxStockFixture("ELEMENTAL PRO_004")
+check(gxOriginal.galaxiaPinned && gxOpposite.galaxiaPinned,"both synthetic stock package shapes")
+check(!gxOpposite.permits("Galaxia_004"),"direct opposite-stock OTA blocked")
+check(gxNative.permits(gxOriginal,device:"SDK-Galaxia_900"),"same-model original restore via SDK")
+check(gxNative.needsCrossflashConsent(gxOpposite,device:"SDK-Galaxia_900"),"opposite target requires consent")
+check(!gxNative.permits(gxOpposite,device:"SDK-Galaxia_900") && gxNative.permits(gxOpposite,device:"SDK-Galaxia_900",crossflash:true),"native backup plus explicit crossflash consent")
+check(!gxExternal.permits(gxOpposite,device:"SDK-Galaxia_900",crossflash:true),"external backup alone cannot crossflash")
+let gxArgs=["--gx-dump","--output","/tmp/gx","--identity","Galaxia_004","--location","1","--serial-sha256",gxDigest]
+try BackupRunner.validateAdministratorArguments(gxArgs)
+_ = try StereoBackupArguments(gxArgs)
+var gxBadArgs=gxArgs;gxBadArgs[4]="FM-1_015"
+reject{try BackupRunner.validateAdministratorArguments(gxBadArgs)}
+gxBadArgs=gxArgs;gxBadArgs[6]="0"
+reject{_=try StereoBackupArguments(gxBadArgs)}
+gxBadArgs=gxArgs;gxBadArgs[8]="short"
+reject{_=try StereoBackupArguments(gxBadArgs)}
+print("PASS: stereo native backup manifest, admin argument gates and synthetic two-hop crossflash policy.")
 if let paths=ProcessInfo.processInfo.environment["POCKET_GALAXIA_FIXTURES"] {
     func gxHash(_ bytes:[UInt8])->String {
         let path=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -704,6 +750,8 @@ if let paths=ProcessInfo.processInfo.environment["POCKET_GALAXIA_FIXTURES"] {
         let d=try up.detect(t.port)
         reject{_=try up.update(p,d)};check(t.arms==0,"missing USB binding cannot arm")
         t.gxLocation=9
+        reject{_=try up.update(p,d,requiredGalaxiaLocation:10)};check(t.arms==0,"preverified USB location cannot change")
+        check(gxNative.permits(p,device:"ELEMENTAL PRO_004",crossflash:true) && !gxNative.permits(p,device:"ELEMENTAL PRO_004"),"crossed stock can return to SDK only with original evidence and consent")
         check(try up.update(p,d)==p.product && t.arms==2,"two-phase SDK transfer with physical USB location")
         t.id="Galaxia_004";t.arms=0;t.gxLocation=9;t.gxNextLocation=10
         reject{_=try up.update(p,up.detect(t.port))};check(t.arms==1,"different USB location prevents second arm")

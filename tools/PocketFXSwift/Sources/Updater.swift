@@ -52,12 +52,12 @@ final class Updater {
         guard let id = try identity(link), !id.isEmpty else { throw FXError("No valid identity response. Check USB and close other MIDI apps.") }
         log("\(port.name): \(id)"); return Detected(port:port,identity:id)
     }
-    func update(_ pkg: FirmwarePackage, _ device: Detected) throws -> String {
+    func update(_ pkg: FirmwarePackage, _ device: Detected, requiredGalaxiaLocation:UInt32?=nil) throws -> String {
         guard pkg.permits(device.identity) else { throw FXError("Unsupported device or firmware, or already updated.") }
         guard transport.ports() == [device.port] else { throw FXError("Disconnect other MIDI hardware and detect the device again.") }
         let location:UInt32?
         if pkg.isGalaxia {
-            guard let l=try transport.galaxiaUSBLocation(),l != 0 else {throw FXError("Connect exactly one reviewed Galaxia/Elemental Pro USB device directly.")}
+            guard let l=try transport.galaxiaUSBLocation(),l != 0, requiredGalaxiaLocation == nil || requiredGalaxiaLocation == l else {throw FXError("Connect exactly one reviewed Galaxia/Elemental Pro USB device at the verified location.")}
             location=l
         } else {location=nil}
         var link = try transport.open(device.port); defer { link.close() }

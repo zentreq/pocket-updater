@@ -323,7 +323,7 @@ struct FirmwarePackage {
     static let galaxiaCfgSHA = "276579954f076886a6a7694f65dc71c034a63a2c204b76749065c0ac7b010d1b"
     // Structural verification of a WL82 JLFS app: no read/write USB operations.
     // The full-file loader pin, not the marker text, authorizes executable code.
-    static func galaxiaApp(_ flash:[UInt8],hash:([UInt8])->String) throws -> (appHash:String,cfgHash:String,end:Int,identity:String?) {
+    static func galaxiaApp(_ flash:[UInt8],hash:([UInt8])->String) throws -> (appHash:String,cfgHash:String,end:Int,identity:String?,stockIdentity:String?) {
         guard flash.count>=0x5000, try flashKey(flash)==0x980f else {throw FXError("Stereo pedal flash key or size mismatch.")}
         let base=0x4000
         var area=[UInt8]();area.reserveCapacity(flash.count-base)
@@ -362,7 +362,10 @@ struct FirmwarePackage {
             let end=start+digits.count
             if (1...8).contains(digits.count),end<app.count,app[end]==0 {ids.insert("SDK-Galaxia_"+String(decoding:digits,as:UTF8.self))}
         }
-        return (hash(app),hash(cfg),base+size,ids.count==1 ? ids.first : nil)
+        let stockIDs=["Galaxia","ELEMENTAL PRO"].flatMap{model in
+            (1...4).map{model+String(format:"_%03d",$0)}
+        }.filter{Data(app).range(of:Data(Array($0.utf8)+[0])) != nil}
+        return (hash(app),hash(cfg),base+size,ids.count==1 ? ids.first : nil,stockIDs.count==1 ? stockIDs.first : nil)
     }
     private static func checkFM1Area(_ flash:[UInt8]) throws {
         let base=0x4000

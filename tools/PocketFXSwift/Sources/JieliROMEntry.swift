@@ -10,6 +10,7 @@ struct JieliUSBID: Hashable {
 struct JieliUSBDevice: Equatable {
     let id: JieliUSBID
     let location: UInt32
+    var serial:String?=nil
 }
 struct JieliROMRoute: Equatable {
     let name: String
