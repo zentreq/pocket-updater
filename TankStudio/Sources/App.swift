@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-enum Section: String,CaseIterable,Identifiable {case device="Connection",rig="Live rig",presets="Presets",recovery="Recovery",images="Firmware images",logs="Activity";var id:String{rawValue}
+enum Section: String,CaseIterable,Identifiable {case device="Connection",rig="Live Rig",presets="Presets",recovery="Recovery",images="Firmware Images",logs="Activity";var id:String{rawValue}
     var icon:String{switch self{case .device:return "cable.connector";case .rig:return "slider.horizontal.3";case .presets:return "music.note.list";case .recovery:return "externaldrive.badge.timemachine";case .images:return "doc.badge.gearshape";case .logs:return "list.bullet.rectangle"}}
 }
 @main struct TankStudioApp:App {
@@ -128,6 +128,10 @@ struct StudioView: View {
             }
             card("Next steps"){
                 Text("For an untouched v040 unit, verify your stock file and RAM loader in Recovery, then make the full NOR backup. For a Lumen device, open Live rig to inspect its current configuration.")
+                if !model.mode.hasPrefix("TANK PRO_") {
+                    Text("Scan and identify a stock Tank Pro to enable preset backup.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Button("Open Recovery"){section = .recovery}
             }
         }
@@ -143,12 +147,14 @@ struct StudioView: View {
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:150),spacing:12)],spacing:12){
                     ForEach(snapshot.slots){slot in
                         VStack(alignment:.leading,spacing:10){
-                            HStack{Text(String(format:"%02d",slot.id+1)).font(.caption.monospacedDigit()).foregroundStyle(.secondary);Spacer();Circle().fill(slot.enabled ? Color.primary:Color.gray).frame(width:8,height:8)}
+                            HStack{Text(String(format:"%02d",slot.id+1)).font(.caption.monospacedDigit()).foregroundStyle(.secondary);Spacer();Text(slot.kind == 0 ? "Empty" : (slot.enabled ? "On" : "Bypassed"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)}
                             Text(slot.name).font(.headline).lineLimit(2)
                             Spacer(minLength:0)
                             HStack{Button("Parameters"){model.readParams(slot)}.disabled(slot.kind==0 || model.busy);Spacer(minLength:2);Button(slot.enabled ? "Bypass":"Enable"){model.bypass(slot)}.disabled(slot.kind==0 || model.busy)}
                                 .controlSize(.small)
-                        }.padding(13).frame(height:104).frame(maxWidth:.infinity,alignment:.leading)
+                        }.padding(13).frame(minHeight:104).frame(maxWidth:.infinity,alignment:.leading)
                             .background(model.selectedSlot==slot.id ? Color.primary.opacity(0.13):Color.secondary.opacity(0.07),in:RoundedRectangle(cornerRadius:10))
                     }
                 }
@@ -158,9 +164,14 @@ struct StudioView: View {
                         ForEach(model.params){p in
                             HStack{
                                 Text(p.label).frame(width:130,alignment:.leading)
-                                Slider(value:Binding(get:{model.parameterValues[p.id] ?? Double(p.value)},set:{model.parameterValues[p.id]=$0}),in:Double(p.min)...Double(max(p.min+1,p.max)),step:1).disabled(p.max==p.min || model.busy)
+                                Slider(value:Binding(get:{model.parameterValues[p.id] ?? Double(p.value)},set:{model.parameterValues[p.id]=$0}),in:Double(p.min)...Double(max(p.min+1,p.max)),step:1)
+                                    .accessibilityLabel(Text(p.label))
+                                    .accessibilityValue(Text(String(Int(model.parameterValues[p.id] ?? Double(p.value)))))
+                                    .disabled(p.max==p.min || model.busy)
                                 Text("\(Int(model.parameterValues[p.id] ?? Double(p.value)))").monospacedDigit().frame(width:35)
-                                Button("Apply"){model.apply(p)}.disabled(model.busy || p.max==p.min)
+                                Button("Apply"){model.apply(p)}
+                                    .accessibilityLabel(Text("Apply \(p.label)"))
+                                    .disabled(model.busy || p.max==p.min)
                             }
                         }
                     }
@@ -199,6 +210,13 @@ struct StudioView: View {
             card("2. Enter WL83 recovery"){
                 Text("Stock v040 only. Sends the discovered six-byte SysEx reboot request, then waits for the ROM USB ID. No flash writes.")
                 Text("F0 22 24 35 7D F7").font(.system(.body,design:.monospaced)).textSelection(.enabled)
+                if !model.stockOK || !model.loaderOK {
+                    Text("Choose both verified files above to enable recovery.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else if model.mode != "TANK PRO_040" {
+                    Text("Identify a Tank Pro running stock v040 before entering recovery.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 HStack{Button("Enter ROM…"){confirmROM=true}.buttonStyle(.borderedProminent).disabled(model.busy || model.mode != "TANK PRO_040" || !model.stockOK || !model.loaderOK);Button("Check USB State"){model.refreshUSB()}.disabled(model.busy)}
             }
             card("3. Read and verify 8 MiB NOR"){
