@@ -4,6 +4,9 @@ Standalone native SwiftUI USB firmware laboratory for LIVTRA PD200-model pedals:
 
 **Status: read-only.** USB and MIDI endpoint discovery, optional DFU enumeration, signed FMU inspection/decode/export, backup-file comparison, offline DFU trace inspection, compatibility planning and local diagnostic export. No physical flash acquisition, writes, restore, bootloader entry, or cross-model installation.
 
+## 0.1.1
+Offline marker address inspection, a separate observed host-payload-size check, and comparison of sequential captured outbound block hashes against the selected verified FMU or decoded application. No request is sent. The block convention is a NanoCore-style hypothesis, not a confirmed PD200 transfer profile. Run `dist/tonecore-cli trace CAPTURE.json FILE.fmu` for JSON comparison after a local build.
+
 ## Native Mac build
 ```sh
 cd build-only/tonecore

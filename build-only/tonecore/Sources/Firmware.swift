@@ -38,6 +38,20 @@ let flashBase: UInt32 = 0x08000000
 let appBase: UInt32 = 0x0800C000
 let nominalFlash = 1024 * 1024
 let appOffset = Int(appBase - flashBase)
+// Specific to the observed ToneCommand 1.3.8 four-pedal host admission path.
+// Not a claim about physical flash capacity, bootloader limits, or partition sizes.
+let observedHostPayloadLimit = 119 * 4096
+let dfuEntryMarker = bytes("f07d44465501f7")
+func dfuEntryOffsets(_ image: Data) -> [String] {
+    var offsets: [String] = []
+    var start = image.startIndex
+    while start < image.endIndex,
+          let range = image.range(of: dfuEntryMarker, in: start..<image.endIndex) {
+        offsets.append(hex(appBase + UInt32(range.lowerBound - image.startIndex)))
+        start = range.upperBound
+    }
+    return offsets
+}
 struct FirmwareInfo: Codable, Equatable {
     let model: String, version: String, file: String
     let modelID: UInt16
@@ -48,6 +62,9 @@ struct FirmwareInfo: Codable, Equatable {
     let loadAddress: String, initialSP: String, resetVector: String, plaintextCRC32: String
     let stackMinimumKiB: Int
     let signatureVerified: Bool, crcVerified: Bool
+    let observedHostPayloadLimitBytes: Int
+    let withinObservedHostPayloadLimit: Bool
+    let dfuEntryMarkerAddresses: [String]
 }
 struct Firmware: Identifiable {
     let info: FirmwareInfo
@@ -102,7 +119,10 @@ struct Firmware: Identifiable {
         let info = FirmwareInfo(model: model.name, version: version, file: filename, modelID: modelID, flags: b[5], revision: rev,
           packageBytes: b.count, payloadBytes: count, packageSHA256: sha256(b), payloadSHA256: sha256(decoded),
           loadAddress: hex(address), initialSP: hex(sp), resetVector: hex(reset), plaintextCRC32: hex(crc), stackMinimumKiB: minRAM,
-          signatureVerified: true, crcVerified: true)
+          signatureVerified: true, crcVerified: true,
+          observedHostPayloadLimitBytes: observedHostPayloadLimit,
+          withinObservedHostPayloadLimit: count <= observedHostPayloadLimit,
+          dfuEntryMarkerAddresses: dfuEntryOffsets(decoded))
         return Firmware(info: info, signed: b, payload: decoded)
     }
 }
@@ -128,7 +148,7 @@ struct Check: Codable, Identifiable {
     var id: String { title }
     let title: String, state: String, detail: String
 }
-struct Preflight: Codable {
+struct Preflight: Encodable {
     let target: String
     let candidate: FirmwareInfo?
     let reportedFlashKiB: Int?
@@ -142,6 +162,8 @@ struct Preflight: Codable {
         func add(_ t: String, _ s: String, _ d: String) { c.append(Check(title:t,state:s,detail:d)) }
         if let f = candidate {
             add("Signed package", "PASS", "Ed25519, decoded CRC32 and vector table verified.")
+            add("Observed host payload limit", f.info.withinObservedHostPayloadLimit ? "PASS" : "BLOCK",
+                "ToneCommand 1.3.8 four-model host path: maximum 487,424 bytes (476 KiB). Not physical flash capacity.")
             add("Model match", f.pedal == target ? "PASS" : "BLOCK", f.pedal == target ? "Same model (manually selected target)." : "Cross-model signed target: " + f.pedal.name + ". Model field is authenticated; no override.")
             if let flash = flash {
                 add("Flash extent", appOffset+f.payload.count <= flash*1024 ? "PASS" : "BLOCK", "Checks application extent only; persistent storage layout remains unverified.")

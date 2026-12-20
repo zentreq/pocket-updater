@@ -22,6 +22,45 @@ struct DFUTraceReport: Codable {
     let maximumReportedPollMilliseconds: Int
     let lastStatusState: String?
     let traceSHA256: String
+    struct DownloadBlock: Codable {
+        let value: UInt16
+        let interface: UInt16
+        let byteCount: Int
+        let sha256: String?
+    }
+    let blocks: [DownloadBlock]
+    // Only describes the NanoCore-style value >= 2 data phase. No PD200 transport assumption.
+    struct Match: Codable {
+        let candidate: String
+        let byteCount: Int
+        let capturedBytes: Int
+        let contiguousBlockNumbers: Bool
+        let singleInterface: Bool
+        let missingHashes: Int
+        let matchingHashes: Int
+        let mismatchingHashes: Int
+        let exactDataPhase: Bool
+    }
+    func compare(_ candidate: Data, label: String) -> Match {
+        var offset = 0, missing = 0, matched = 0, mismatched = 0
+        for b in blocks {
+            let end = offset + b.byteCount
+            if let h = b.sha256 {
+                if end <= candidate.count && sha256(candidate.subdata(in: offset..<end)) == h.lowercased() { matched += 1 }
+                else { mismatched += 1 }
+            } else { missing += 1 }
+            offset = end
+        }
+        let contiguous = !blocks.isEmpty && blocks.enumerated().allSatisfy { i,b in Int(b.value) == i+2 }
+        let sameInterface = !blocks.isEmpty && Set(blocks.map{$0.interface}).count == 1
+        return Match(candidate:label,byteCount:candidate.count,capturedBytes:offset,
+                     contiguousBlockNumbers:contiguous,singleInterface:sameInterface,
+                     missingHashes:missing,matchingHashes:matched,mismatchingHashes:mismatched,
+                     exactDataPhase:contiguous && sameInterface && offset == candidate.count && missing == 0 && mismatched == 0 && matched == blocks.count)
+    }
+    func compareFirmware(_ f: Firmware) -> [Match] {
+        [compare(f.signed,label:"Complete signed FMU"), compare(f.payload,label:"Decoded application")]
+    }
     struct Capture: Decodable {
         let description: String?
         let control_count: Int?
@@ -59,6 +98,7 @@ struct DFUTraceReport: Codable {
         var requests:[String:Int]=[:], statuses:[String:Int]=[:], states:[String:Int]=[:]
         var blocks=0, total=0, empty=0, hashes=0, short=0, errors=0, poll=0
         var last:String?
+        var blockEvidence:[DownloadBlock]=[]
         for c in capture.controls {
             let label=String(format:"%02X / %02X",c.type,c.request)
             requests[label,default:0]+=1
@@ -68,7 +108,10 @@ struct DFUTraceReport: Codable {
             }
             if c.type==0x21 && c.request==1 {
                 if c.length==0 { empty+=1 }
-                else if c.value>=2 { blocks+=1; total+=Int(c.length) }
+                else if c.value>=2 {
+                    blocks+=1; total+=Int(c.length)
+                    blockEvidence.append(DownloadBlock(value:c.value,interface:c.index,byteCount:Int(c.length),sha256:c.out_sha256))
+                }
             }
             if c.type==0xa1 && c.request==3 {
                 if case .bytes(let b)? = c.response, b.count==6 {
@@ -82,6 +125,6 @@ struct DFUTraceReport: Codable {
             }
         }
         func list(_ d:[String:Int])->[Count] { d.keys.sorted().map{Count(name:$0,count:d[$0]!)} }
-        return DFUTraceReport(sourceDescription:capture.description ?? "Unlabeled trace",transferCount:capture.controls.count,requestCounts:list(requests),statusCounts:list(statuses),states:list(states),downloadDataBlocks:blocks,downloadDataBytes:total,zeroLengthDownloads:empty,outboundPayloadHashes:hashes,shortStatusResponses:short,statusErrors:errors,maximumReportedPollMilliseconds:poll,lastStatusState:last,traceSHA256:sha256(data))
+        return DFUTraceReport(sourceDescription:capture.description ?? "Unlabeled trace",transferCount:capture.controls.count,requestCounts:list(requests),statusCounts:list(statuses),states:list(states),downloadDataBlocks:blocks,downloadDataBytes:total,zeroLengthDownloads:empty,outboundPayloadHashes:hashes,shortStatusResponses:short,statusErrors:errors,maximumReportedPollMilliseconds:poll,lastStatusState:last,traceSHA256:sha256(data),blocks:blockEvidence)
     }
 }

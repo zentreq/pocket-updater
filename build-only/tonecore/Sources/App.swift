@@ -142,7 +142,7 @@ struct ContentView: View {
                 Spacer()
                 Divider()
                 HStack { Circle().fill(Color.orange).frame(width:7,height:7); Text("Read-only laboratory").font(.caption) }
-                Text("0.1.0  ·  Apple Silicon").font(.caption2).foregroundColor(.secondary)
+                Text("0.1.1  ·  Apple Silicon").font(.caption2).foregroundColor(.secondary)
             }.padding(20).frame(width:225).background(Color(NSColor.controlBackgroundColor))
             Divider()
             VStack(alignment:.leading,spacing:16) {
@@ -168,7 +168,7 @@ struct ContentView: View {
         .alert("ToneCore",isPresented:Binding(get:{m.error != nil},set:{if !$0 {m.error=nil}})) { Button("OK"){m.error=nil} } message:{Text(m.error ?? "")}
         .onChange(of:m.selectedID) { _ in m.backupReport=nil }
         .onChange(of:m.flash) { _ in m.backupReport=nil }
-        .onAppear { m.log("ToneCore 0.1.0 launched. No device write support.") }
+        .onAppear { m.log("ToneCore 0.1.1 launched. No device write support.") }
     }
     func small(_ label:String,_ value:String,mono:Bool=false)->some View {
         VStack(alignment:.leading,spacing:4) {
@@ -215,6 +215,17 @@ struct ContentView: View {
                         Text("Reported DFU states").font(.headline)
                         ForEach(t.states){c in HStack {Text(c.name);Spacer();Text(String(c.count)).monospacedDigit()}}
                         small("Trace SHA-256",t.traceSHA256,mono:true)
+                        Divider()
+                        Text("Compare captured data blocks").font(.headline)
+                        Text("Uses NanoCore-style sequential block numbering (2 onward). A match proves captured hashes only, not device acceptance.").font(.callout).foregroundColor(.secondary)
+                        if let f=m.selected {
+                            let matches=t.compareFirmware(f)
+                            Text(f.info.model+" "+f.info.version)
+                            ForEach(matches,id:\.candidate){r in
+                                small(r.candidate,r.exactDataPhase ? "Exact data-phase hash match" : "\(r.matchingHashes) matching, \(r.mismatchingHashes) mismatching, \(r.missingHashes) missing hashes; \(r.capturedBytes) / \(r.byteCount) bytes")
+                            }
+                            Button("Export comparison"){m.saveJSON(matches,"tonecore-dfu-comparison.json")}
+                        } else { Text("Select a verified FMU in Firmware library to compare.").foregroundColor(.secondary) }
                         Text("Counts are descriptive only. No inferred erase geometry, device authentication, flash acceptance or reboot success.").font(.callout).foregroundColor(.secondary)
                     }
                 }
@@ -243,6 +254,9 @@ struct ContentView: View {
                             HStack {small("Stack-derived SRAM lower bound","\(f.info.stackMinimumKiB) KiB");small("Plaintext CRC32",f.info.plaintextCRC32,mono:true)}
                             small("Signed package SHA-256",f.info.packageSHA256,mono:true)
                             small("Application SHA-256",f.info.payloadSHA256,mono:true)
+                            small("Observed host size limit",f.info.withinObservedHostPayloadLimit ? "Within 476 KiB" : "Exceeds 476 KiB")
+                            small("DFU-entry marker addresses",f.info.dfuEntryMarkerAddresses.isEmpty ? "Not found" : f.info.dfuEntryMarkerAddresses.joined(separator:", "),mono:true)
+                            Text("A marker match is static evidence only; no command is sent.").font(.callout).foregroundColor(.secondary)
                             Text("Publisher signature and plaintext CRC verified. Decoded application is not a full-flash recovery image.").font(.callout).foregroundColor(.secondary)
                             Divider()
                             Picker("Compare with",selection:$m.comparisonID) {Text("Select another package").tag(""); ForEach(m.firmware.filter{$0.id != f.id}) {Text($0.info.model+" "+$0.info.version).tag($0.id)} }
