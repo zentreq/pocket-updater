@@ -3,9 +3,9 @@ import AppKit
 import UniformTypeIdentifiers
 
 enum Page: String, CaseIterable {
-    case devices = "USB devices", trace = "DFU trace lab", firmware = "Firmware library", backups = "Backup verification", preflight = "Update preflight", log = "Session log"
+    case devices = "USB devices", trace = "DFU trace lab", bulk = "Bulk trace lab", firmware = "Firmware library", backups = "Backup verification", preflight = "Update preflight", log = "Session log"
     var icon: String {
-        switch self { case .devices:return "cable.connector"; case .trace:return "waveform"; case .firmware:return "shippingbox"; case .backups:return "externaldrive"; case .preflight:return "checklist"; case .log:return "doc.text" }
+        switch self { case .devices:return "cable.connector"; case .trace:return "waveform"; case .bulk:return "arrow.left.arrow.right"; case .firmware:return "shippingbox"; case .backups:return "externaldrive"; case .preflight:return "checklist"; case .log:return "doc.text" }
     }
 }
 
@@ -15,6 +15,7 @@ final class Workspace: ObservableObject {
     @Published var comparisonID: String = ""
     @Published var usb: USBReport?
     @Published var trace: DFUTraceReport?
+    @Published var bulkTrace: BulkTraceReport?
     @Published var busy = false
     @Published var target: Pedal = .velrix
     @Published var flash: Int = 0
@@ -89,6 +90,20 @@ final class Workspace: ObservableObject {
             }
         }
     }
+    func importBulkTrace() {
+        guard let u=pick(multiple:false,suffix:"json").first else { return }
+        busy=true
+        DispatchQueue.global(qos:.utility).async {
+            let result=Result { try BulkTraceReport.parse(url:u) }
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let r): self.bulkTrace=r; self.log("Offline bulk trace: "+String(r.transferCount)+" records.")
+                case .failure(let e): self.bulkTrace=nil; self.fail(e.localizedDescription)
+                }
+                self.busy=false
+            }
+        }
+    }
     func chooseBackup(_ index:Int) {
         guard let u=pick(multiple:false).first else { return }
         if index==0 { if backups.isEmpty { backups=[u] } else { backups[0]=u } }
@@ -142,7 +157,7 @@ struct ContentView: View {
                 Spacer()
                 Divider()
                 HStack { Circle().fill(Color.orange).frame(width:7,height:7); Text("Read-only laboratory").font(.caption) }
-                Text("0.1.2  ·  Apple Silicon").font(.caption2).foregroundColor(.secondary)
+                Text("0.1.3  ·  Apple Silicon").font(.caption2).foregroundColor(.secondary)
             }.padding(20).frame(width:225).background(Color(NSColor.controlBackgroundColor))
             Divider()
             VStack(alignment:.leading,spacing:16) {
@@ -156,6 +171,7 @@ struct ContentView: View {
                     switch page {
                     case .devices: devices
                     case .trace: traceLab
+                    case .bulk: bulkLab
                     case .firmware: firmware
                     case .backups: backups
                     case .preflight: preflight
@@ -168,7 +184,7 @@ struct ContentView: View {
         .alert("ToneCore",isPresented:Binding(get:{m.error != nil},set:{if !$0 {m.error=nil}})) { Button("OK"){m.error=nil} } message:{Text(m.error ?? "")}
         .onChange(of:m.selectedID) { _ in m.backupReport=nil }
         .onChange(of:m.flash) { _ in m.backupReport=nil }
-        .onAppear { m.log("ToneCore 0.1.2 launched. No device write support.") }
+        .onAppear { m.log("ToneCore 0.1.3 launched. No device write support.") }
     }
     func small(_ label:String,_ value:String,mono:Bool=false)->some View {
         VStack(alignment:.leading,spacing:4) {
@@ -201,7 +217,7 @@ struct ContentView: View {
     var traceLab:some View {
         VStack(alignment:.leading,spacing:13) {
             HStack { Button("Import control trace…"){m.importTrace()}; Spacer(); Button("Export summary"){if let t=m.trace{m.saveJSON(t,"tonecore-dfu-trace.json")}}.disabled(m.trace==nil) }
-            Text("Offline JSON trace inspection, including synthetic captures. No requests are transmitted. Compares distinct control-transfer profiles; bulk transfers are not analyzed.").font(.callout).foregroundColor(.secondary)
+            Text("Offline JSON trace inspection, including synthetic captures. No requests are transmitted. Compares distinct control-transfer profiles; bulk transfers use the separate Bulk trace lab.").font(.callout).foregroundColor(.secondary)
             if let t=m.trace {
                 ScrollView {
                     VStack(alignment:.leading,spacing:12) {
@@ -239,6 +255,42 @@ struct ContentView: View {
                     }
                 }
             } else { Text("Select a JSON trace with a controls array from a supported capture or simulator.").foregroundColor(.secondary).padding(.vertical,24) }
+        }
+    }
+    var bulkLab:some View {
+        VStack(alignment:.leading,spacing:12) {
+            HStack {
+                Button("Import bulk trace…"){m.importBulkTrace()}
+                Spacer()
+                Button("Export summary"){if let t=m.bulkTrace {m.saveJSON(t,"tonecore-bulk-report.json")}}.disabled(m.bulkTrace==nil)
+            }
+            Text("FDU1 header-only capture analysis. No USB packets are generated or transmitted. Static host profile, not hardware qualification.").font(.callout).foregroundColor(.secondary)
+            if let t=m.bulkTrace {
+                ScrollView {
+                    VStack(alignment:.leading,spacing:12) {
+                        small("Capture",t.sourceDescription)
+                        HStack {small("Records",String(t.transferCount)); small("Data chunks",String(t.chunks.count)); small("Acknowledged",String(t.acknowledgedDataChunks))}
+                        HStack {small("Announced bytes",t.announcedBytes.map{String($0)} ?? "Absent"); small("Finalized bytes",t.finalizedBytes.map{String($0)} ?? "Absent")}
+                        small("Observed OUT / IN endpoints",t.outEndpoints.map{String(format:"%02X",$0)}.joined(separator:", ")+" / "+t.inEndpoints.map{String(format:"%02X",$0)}.joined(separator:", "),mono:true)
+                        small("Observed data wire lengths",t.observedDataWireLengths.map{String($0)}.joined(separator:", "))
+                        small("Start / finish responses",(t.validStartAcknowledgement ? "Valid" : "Unconfirmed")+" / "+(t.validFinishAcknowledgement ? "Valid" : "Unconfirmed"))
+                        small("Static session consistency",t.isolatedSessionConsistent ? "Consistent captured framing and responses" : "Incomplete or inconsistent evidence")
+                        small("Unverified padding",String(t.paddingWithoutEvidence))
+                        small("Issues",String(t.issueCount))
+                        ForEach(Array((t.framingIssues+t.sequenceIssues).enumerated()),id:\.offset){pair in Text(pair.element).font(.caption).foregroundColor(.secondary)}
+                        Divider()
+                        if let f=m.selected {
+                            Text(f.info.model+" "+f.info.version).font(.headline)
+                            let matches=[t.compare(f.signed,label:"Complete signed FMU"),t.compare(f.payload,label:"Decoded application")]
+                            ForEach(matches,id:\.candidate){r in
+                                small(r.candidate,r.exactDataPhase ? "Exact captured data hash match" : "\(r.matchingHashes) matching, \(r.mismatchingHashes) differing, \(r.missingHashes) missing hashes; \(r.capturedBytes) / \(r.candidateBytes) bytes")
+                            }
+                            Button("Export comparison"){m.saveJSON(matches,"tonecore-bulk-comparison.json")}
+                        } else {Text("Select a verified FMU to compare captured payload hashes.").foregroundColor(.secondary)}
+                        small("Capture SHA-256",t.traceSHA256,mono:true)
+                    }
+                }
+            } else {Text("Import JSON containing a bulks array; see the capture schema in the README.").foregroundColor(.secondary).padding(.vertical,24)}
         }
     }
     var firmware:some View {

@@ -55,6 +55,41 @@ import Foundation
         try expect(!(try pdTrace([wrong,second,end])).exactDataPhase,"wrong chunk size")
         var invalid=identity; invalid["response"]=[1]
         try expect(try pdTrace([invalid,first,second,end]).reportedModelMatches == false,"short identity")
+        // A synthetic header-only capture, no vendor device or physical requests.
+        let sample=Data([1,2,3,4,5])
+        func rec(_ endpoint:Int,_ command:Int,_ status:Int,_ length:Int,_ value:Int,_ wire:Int,_ hash:String?=nil,_ padding:Bool?=nil)->[String:Any] {
+            var h=Data("FDU1".utf8)
+            h.append(contentsOf:[UInt8(command),UInt8(status),UInt8(length & 255),UInt8(length >> 8)])
+            for shift in [0,8,16,24] { h.append(UInt8((value >> shift) & 255)) }
+            var r:[String:Any]=["endpoint":endpoint,"wire_length":wire,"header_hex":h.map{String(format:"%02x",$0)}.joined()]
+            if let hash=hash {r["payload_sha256"]=hash}
+            if let padding=padding {r["padding_zero"]=padding}
+            return r
+        }
+        let bulkRecords=[rec(1,4,0,0,0,12),rec(129,4,0,0,0,12),
+            rec(1,1,0,0,5,12),rec(129,1,0,0,0,12),
+            rec(1,2,0,4,0,16,sha256(sample.prefix(4))),rec(129,2,0,0,4,12),
+            rec(1,2,0,1,4,16,sha256(sample.suffix(1)),true),rec(129,2,0,0,5,12),
+            rec(1,3,0,0,5,12),rec(129,3,0,0,0,12)]
+        func bulk(_ rs:[[String:Any]]) throws -> BulkTraceReport {
+            try BulkTraceReport.parse(JSONSerialization.data(withJSONObject:["bulks":rs]))
+        }
+        let good=try bulk(bulkRecords)
+        try expect(good.isolatedSessionConsistent && good.compare(sample,label:"synthetic").exactDataPhase,"bulk sequence and exact payload hashes")
+        var badBulk=bulkRecords; badBulk[7]=rec(129,2,0,0,4,12)
+        try expect(!(try bulk(badBulk)).isolatedSessionConsistent,"wrong cumulative ack")
+        badBulk=bulkRecords; badBulk[6]=rec(1,2,0,1,4,16,sha256(sample.suffix(1)),false)
+        try expect(!(try bulk(badBulk)).isolatedSessionConsistent,"nonzero padding")
+        badBulk=bulkRecords; badBulk[6]=rec(1,2,0,1,3,16,sha256(sample.suffix(1)),true)
+        try expect(!(try bulk(badBulk)).compare(sample,label:"synthetic").exactDataPhase,"noncontiguous offset")
+        badBulk=bulkRecords; badBulk[6].removeValue(forKey:"payload_sha256")
+        try expect(!(try bulk(badBulk)).compare(sample,label:"synthetic").exactDataPhase,"missing bulk hash")
+        try expect(!(try bulk(Array(bulkRecords.dropLast()))).isolatedSessionConsistent,"missing finalize ack")
+        badBulk=bulkRecords; badBulk[9]=rec(129,3,1,0,0,12)
+        try expect(!(try bulk(badBulk)).isolatedSessionConsistent,"nonzero final status")
+        badBulk=bulkRecords; badBulk[6].removeValue(forKey:"padding_zero")
+        try expect(!(try bulk(badBulk)).isolatedSessionConsistent,"unverified padding")
+        print("PASS: FDU1 bulk framing, cumulative acknowledgements, hashes and fault cases")
         print("PASS: PD200 profile, identity and termination checks")
         print("PASS: offline block-hash comparison and fault cases")
         #if TONECORE_TESTING
@@ -64,6 +99,14 @@ import Foundation
     static func main() {
         let args = Array(CommandLine.arguments.dropFirst())
         do {
+            if (args.count==2 || args.count==3) && args[0]=="bulk-trace" {
+                let report=try BulkTraceReport.parse(url:URL(fileURLWithPath:args[1]))
+                if args.count==3 {
+                    let f=try Firmware.parse(url:URL(fileURLWithPath:args[2]))
+                    print(String(decoding:try pretty([report.compare(f.signed,label:"Complete signed FMU"),report.compare(f.payload,label:"Decoded application")]),as:UTF8.self))
+                } else { print(String(decoding:try pretty(report),as:UTF8.self)) }
+                return
+            }
             if (args.count==2 || args.count==3) && args[0]=="trace" {
                 let report=try DFUTraceReport.parse(url:URL(fileURLWithPath:args[1]))
                 if args.count==3 {
@@ -74,7 +117,7 @@ import Foundation
             }
             if args == ["selftest"] { try selfTest(); print("PASS: core self-test"); return }
             guard args.count >= 2 && args[0] == "inspect" else {
-                print("Usage: tonecore-cli inspect FILE.fmu [FILE.fmu ...] | trace CAPTURE.json [FILE.fmu] | selftest"); exit(2)
+                print("Usage: tonecore-cli inspect FILE.fmu [FILE.fmu ...] | trace CAPTURE.json [FILE.fmu] | bulk-trace CAPTURE.json [FILE.fmu] | selftest"); exit(2)
             }
             var reports: [FirmwareInfo] = []
             for path in args.dropFirst() { reports.append(try Firmware.parse(url:URL(fileURLWithPath:path)).info) }

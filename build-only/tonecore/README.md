@@ -4,6 +4,16 @@ Standalone native SwiftUI USB firmware laboratory for LIVTRA PD200-model pedals:
 
 **Status: read-only.** USB and MIDI endpoint discovery, optional DFU enumeration, signed FMU inspection/decode/export, backup-file comparison, offline DFU trace inspection, compatibility planning and local diagnostic export. No physical flash acquisition, writes, restore, bootloader entry, or cross-model installation.
 
+## 0.1.3 — FDU1 bulk trace lab
+- Imports normalized bulk-transfer header metadata and payload hashes, without generating or sending USB frames.
+- Checks announced/finalized lengths, data offsets, cumulative acknowledgements, endpoint consistency, fixed observed wire length and zero-padding evidence.
+- Compares actual captured data hashes against the complete signed FMU and decoded application separately. Static host analysis points to the full signed FMU stream, not raw application bytes; hardware capture still required.
+- Report consistency is not device authentication, flash acceptance, signature enforcement or recovery.
+
+Capture schema: JSON object with optional `description` and required `bulks` array. Each record contains integer `endpoint` (USB endpoint address, bit 7 denotes IN), integer `wire_length` (actual complete transfer length including header), string `header_hex` (exactly 24 hex characters of captured header), optional `payload_sha256` (SHA-256 of declared data bytes excluding header/padding), optional boolean `padding_zero` (true only when captured padding was checked). Record order is capture order. One isolated update session; not arbitrary USB capture or split/coalesced URBs. Non-FDU1 headers are flagged, whole/short malformed records may be rejected. Missing evidence cannot establish a full session match. No payload bytes need be retained in exported JSON.
+
+CLI: `dist/tonecore-cli bulk-trace CAPTURE.json [FILE.fmu]` (with FMU: returns separate data hash comparisons).
+
 ## 0.1.2 — PD200 USB evidence
 - Candidate runtime model and DFU-family IDs identified during USB enumeration (not authentication).
 - Offline control trace comparison distinguishes PD200 block-zero, 64-byte chunks from the prior NanoCore-style block-two hypothesis; checks termination separately from data hashes.
