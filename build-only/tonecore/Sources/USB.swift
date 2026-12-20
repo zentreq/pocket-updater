@@ -4,6 +4,11 @@ import CoreMIDI
 struct USBDevice: Codable, Identifiable {
     var id: String { location + "|" + vendor + "|" + product + "|" + name }
     let name: String, vendor: String, product: String, location: String
+    let classification: String?
+    init(name: String, vendor: String, product: String, location: String) {
+        self.name=name; self.vendor=vendor; self.product=product; self.location=location
+        self.classification=PD200USBProfile.classify(vendor:UInt16(vendor,radix:16) ?? 0,product:UInt16(product,radix:16) ?? 0)
+    }
 }
 struct USBReport: Codable {
     let date: String

@@ -8,6 +8,20 @@ enum Pedal: UInt16, CaseIterable, Identifiable, Codable {
         switch self { case .velrix: return "VELRIX"; case .aether: return "AETHER"; case .corven: return "CORVEN"; case .zenith: return "ZENITH" }
     }
 }
+// Host-code and authenticated application evidence, not live device authentication.
+enum PD200USBProfile {
+    static func classify(vendor: UInt16, product: UInt16) -> String? {
+        if vendor == 0x2e3c, product > 0x5754, product <= 0x5758,
+           let model = Pedal(rawValue: product - 0x5754) {
+            return model.name + " runtime candidate"
+        }
+        if (vendor == 0x2e3c && [0x5751,0x5752,0x3522,0x3526].contains(product))
+            || (vendor == 0x3e3c && product == 0x3731) {
+            return "ToneCommand DFU candidate (model unknown)"
+        }
+        return nil
+    }
+}
 enum ToneError: LocalizedError {
     case invalid(String)
     var errorDescription: String? { if case let .invalid(s) = self { return s }; return "Invalid data" }

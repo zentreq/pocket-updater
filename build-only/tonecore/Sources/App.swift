@@ -142,7 +142,7 @@ struct ContentView: View {
                 Spacer()
                 Divider()
                 HStack { Circle().fill(Color.orange).frame(width:7,height:7); Text("Read-only laboratory").font(.caption) }
-                Text("0.1.1  ·  Apple Silicon").font(.caption2).foregroundColor(.secondary)
+                Text("0.1.2  ·  Apple Silicon").font(.caption2).foregroundColor(.secondary)
             }.padding(20).frame(width:225).background(Color(NSColor.controlBackgroundColor))
             Divider()
             VStack(alignment:.leading,spacing:16) {
@@ -168,7 +168,7 @@ struct ContentView: View {
         .alert("ToneCore",isPresented:Binding(get:{m.error != nil},set:{if !$0 {m.error=nil}})) { Button("OK"){m.error=nil} } message:{Text(m.error ?? "")}
         .onChange(of:m.selectedID) { _ in m.backupReport=nil }
         .onChange(of:m.flash) { _ in m.backupReport=nil }
-        .onAppear { m.log("ToneCore 0.1.1 launched. No device write support.") }
+        .onAppear { m.log("ToneCore 0.1.2 launched. No device write support.") }
     }
     func small(_ label:String,_ value:String,mono:Bool=false)->some View {
         VStack(alignment:.leading,spacing:4) {
@@ -187,7 +187,7 @@ struct ContentView: View {
                 ScrollView {
                     VStack(alignment:.leading,spacing:12) {
                         ForEach(u.devices) { d in
-                            VStack(alignment:.leading,spacing:4){Text(d.name).font(.headline); Text("\(d.vendor):\(d.product)   location \(d.location)").font(.system(.caption,design:.monospaced)).foregroundColor(.secondary)}
+                            VStack(alignment:.leading,spacing:4){Text(d.name).font(.headline); Text("\(d.vendor):\(d.product)   location \(d.location)").font(.system(.caption,design:.monospaced)).foregroundColor(.secondary); if let c=d.classification { Text(c).font(.caption).foregroundColor(.secondary) }}
                             Divider()
                         }
                         header("MIDI inputs",u.midiInputs.isEmpty ? "None":u.midiInputs.joined(separator:"\n"))
@@ -201,15 +201,21 @@ struct ContentView: View {
     var traceLab:some View {
         VStack(alignment:.leading,spacing:13) {
             HStack { Button("Import control trace…"){m.importTrace()}; Spacer(); Button("Export summary"){if let t=m.trace{m.saveJSON(t,"tonecore-dfu-trace.json")}}.disabled(m.trace==nil) }
-            Text("Offline JSON trace inspection, including synthetic captures. No requests are transmitted. A NanoCore trace is not a PD200 protocol profile.").font(.callout).foregroundColor(.secondary)
+            Text("Offline JSON trace inspection, including synthetic captures. No requests are transmitted. Compares distinct control-transfer profiles; bulk transfers are not analyzed.").font(.callout).foregroundColor(.secondary)
             if let t=m.trace {
                 ScrollView {
                     VStack(alignment:.leading,spacing:12) {
                         small("Capture description",t.sourceDescription)
-                        HStack {small("Control transfers",String(t.transferCount));small("Data blocks ≥ 2",String(t.downloadDataBlocks));small("Data bytes",String(t.downloadDataBytes))}
+                        HStack {small("Control transfers",String(t.transferCount));small("Data blocks ≥ 2",String(t.downloadDataBlocks));small("All non-empty downloads",String(t.allDownloads.filter{$0.byteCount > 0}.count))}
                         HStack {small("Zero-length downloads",String(t.zeroLengthDownloads));small("Status errors",String(t.statusErrors));small("Missing/short status",String(t.shortStatusResponses))}
                         HStack {small("Max reported poll",String(t.maximumReportedPollMilliseconds)+" ms"); small("Last captured state",t.lastStatusState ?? "None")}
                         Divider()
+                        Text("Captured model responses").font(.headline)
+                        if t.identityResponses.isEmpty { Text("No complete PD200 identity response captured.").font(.caption).foregroundColor(.secondary) }
+                        ForEach(Array(t.identityResponses.enumerated()),id:\.offset){ pair in
+                            Text("Model ID \(pair.element.modelID): \(pair.element.model ?? "Unknown")").font(.caption)
+                        }
+                        if t.invalidIdentityResponses > 0 { small("Invalid identity responses",String(t.invalidIdentityResponses)) }
                         Text("Requests (type / request)").font(.headline)
                         ForEach(t.requestCounts){c in HStack {Text(c.name).font(.system(.body,design:.monospaced)); Spacer(); Text(String(c.count)).monospacedDigit()}}
                         Text("Reported DFU states").font(.headline)
@@ -217,12 +223,15 @@ struct ContentView: View {
                         small("Trace SHA-256",t.traceSHA256,mono:true)
                         Divider()
                         Text("Compare captured data blocks").font(.headline)
-                        Text("Uses NanoCore-style sequential block numbering (2 onward). A match proves captured hashes only, not device acceptance.").font(.callout).foregroundColor(.secondary)
+                        Text("PD200 static control profile: block 0 onward, 64-byte chunks. NanoCore-style hypothesis: block 2 onward. Hash matches do not prove device acceptance.").font(.callout).foregroundColor(.secondary)
                         if let f=m.selected {
                             let matches=t.compareFirmware(f)
                             Text(f.info.model+" "+f.info.version)
-                            ForEach(matches,id:\.candidate){r in
-                                small(r.candidate,r.exactDataPhase ? "Exact data-phase hash match" : "\(r.matchingHashes) matching, \(r.mismatchingHashes) mismatching, \(r.missingHashes) missing hashes; \(r.capturedBytes) / \(r.byteCount) bytes")
+                            ForEach(Array(matches.enumerated()),id:\.offset){ pair in
+                                let r=pair.element
+                                small(r.profile+" · "+r.candidate,r.exactDataPhase ? "Exact data-phase hash match" : "\(r.matchingHashes) matching, \(r.mismatchingHashes) mismatching, \(r.missingHashes) missing hashes; \(r.capturedBytes) / \(r.byteCount) bytes")
+                                if let end=r.expectedTerminator { small("Termination",end ? "Expected zero-length block" : "Missing or unexpected") }
+                                if let identity=r.reportedModelMatches { small("Reported model",identity ? "Matches FMU" : "Mismatch or invalid response") }
                             }
                             Button("Export comparison"){m.saveJSON(matches,"tonecore-dfu-comparison.json")}
                         } else { Text("Select a verified FMU in Firmware library to compare.").foregroundColor(.secondary) }

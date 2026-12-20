@@ -28,9 +28,16 @@ struct DFUTraceReport: Codable {
         let byteCount: Int
         let sha256: String?
     }
-    let blocks: [DownloadBlock]
-    // Only describes the NanoCore-style value >= 2 data phase. No PD200 transport assumption.
+    let blocks: [DownloadBlock]  // Legacy NanoCore-style non-empty blocks >= 2.
+    let allDownloads: [DownloadBlock]  // Includes blocks 0/1 and zero-length termination.
+    struct IdentityResponse: Codable {
+        let modelID: UInt16
+        let model: String?
+    }
+    let identityResponses: [IdentityResponse]
+    let invalidIdentityResponses: Int
     struct Match: Codable {
+        let profile: String
         let candidate: String
         let byteCount: Int
         let capturedBytes: Int
@@ -40,10 +47,14 @@ struct DFUTraceReport: Codable {
         let matchingHashes: Int
         let mismatchingHashes: Int
         let exactDataPhase: Bool
+        let expectedChunkSizes: Bool?
+        let expectedTerminator: Bool?
+        let reportedModelMatches: Bool?
     }
-    func compare(_ candidate: Data, label: String) -> Match {
+    func compare(_ candidate: Data, label: String, pd200: Bool = false, model: Pedal? = nil) -> Match {
+        let dataBlocks = pd200 ? allDownloads.filter{$0.byteCount > 0} : blocks
         var offset = 0, missing = 0, matched = 0, mismatched = 0
-        for b in blocks {
+        for b in dataBlocks {
             let end = offset + b.byteCount
             if let h = b.sha256 {
                 if end <= candidate.count && sha256(candidate.subdata(in: offset..<end)) == h.lowercased() { matched += 1 }
@@ -51,15 +62,29 @@ struct DFUTraceReport: Codable {
             } else { missing += 1 }
             offset = end
         }
-        let contiguous = !blocks.isEmpty && blocks.enumerated().allSatisfy { i,b in Int(b.value) == i+2 }
-        let sameInterface = !blocks.isEmpty && Set(blocks.map{$0.interface}).count == 1
-        return Match(candidate:label,byteCount:candidate.count,capturedBytes:offset,
+        let start = pd200 ? 0 : 2
+        let contiguous = !dataBlocks.isEmpty && dataBlocks.enumerated().allSatisfy { i,b in Int(b.value) == i+start }
+        let sameInterface = !dataBlocks.isEmpty && Set(dataBlocks.map{$0.interface}).count == 1
+        let chunks: Bool? = pd200 ? (!dataBlocks.isEmpty && dataBlocks.enumerated().allSatisfy { i,b in
+            b.byteCount <= 64 && (i == dataBlocks.count-1 || b.byteCount == 64)
+        }) : nil
+        let terminator: Bool? = pd200 ? (allDownloads.count == dataBlocks.count+1 &&
+            allDownloads.last?.byteCount == 0 && Int(allDownloads.last?.value ?? 0) == dataBlocks.count &&
+            allDownloads.last?.interface == dataBlocks.first?.interface) : nil
+        let identity: Bool? = pd200 && model != nil && (!identityResponses.isEmpty || invalidIdentityResponses > 0)
+            ? (invalidIdentityResponses == 0 && !identityResponses.isEmpty && identityResponses.allSatisfy{$0.modelID == model!.rawValue}) : nil
+        return Match(profile:pd200 ? "PD200 control (static)" : "NanoCore-style (hypothesis)",
+                     candidate:label,byteCount:candidate.count,capturedBytes:offset,
                      contiguousBlockNumbers:contiguous,singleInterface:sameInterface,
                      missingHashes:missing,matchingHashes:matched,mismatchingHashes:mismatched,
-                     exactDataPhase:contiguous && sameInterface && offset == candidate.count && missing == 0 && mismatched == 0 && matched == blocks.count)
+                     exactDataPhase:contiguous && sameInterface && offset == candidate.count && missing == 0 && mismatched == 0 && matched == dataBlocks.count && (chunks ?? true),
+                     expectedChunkSizes:chunks,expectedTerminator:terminator,reportedModelMatches:identity)
     }
     func compareFirmware(_ f: Firmware) -> [Match] {
-        [compare(f.signed,label:"Complete signed FMU"), compare(f.payload,label:"Decoded application")]
+        [false,true].flatMap { pd in
+            [compare(f.signed,label:"Complete signed FMU",pd200:pd,model:f.pedal),
+             compare(f.payload,label:"Decoded application",pd200:pd,model:f.pedal)]
+        }
     }
     struct Capture: Decodable {
         let description: String?
@@ -98,7 +123,8 @@ struct DFUTraceReport: Codable {
         var requests:[String:Int]=[:], statuses:[String:Int]=[:], states:[String:Int]=[:]
         var blocks=0, total=0, empty=0, hashes=0, short=0, errors=0, poll=0
         var last:String?
-        var blockEvidence:[DownloadBlock]=[]
+        var blockEvidence:[DownloadBlock]=[], allDownloads:[DownloadBlock]=[]
+        var identityResponses:[IdentityResponse]=[], invalidIdentityResponses=0
         for c in capture.controls {
             let label=String(format:"%02X / %02X",c.type,c.request)
             requests[label,default:0]+=1
@@ -106,7 +132,14 @@ struct DFUTraceReport: Codable {
                 guard h.utf8.count==64, h.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) else { throw ToneError.invalid("Invalid outbound SHA-256 field.") }
                 hashes+=1
             }
+            if c.type==0xc0 && c.request==0xa0 && c.value==0 && c.index==0x60 && c.length==8 {
+                if case .bytes(let b)? = c.response, b.count==8 {
+                    let modelID = UInt16(b[0]) | UInt16(b[1]) << 8
+                    identityResponses.append(IdentityResponse(modelID:modelID,model:Pedal(rawValue:modelID)?.name))
+                } else { invalidIdentityResponses+=1 }
+            }
             if c.type==0x21 && c.request==1 {
+                allDownloads.append(DownloadBlock(value:c.value,interface:c.index,byteCount:Int(c.length),sha256:c.out_sha256))
                 if c.length==0 { empty+=1 }
                 else if c.value>=2 {
                     blocks+=1; total+=Int(c.length)
@@ -125,6 +158,6 @@ struct DFUTraceReport: Codable {
             }
         }
         func list(_ d:[String:Int])->[Count] { d.keys.sorted().map{Count(name:$0,count:d[$0]!)} }
-        return DFUTraceReport(sourceDescription:capture.description ?? "Unlabeled trace",transferCount:capture.controls.count,requestCounts:list(requests),statusCounts:list(statuses),states:list(states),downloadDataBlocks:blocks,downloadDataBytes:total,zeroLengthDownloads:empty,outboundPayloadHashes:hashes,shortStatusResponses:short,statusErrors:errors,maximumReportedPollMilliseconds:poll,lastStatusState:last,traceSHA256:sha256(data),blocks:blockEvidence)
+        return DFUTraceReport(sourceDescription:capture.description ?? "Unlabeled trace",transferCount:capture.controls.count,requestCounts:list(requests),statusCounts:list(statuses),states:list(states),downloadDataBlocks:blocks,downloadDataBytes:total,zeroLengthDownloads:empty,outboundPayloadHashes:hashes,shortStatusResponses:short,statusErrors:errors,maximumReportedPollMilliseconds:poll,lastStatusState:last,traceSHA256:sha256(data),blocks:blockEvidence,allDownloads:allDownloads,identityResponses:identityResponses,invalidIdentityResponses:invalidIdentityResponses)
     }
 }

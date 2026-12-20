@@ -33,6 +33,29 @@ import Foundation
         try expect(!(try traceFor([2,3],[h1,h1],[0,0]).compare(data,label:"test").exactDataPhase),"wrong hash")
         try expect(!(try traceFor([2,3],[h1,h2],[0,1]).compare(data,label:"test").exactDataPhase),"mixed interface")
         try expect(!(try traceFor([2,3],[h1,h2],[0,0]).compare(data+Data([0]),label:"test").exactDataPhase),"incomplete data phase")
+        try expect(PD200USBProfile.classify(vendor:0x2e3c,product:0x5755) == "VELRIX runtime candidate","runtime profile")
+        try expect(PD200USBProfile.classify(vendor:0x2e3c,product:0x5758) == "ZENITH runtime candidate","runtime profile upper")
+        try expect(PD200USBProfile.classify(vendor:0x3e3c,product:0x3731) != nil && PD200USBProfile.classify(vendor:0x33c3,product:0x5755) == nil,"DFU family distinction")
+        let pdBytes=Data(repeating:0x5a,count:64)+Data([1,2,3])
+        let first:[String:Any]=["type":33,"request":1,"value":0,"index":0,"length":64,"out_sha256":sha256(pdBytes.prefix(64))]
+        let second:[String:Any]=["type":33,"request":1,"value":1,"index":0,"length":3,"out_sha256":sha256(pdBytes.suffix(3))]
+        let end:[String:Any]=["type":33,"request":1,"value":2,"index":0,"length":0]
+        let identity:[String:Any]=["type":192,"request":160,"value":0,"index":96,"length":8,"response":[1,0,9,9,9,9,9,9]]
+        func pdTrace(_ controls:[[String:Any]],_ model:Pedal = .velrix) throws -> DFUTraceReport.Match {
+            let t=try DFUTraceReport.parse(JSONSerialization.data(withJSONObject:["controls":controls]))
+            return t.compare(pdBytes,label:"synthetic",pd200:true,model:model)
+        }
+        let pd=try pdTrace([identity,first,second,end])
+        try expect(pd.exactDataPhase && pd.expectedTerminator == true && pd.reportedModelMatches == true,"PD200 profile")
+        try expect(try pdTrace([identity,first,second,end],.corven).reportedModelMatches == false,"identity mismatch")
+        try expect(try pdTrace([first,second,end]).reportedModelMatches == nil,"missing identity")
+        try expect(try pdTrace([first,second]).expectedTerminator == false,"missing termination")
+        try expect(try pdTrace([first,end,second]).expectedTerminator == false,"early termination")
+        var wrong=first; wrong["length"]=63
+        try expect(!(try pdTrace([wrong,second,end])).exactDataPhase,"wrong chunk size")
+        var invalid=identity; invalid["response"]=[1]
+        try expect(try pdTrace([invalid,first,second,end]).reportedModelMatches == false,"short identity")
+        print("PASS: PD200 profile, identity and termination checks")
         print("PASS: offline block-hash comparison and fault cases")
         #if TONECORE_TESTING
         try SyntheticTests.run()

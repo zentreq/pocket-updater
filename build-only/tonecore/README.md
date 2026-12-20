@@ -4,6 +4,12 @@ Standalone native SwiftUI USB firmware laboratory for LIVTRA PD200-model pedals:
 
 **Status: read-only.** USB and MIDI endpoint discovery, optional DFU enumeration, signed FMU inspection/decode/export, backup-file comparison, offline DFU trace inspection, compatibility planning and local diagnostic export. No physical flash acquisition, writes, restore, bootloader entry, or cross-model installation.
 
+## 0.1.2 — PD200 USB evidence
+- Candidate runtime model and DFU-family IDs identified during USB enumeration (not authentication).
+- Offline control trace comparison distinguishes PD200 block-zero, 64-byte chunks from the prior NanoCore-style block-two hypothesis; checks termination separately from data hashes.
+- Parses previously captured PD200 model responses and compares against selected FMU model ID; missing responses remain unknown. No USB requests sent by the trace lab.
+- Bulk transport, bootloader enforcement, actual DFU IDs, and recovery remain unverified. No physical writes.
+
 ## 0.1.1
 Offline marker address inspection, a separate observed host-payload-size check, and comparison of sequential captured outbound block hashes against the selected verified FMU or decoded application. No request is sent. The block convention is a NanoCore-style hypothesis, not a confirmed PD200 transfer profile. Run `dist/tonecore-cli trace CAPTURE.json FILE.fmu` for JSON comparison after a local build.
 
