@@ -35,10 +35,7 @@ jobs:
           xcrun swiftc --version
           xcodebuild -version
       - name: Test device-driven RCSP transfer
-        run: |
-          mkdir -p build
-          xcrun swiftc -swift-version 5 -O Sources/PadRCSPTransfer.swift Sources/BluetoothOTAProtocol.swift Sources/JieliHashPair.swift Sources/PadWriteAdmission.swift Sources/RCSPInstallSession.swift Experimental/RCSP/Tests/main.swift -o build/rcsp-tests
-          ./build/rcsp-tests
+        run: bash Experimental/RCSP/test.sh
       - name: Compile, test, sign and bundle application
         env:
           POCKETFX_NO_REVEAL: '1'
