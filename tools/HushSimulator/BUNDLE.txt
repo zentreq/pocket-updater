@@ -1,0 +1,8 @@
+HUSH / Pocket FX browser simulator
+Extract the complete ZIP, then run: python3 serve.py
+Open http://127.0.0.1:8765 and click Start simulator.
+Requires a modern browser with WebAssembly and AudioWorklet, and 48 kHz audio.
+The simulator starts muted. Set MASTER and explicitly Enable output.
+Use headphones with microphone input. Mock Bluetooth only; no physical device writes.
+BUILD.json identifies the exact firmware source. SHA256SUMS verifies the files.
+Source is available to authorized users in the pinned Pocket FX repository.
