@@ -1,0 +1,7 @@
+dist/
+*.fmu
+*.bin
+*.dump
+*.log
+.DS_Store
+__pycache__/

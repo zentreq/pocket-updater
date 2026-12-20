@@ -1,0 +1,50 @@
+name: ToneCore macOS arm64 (build only)
+on:
+  push:
+    branches: ['build-only/tonecore']
+    paths:
+      - 'build-only/tonecore/**'
+      - '.github/workflows/tonecore-build-only.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tonecore-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: build-only/tonecore
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Record toolchain
+        run: |
+          sw_vers
+          uname -m
+          xcrun swiftc --version
+          test "$(uname -m)" = arm64
+      - name: Build, test and sign
+        run: bash scripts/build-macos.sh
+      - name: Verify native app and archive
+        run: |
+          app="dist/ToneCore.app"
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --verify --deep --strict "$app"
+          lipo -verify_arch arm64 "$app/Contents/MacOS/ToneCore"
+          unzip -tq dist/ToneCore-0.1.0-macOS-arm64.zip
+          test -s dist/SHA256SUMS.txt
+      - name: Upload compiled app only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ToneCore-0.1.0-macOS-arm64
+          path: |
+            build-only/tonecore/dist/ToneCore-0.1.0-macOS-arm64.zip
+            build-only/tonecore/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14

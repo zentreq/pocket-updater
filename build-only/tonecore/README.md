@@ -1,0 +1,21 @@
+# ToneCore — Apple Silicon build-only
+
+Standalone native SwiftUI USB firmware laboratory for LIVTRA PD200-model pedals: VELRIX, AETHER, CORVEN and ZENITH. This branch is a build-only copy. It contains original host tooling and synthetic tests, not device firmware, bootloader dumps, vendor executables, private research or private test fixtures.
+
+**Status: read-only.** USB and MIDI endpoint discovery, optional DFU enumeration, signed FMU inspection/decode/export, backup-file comparison, offline DFU trace inspection, compatibility planning and local diagnostic export. No physical flash acquisition, writes, restore, bootloader entry, or cross-model installation.
+
+## Native Mac build
+```sh
+cd build-only/tonecore
+bash scripts/build-macos.sh
+open dist/ToneCore.app
+```
+Requires Apple Xcode Command Line Tools on macOS, arm64, target macOS 12+. Local ad hoc signing only, not notarized. The script runs a test-only CLI with generated synthetic signatures and a separate production-key CLI selftest. The test signer is excluded from production executables; the parser in production accepts only the pinned publisher's public verification key.
+
+The GitHub workflow publishes the compiled app ZIP and SHA256SUMS.txt if compilation and checks succeed. No actual pedal or vendor FMU is used in CI.
+
+## Research credit
+
+[re-nanocore](https://github.com/jcuhnoio/re-nanocore) published the separate signed-container decoder and successful raw OS application modification/restoration precedent. The offline trace inspector accepts its documented payload-free control JSON schema (including simulation traces), without performing USB requests, inferring erase geometry, or treating NanoCore descriptors as PD200 ones. The raw DFU path, partitions and processor architecture are distinct; no cross-device commands are shared or assumed.
+
+In particular, the published [raw OS DFU notes](https://github.com/jcuhnoio/re-nanocore/blob/main/tools/custom_fx/RAW_DFU.txt) distinguish the historical hardware-confirmed experiment from the later mock-tested reusable tool. [Host protocol notes](https://github.com/jcuhnoio/re-nanocore/blob/main/docs/protocol.txt) describe the sandboxed host capture methodology. No upstream code or proprietary binaries copied.
