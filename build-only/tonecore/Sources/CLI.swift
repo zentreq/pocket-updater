@@ -76,6 +76,14 @@ import Foundation
         }
         let good=try bulk(bulkRecords)
         try expect(good.isolatedSessionConsistent && good.compare(sample,label:"synthetic").exactDataPhase,"bulk sequence and exact payload hashes")
+        try expect(!good.matchesPinnedChunkSize,"small synthetic profile is not pinned host profile")
+        let long=Data(repeating:0x42,count:2048)+Data([7])
+        let pinned=[rec(1,1,0,0,2049,12),rec(129,1,0,0,0,12),
+            rec(1,2,0,2048,0,2060,sha256(long.prefix(2048))),rec(129,2,0,0,2048,12),
+            rec(1,2,0,1,2048,2060,sha256(long.suffix(1)),true),rec(129,2,0,0,2049,12),
+            rec(1,3,0,0,2049,12),rec(129,3,0,0,0,12)]
+        let observed=try bulk(pinned)
+        try expect(observed.matchesPinnedChunkSize && observed.isolatedSessionConsistent && observed.compare(long,label:"synthetic").exactDataPhase,"pinned 2048-byte chunk profile")
         var badBulk=bulkRecords; badBulk[7]=rec(129,2,0,0,4,12)
         try expect(!(try bulk(badBulk)).isolatedSessionConsistent,"wrong cumulative ack")
         badBulk=bulkRecords; badBulk[6]=rec(1,2,0,1,4,16,sha256(sample.suffix(1)),false)

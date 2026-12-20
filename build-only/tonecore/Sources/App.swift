@@ -273,6 +273,7 @@ struct ContentView: View {
                         HStack {small("Announced bytes",t.announcedBytes.map{String($0)} ?? "Absent"); small("Finalized bytes",t.finalizedBytes.map{String($0)} ?? "Absent")}
                         small("Observed OUT / IN endpoints",t.outEndpoints.map{String(format:"%02X",$0)}.joined(separator:", ")+" / "+t.inEndpoints.map{String(format:"%02X",$0)}.joined(separator:", "),mono:true)
                         small("Observed data wire lengths",t.observedDataWireLengths.map{String($0)}.joined(separator:", "))
+                        small("Pinned host chunk profile",t.matchesPinnedChunkSize ? "2,048-byte chunks / 2,060-byte wire frames" : "Not matched (or incomplete capture)")
                         small("Start / finish responses",(t.validStartAcknowledgement ? "Valid" : "Unconfirmed")+" / "+(t.validFinishAcknowledgement ? "Valid" : "Unconfirmed"))
                         small("Static session consistency",t.isolatedSessionConsistent ? "Consistent captured framing and responses" : "Incomplete or inconsistent evidence")
                         small("Unverified padding",String(t.paddingWithoutEvidence))

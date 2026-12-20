@@ -42,6 +42,7 @@ struct BulkTraceReport: Codable {
     let validFinishAcknowledgement: Bool
     let cumulativeAcknowledgementsComplete: Bool
     let observedDataWireLengths: [Int]
+    let matchesPinnedChunkSize: Bool
     let paddingWithoutEvidence: Int
     let preambleRecords: Int
     let framingIssues: [String]
@@ -162,7 +163,7 @@ struct BulkTraceReport: Codable {
             transferCount:cap.bulks.count,outEndpoints:outs.sorted(),inEndpoints:ins.sorted(),
             announcedBytes:announced,finalizedBytes:finalized,chunks:chunks,acknowledgedDataChunks:acks,
             validStartAcknowledgement:startAck,validFinishAcknowledgement:finishAck,cumulativeAcknowledgementsComplete:!chunks.isEmpty && acks==chunks.count,
-            observedDataWireLengths:lengths.sorted(),paddingWithoutEvidence:paddingUnknown,preambleRecords:preamble,
+            observedDataWireLengths:lengths.sorted(),matchesPinnedChunkSize:!chunks.isEmpty && lengths == Set([2060]) && chunks.dropLast().allSatisfy{$0.length == 2048} && (1...2048).contains(chunks.last?.length ?? 0),paddingWithoutEvidence:paddingUnknown,preambleRecords:preamble,
             framingIssues:frameProblems,sequenceIssues:seqProblems,issueCount:count,isolatedSessionConsistent:consistent)
     }
 }

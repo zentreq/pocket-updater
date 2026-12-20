@@ -6,7 +6,7 @@ Standalone native SwiftUI USB firmware laboratory for LIVTRA PD200-model pedals:
 
 ## 0.1.3 — FDU1 bulk trace lab
 - Imports normalized bulk-transfer header metadata and payload hashes, without generating or sending USB frames.
-- Checks announced/finalized lengths, data offsets, cumulative acknowledgements, endpoint consistency, fixed observed wire length and zero-padding evidence.
+- Checks announced/finalized lengths, data offsets, cumulative acknowledgements, endpoint consistency, fixed observed wire length, the pinned 2048-byte payload/2060-byte wire profile, and zero-padding evidence.
 - Compares actual captured data hashes against the complete signed FMU and decoded application separately. Static host analysis points to the full signed FMU stream, not raw application bytes; hardware capture still required.
 - Report consistency is not device authentication, flash acceptance, signature enforcement or recovery.
 
