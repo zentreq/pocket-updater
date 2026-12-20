@@ -8,13 +8,18 @@ import zipfile
 import build_hush as b
 
 
+FIXTURE_COMMIT = "a" * 40
+
+
 class BuilderTests(unittest.TestCase):
     def test_revision(self):
-        with patch.object(b, "revision", return_value=b.PIN):
-            b.verify_pin(Path("unused"))
+        with patch.object(b, "revision", return_value=FIXTURE_COMMIT):
+            b.verify_pin(Path("unused"), FIXTURE_COMMIT)
+            with self.assertRaises(ValueError):
+                b.verify_pin(Path("unused"), "main")
         with patch.object(b, "revision", return_value="0" * 40):
             with self.assertRaises(ValueError):
-                b.verify_pin(Path("unused"))
+                b.verify_pin(Path("unused"), FIXTURE_COMMIT)
 
     def test_bundle(self):
         with tempfile.TemporaryDirectory() as d:
@@ -27,7 +32,7 @@ class BuilderTests(unittest.TestCase):
             license = root / "license"
             license.write_text("fixture license")
             out = root / "out"
-            artifact = b.package(web, license, license, out, "fixture emcc")
+            artifact = b.package(web, license, license, out, "fixture emcc", FIXTURE_COMMIT)
             with zipfile.ZipFile(artifact) as z:
                 self.assertIsNone(z.testzip())
                 self.assertNotIn("private.fwsc", z.namelist())
@@ -37,11 +42,11 @@ class BuilderTests(unittest.TestCase):
             self.assertTrue(artifact.with_suffix(".zip.sha256").read_text().startswith(hashlib.sha256(artifact.read_bytes()).hexdigest()))
             (web / "hush.wasm").write_bytes(b"not wasm")
             with self.assertRaises(ValueError):
-                b.package(web, license, license, out, "fixture emcc")
+                b.package(web, license, license, out, "fixture emcc", FIXTURE_COMMIT)
             (web / "hush.wasm").unlink()
             (web / "hush.wasm").symlink_to(license)
             with self.assertRaises(ValueError):
-                b.package(web, license, license, out, "fixture emcc")
+                b.package(web, license, license, out, "fixture emcc", FIXTURE_COMMIT)
 
 
 if __name__ == "__main__":
