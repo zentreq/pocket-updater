@@ -36,9 +36,10 @@ jobs:
           app="dist/ToneCore.app"
           plutil -lint "$app/Contents/Info.plist"
           codesign --verify --deep --strict "$app"
-          lipo -verify_arch arm64 "$app/Contents/MacOS/ToneCore"
+          test "$(lipo -archs "$app/Contents/MacOS/ToneCore")" = arm64
           unzip -tq dist/ToneCore-0.1.0-macOS-arm64.zip
           test -s dist/SHA256SUMS.txt
+          shasum -a 256 -c dist/SHA256SUMS.txt
       - name: Upload compiled app only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
