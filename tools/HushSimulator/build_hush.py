@@ -4,13 +4,13 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
 import zipfile
 
-PIN = "2aaa8c262d86a407a3c00f8ff0a9123d5ef459fe"
 FILES = ("index.html", "panel.js", "worklet.js", "hush.wasm")
 HERE = Path(__file__).resolve().parent
 
@@ -23,12 +23,12 @@ def revision(source):
     return subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
 
 
-def verify_pin(source):
-    if revision(source) != PIN:
-        raise ValueError(f"Expected Pocket FX commit {PIN}; refusing a different revision")
+def verify_pin(source, commit):
+    if not re.fullmatch(r"[a-f0-9]{40}", commit) or revision(source) != commit:
+        raise ValueError("Source must match the reviewed full commit ID")
 
 
-def package(web, license_file, font_license, out, emcc_version):
+def package(web, license_file, font_license, out, emcc_version, commit):
     """Only package tested browser files; never include target images or credentials."""
     content = {}
     for name in FILES:
@@ -41,7 +41,7 @@ def package(web, license_file, font_license, out, emcc_version):
     for name, path in [("LICENSE", license_file), ("Spleen-LICENSE.txt", font_license),
                        ("serve.py", HERE / "serve.py"), ("README.txt", HERE / "BUNDLE.txt")]:
         content[name] = path.read_bytes()
-    content["BUILD.json"] = (json.dumps({"source": "zentreq/pocket-fx", "commit": PIN,
+    content["BUILD.json"] = (json.dumps({"commit": commit,
         "emcc": emcc_version, "test": "Node actual-WASM smoke passed before packaging",
         "radio": "mock", "hardware": "not emulated"}, indent=2) + "\n").encode()
     content["SHA256SUMS"] = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n"
@@ -68,8 +68,8 @@ def package(web, license_file, font_license, out, emcc_version):
     return target
 
 
-def build(source, out):
-    verify_pin(source)
+def build(source, out, commit):
+    verify_pin(source, commit)
     for tool in ("emcc", "node", "git", "make"):
         if not shutil.which(tool):
             raise RuntimeError(f"Required tool missing: {tool}")
@@ -79,19 +79,20 @@ def build(source, out):
         archive = root / "source.tar"
         # Git archive ignores local edits, ignored vendor binaries and stale build outputs.
         run("git", "-C", str(source), "archive", "--format=tar", "-o", str(archive),
-            PIN, "firmware/hush", "firmware/src")
+            commit, "firmware/hush", "firmware/src")
         with tarfile.open(archive) as tar:
             tar.extractall(root, filter="data")
         hush = root / "firmware/hush"
         run("make", "web-test", cwd=hush)
         for name in ("panel.js", "worklet.js"):
             run("node", "--check", str(hush / "build/web" / name))
-        return package(hush / "build/web", HERE.parents[1] / "LICENSE", hush / "Spleen-LICENSE.txt", out, version)
+        return package(hush / "build/web", HERE.parents[1] / "LICENSE", hush / "Spleen-LICENSE.txt", out, version, commit)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path, help="Pocket FX checkout at pinned commit")
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--commit", required=True, help="Reviewed full source commit ID")
     args = parser.parse_args()
-    print(build(args.source.resolve(), args.out.resolve()))
+    print(build(args.source.resolve(), args.out.resolve(), args.commit))

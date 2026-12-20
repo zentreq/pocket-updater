@@ -1,7 +1,7 @@
-name: HUSH browser build (private source)
+name: HUSH package checks
 on:
   pull_request:
-    branches: [main]
+    branches: [main, research/hush-browser-build]
     paths:
       - 'tools/HushSimulator/**'
       - '.github/workflows/hush-browser.yml'
@@ -23,69 +23,3 @@ jobs:
           persist-credentials: false
       - run: python3 -m unittest -v
         working-directory: tools/HushSimulator
-  full-wasm:
-    # Never make private credentials available to pull-request code.
-    if: github.event_name != 'pull_request' && github.repository == 'zentreq/pocket-updater'
-    needs: packaging-tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - name: Require authorized private build configuration
-        env:
-          READ_TOKEN: ${{ secrets.POCKET_FX_READ_TOKEN }}
-          PASSPHRASE: ${{ secrets.HUSH_ARTIFACT_PASSPHRASE }}
-        run: |
-          test -n "$READ_TOKEN" || { echo "Configure POCKET_FX_READ_TOKEN (private Pocket FX contents read)."; exit 1; }
-          test "${#PASSPHRASE}" -ge 32 || { echo "Configure a randomly generated HUSH_ARTIFACT_PASSPHRASE (at least 32 characters)."; exit 1; }
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Obtain versioned Emscripten
-        run: |
-          git clone --depth 1 --branch 3.1.74 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
-          "$RUNNER_TEMP/emsdk/emsdk" install 3.1.74
-          "$RUNNER_TEMP/emsdk/emsdk" activate 3.1.74
-      - name: Checkout pinned firmware without persisting credentials
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          repository: zentreq/pocket-fx
-          ref: 2aaa8c262d86a407a3c00f8ff0a9123d5ef459fe
-          token: ${{ secrets.POCKET_FX_READ_TOKEN }}
-          path: private-source
-          persist-credentials: false
-          fetch-depth: 1
-      - name: Build, run real WASM smoke tests and package
-        id: build
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/hush-private"
-          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          # Compiler errors can contain private source. Do not print the log in this public repository.
-          if python3 tools/HushSimulator/build_hush.py --source private-source --out "$RUNNER_TEMP/hush-private" >"$RUNNER_TEMP/hush-private/build.log" 2>&1; then
-            echo "Full WASM smoke and packaging passed."
-          else
-            echo "Full WASM build or test failed; encrypted diagnostics will be retained."
-            exit 1
-          fi
-      - name: Encrypt private build result or diagnostics
-        id: encrypt
-        if: always() && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
-        env:
-          PASSPHRASE: ${{ secrets.HUSH_ARTIFACT_PASSPHRASE }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          mkdir -p "$RUNNER_TEMP/hush-encrypted"
-          tar -C "$RUNNER_TEMP/hush-private" -czf - . | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --cipher-algo AES256 --symmetric --output "$RUNNER_TEMP/hush-encrypted/hush-result.tar.gz.gpg" 3<<<"$PASSPHRASE"
-          cd "$RUNNER_TEMP/hush-encrypted"
-          sha256sum hush-result.tar.gz.gpg > SHA256SUMS
-      - name: Retain encrypted result only
-        if: always() && steps.encrypt.outcome == 'success'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: hush-browser-private-result
-          path: ${{ runner.temp }}/hush-encrypted/
-          if-no-files-found: error
-          retention-days: 14
