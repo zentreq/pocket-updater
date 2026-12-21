@@ -42,6 +42,7 @@ final class Model: ObservableObject {
     private var stereoSession:(backupSHA:String, location:UInt32)?
     private var stereoResumeTicket:StereoResumeTicket?
     private var stereoCrossflashAuthorization:String?
+    private var stereoUnboundAuthorization:String?
     var canBackUpStereo:Bool {
         guard let d=detected else{return false}
         return !busy && OTA.galaxiaStock(d.identity) && ports==[d.port]
@@ -131,7 +132,7 @@ final class Model: ObservableObject {
             guard let b=galaxiaBackup,b.permits(p,device:d.identity,crossflash:true) else {
                 return "Preserve the original 1 MiB flash first. Crossflash requires a verified native backup."
             }
-            if b.nativeManifest != nil,OTA.galaxiaSDK(d.identity),stereoSession?.backupSHA != b.sha256 {
+            if b.nativeManifest != nil,OTA.galaxiaSDK(d.identity),stereoSession?.backupSHA != b.sha256 && stereoUnboundAuthorization != p.sha {
                 return "The current SDK instance is not bound to this backup in this app session. For safety use the upstream same-unit recovery procedure."
             }
             return nil
@@ -145,6 +146,28 @@ final class Model: ObservableObject {
         return nil
     }
     var canUpdate: Bool { updateBlocker == nil }
+    var canAuthorizeUnboundStereo:Bool {
+        guard !busy,let d=detected,let p=package,let b=galaxiaBackup else{return false}
+        return OTA.galaxiaSDK(d.identity) && p.isGalaxia &&
+            b.nativeManifest != nil && b.permits(p,device:d.identity,crossflash:true) &&
+            stereoSession?.backupSHA != b.sha256 && stereoUnboundAuthorization != p.sha
+    }
+    func authorizeUnboundStereo() {
+        guard canAuthorizeUnboundStereo,let d=detected,let p=package,let b=galaxiaBackup else{return}
+        let alert=NSAlert()
+        alert.messageText="Experimental unbound SDK crossflash"
+        alert.informativeText="This SDK firmware has no same-session binding to the original backup. The SDK identity and USB location do NOT prove physical ownership. Continue only if you have independently restored and cold-booted this exact Galaxia through ROM recovery. Package: "+p.product+". Backup: "+b.identity+". This can leave the pedal unbootable."
+        let f=NSTextField(frame:NSRect(x:0,y:0,width:350,height:24))
+        f.placeholderString="Type FORCE GALAXIA CROSSFLASH"
+        alert.accessoryView=f
+        alert.addButton(withTitle:"Authorize Experimental Write")
+        alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn,
+              f.stringValue=="FORCE GALAXIA CROSSFLASH",
+              detected==d,package?.sha==p.sha,galaxiaBackup==b else{return}
+        stereoUnboundAuthorization=p.sha
+        append("Experimental unbound SDK crossflash authorized for selected package; native backup and live USB location will be rechecked before writing.")
+    }
     private func backupHash(_ data: Data) -> String { SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined() }
     private func append(_ s: String) { log += "\(DateFormatter.localizedString(from:Date(),dateStyle:.none,timeStyle:.medium))  \(s)\n" }
     private func updater(_ transport: CoreTransport) -> Updater {
@@ -336,7 +359,7 @@ final class Model: ObservableObject {
         panel.message="Select the native backup folder (preferred) or original V04 .bin from gx_flash.py backup."
         panel.canChooseDirectories=true;panel.canChooseFiles=true;panel.allowsMultipleSelection=false
         guard panel.runModal() == .OK,let url=panel.url else{return}
-        galaxiaBackup=nil;stereoSession=nil;stereoCrossflashAuthorization=nil;stereoResumeTicket=nil;busy=true;status="Verifying stereo-pedal original backup…"
+        galaxiaBackup=nil;stereoSession=nil;stereoCrossflashAuthorization=nil;stereoUnboundAuthorization=nil;stereoResumeTicket=nil;busy=true;status="Verifying stereo-pedal original backup…"
         work.async{
             do {
                 let b=try GalaxiaBackupEvidence.verify(url,hash:self.backupHash)
@@ -1271,7 +1294,8 @@ final class Model: ObservableObject {
         let evidence=backup, fmRecovery=fm1Recovery, gxBackup=galaxiaBackup, gxSession=stereoSession
         let resumeTicket=stereoResumeTicket,resuming=d.identity=="ota-SDK-Galaxia_900"
         let crossConsent=stereoCrossflashAuthorization==p.sha
-        stereoCrossflashAuthorization=nil
+        let unboundConsent=stereoUnboundAuthorization==p.sha
+        stereoCrossflashAuthorization=nil;stereoUnboundAuthorization=nil
         if p.isGalaxia,let b=gxBackup,b.needsCrossflashConsent(p,device:d.identity),!crossConsent {return}
         if !p.isFM1,!p.isGalaxia,let evidence=evidence {
             UserDefaults.standard.set(evidence.directory.path,forKey:"RecoveryBackupPath")
@@ -1309,8 +1333,12 @@ final class Model: ObservableObject {
                         if OTA.galaxiaStock(d.identity) {
                             guard try self.stereoSerialHash(usb)==m.usb_serial_sha256 else{throw FXError("Stock USB serial differs from the original native backup. Select the corresponding physical pedal's backup.")}
                         }else{
-                            guard let session=gxSession,session.backupSHA==b.sha256,session.location==usb.location else{
-                                throw FXError("SDK bridge is not bound to this original backup at this USB location.")
+                            let bound = gxSession?.backupSHA == b.sha256 && gxSession?.location == usb.location
+                            guard bound || (unboundConsent && OTA.galaxiaSDK(d.identity) && m.usb_location != 0 && usb.location != 0) else {
+                                throw FXError("SDK bridge is unbound. Explicit experimental authorization or valid session required.")
+                            }
+                            if !bound {
+                                DispatchQueue.main.async {self.append("WARNING: Unbound experimental SDK write; backup identity is not independently tied to this physical device.")}
                             }
                         }
                     }
@@ -1617,6 +1645,10 @@ struct ContentView: View {
                 }
                 if model.package?.pendelRollback == true {
                     Text("Rollback uses your existing compatible same-unit recovery backup. Only resume your own interrupted update. This restores the Pendel app, not the original Fame raw flash.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+                if model.canAuthorizeUnboundStereo {
+                    Button("Experimental: Authorize Unbound Galaxia Crossflash") {model.authorizeUnboundStereo()}
+                        .buttonStyle(.bordered).tint(.orange)
                 }
                 HStack { Button(model.package?.pendelRollback == true ? "Restore Pendel 1.1.0" : (model.detected?.identity.hasPrefix("ota-")==true ? "Resume Update":"Flash Firmware")) { model.requestFirmwareUpdate() }.buttonStyle(.borderedProminent).tint(Color(nsColor:.labelColor)).disabled(!model.canUpdate);Spacer() }
             }
