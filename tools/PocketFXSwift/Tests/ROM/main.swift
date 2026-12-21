@@ -349,8 +349,8 @@ if let path=ProcessInfo.processInfo.environment["POCKET_GALAXIA_FIXTURES"]?.spli
 let restoreStock=Data(repeating:0x42,count:GalaxiaBackupEvidence.size)
 var restoreBefore=restoreStock
 restoreBefore[0x4000]=0x99;restoreBefore[0xfefff]=0x99
-let restorePlan=try StereoRestorePlan(before:restoreBefore,stock:restoreStock)
-check(restorePlan.sectors==[0x4000,0xfe000],"only changed sectors planned")
+let stereoRawPlan=try StereoRestorePlan(before:restoreBefore,stock:restoreStock)
+check(stereoRawPlan.sectors==[0x4000,0xfe000],"only changed sectors planned")
 var wrongProtected=restoreBefore;wrongProtected[0x3fff]=0
 reject("changed boot head"){_=try StereoRestorePlan(before:wrongProtected,stock:restoreStock)}
 wrongProtected=restoreBefore;wrongProtected[0xff000]=0
@@ -358,15 +358,15 @@ reject("changed factory sector"){_=try StereoRestorePlan(before:wrongProtected,s
 let restorePipe=PipeFixture(),restoreBulk=ROMBulk(restorePipe)
 restoreBulk.flashSize=GalaxiaBackupEvidence.size
 let goodPage=restoreStock.subdata(in:0x4000..<0x4100)
-reject("no protected head erase"){try restoreBulk.stereoErase(0x3000,plan:restorePlan)}
-reject("no protected factory erase"){try restoreBulk.stereoErase(0xff000,plan:restorePlan)}
-reject("no unplanned erase"){try restoreBulk.stereoErase(0x5000,plan:restorePlan)}
-reject("no wrong page bytes"){try restoreBulk.stereoProgram(0x4000,data:Data(repeating:0,count:256),plan:restorePlan)}
-reject("no crossing protected page"){try restoreBulk.stereoProgram(0xff000,data:goodPage,plan:restorePlan)}
+reject("no protected head erase"){try restoreBulk.stereoErase(0x3000,plan:stereoRawPlan)}
+reject("no protected factory erase"){try restoreBulk.stereoErase(0xff000,plan:stereoRawPlan)}
+reject("no unplanned erase"){try restoreBulk.stereoErase(0x5000,plan:stereoRawPlan)}
+reject("no wrong page bytes"){try restoreBulk.stereoProgram(0x4000,data:Data(repeating:0,count:256),plan:stereoRawPlan)}
+reject("no crossing protected page"){try restoreBulk.stereoProgram(0xff000,data:goodPage,plan:stereoRawPlan)}
 check(restorePipe.writes.isEmpty,"blocked restore commands never reach USB")
 restorePipe.replies=[Array(repeating:0,count:16),validStatus,ROMBackup.le(0x53425355,4)+ROMBackup.le(2,4)+[0,0,0,0,0]]
-try restoreBulk.stereoErase(0x4000,plan:restorePlan)
-try restoreBulk.stereoProgram(0x4000,data:goodPage,plan:restorePlan)
+try restoreBulk.stereoErase(0x4000,plan:stereoRawPlan)
+try restoreBulk.stereoProgram(0x4000,data:goodPage,plan:stereoRawPlan)
 check(restorePipe.writes.count==3 && Array(restorePipe.writes[0][15..<17])==[0xfb,0x01] && Array(restorePipe.writes[1][15..<17])==[0xfb,0x04] && Data(restorePipe.writes[2])==goodPage,"exact sector and 256-byte page BOT framing")
 let restoreArgs=["--gx-restore","--source","/tmp/original","--output","/tmp/rollback","--sha256",String(repeating:"a",count:64),"--location","1"]
 try BackupRunner.validateAdministratorArguments(restoreArgs)
