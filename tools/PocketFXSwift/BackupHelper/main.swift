@@ -5,6 +5,26 @@ import Darwin
 var outputFolder: URL?
 do {
     let jobArgs=Array(CommandLine.arguments.dropFirst())
+    if ["--gx-restore","--gx-check-restore"].contains(jobArgs.first ?? "") {
+        guard geteuid()==0 else{throw FXError("Stereo raw restore requires administrator authorization.")}
+        let args=try StereoRestoreArguments(jobArgs)
+        let stock=try args.verifiedSource(hash:ROMBackup.sha256)
+        if jobArgs.first=="--gx-check-restore" {
+            try ROMFiles.checkDestination(args.output)
+            ROMBackup.emit("ready",["destination_checked":true]);ROMBackup.emit("helper_exit",["status":0]);exit(0)
+        }
+        _=try ROMFiles.validate(args.output);outputFolder=args.output
+        let resources=URL(fileURLWithPath:CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/Backup")
+        let loader=Array(try Data(contentsOf:resources.appendingPathComponent("wl82loader.bin")))
+        try ROMBackup.verifyReader(loader)
+        do {
+            let connection=try NativeUSB.open(expectedLocation:args.location);defer{connection.close()}
+            let bulk=ROMBulk(connection),reader=ROMReader(bulk)
+            let id=try reader.start(loader,stereo:true)
+            try StereoNativeRestore.run(reader,bulk:bulk,flashID:id,args:args,stock:stock)
+        }
+        ROMBackup.emit("helper_exit",["status":0]);exit(0)
+    }
     if jobArgs.first=="--gx-check-output" {
         guard geteuid()==0 else{throw FXError("Stereo-pedal destination check requires administrator access.")}
         let args=try StereoBackupArguments(jobArgs)

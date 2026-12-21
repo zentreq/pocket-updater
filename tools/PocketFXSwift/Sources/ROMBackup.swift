@@ -106,6 +106,16 @@ final class ROMBulk: ROMCommands {
         let args=ROMBackup.be(address,4)+ROMBackup.be(bytes.count,2)+[0]+ROMBackup.le(crc,2)
         _=try perform(ROMBackup.cdb(0xFB04,args),count:bytes.count,outgoing:bytes,tankWrite:true)
     }
+    func stereoErase(_ address:Int,plan:StereoRestorePlan)throws {
+        guard flashSize==GalaxiaBackupEvidence.size,plan.permitsSector(address) else{throw FXError("Blocked stereo erase outside verified changed sectors.")}
+        _=try perform(ROMBackup.cdb(0xFB01,ROMBackup.be(address,4)),count:16,outgoing:nil,tankWrite:true)
+    }
+    func stereoProgram(_ address:Int,data:Data,plan:StereoRestorePlan)throws {
+        guard flashSize==GalaxiaBackupEvidence.size,plan.permitsPage(address,data:data) else{throw FXError("Blocked stereo page write outside verified restore plan.")}
+        let bytes=Array(data)
+        let args=ROMBackup.be(address,4)+ROMBackup.be(bytes.count,2)+[0]+ROMBackup.le(FirmwarePackage.crc(bytes),2)
+        _=try perform(ROMBackup.cdb(0xFB04,args),count:bytes.count,outgoing:bytes,tankWrite:true)
+    }
     private func perform(_ command:[UInt8],count:Int,outgoing:[UInt8]?,tankWrite:Bool)throws->[UInt8] {
         if let output = outgoing, output.count != count {throw FXError("Invalid USB payload length.")}
         tag &+= 1; if tag == 0 { tag = 1 }
@@ -115,11 +125,11 @@ final class ROMBulk: ROMCommands {
         wrapper += [outgoing == nil ? 0x80 : 0,0,UInt8(command.count)]
         wrapper += command
         wrapper += [UInt8](repeating:0,count:16-command.count)
-        try pipe.send(wrapper,stage:tankWrite ? "Tank firmware command wrapper" : "send backup command wrapper")
+        try pipe.send(wrapper,stage:tankWrite ? "Firmware restore command wrapper" : "send backup command wrapper")
         let result: [UInt8]
-        if let output = outgoing {try pipe.send(output,stage:tankWrite ? "Tank firmware sector payload" : "send RAM reader chunk");result=[]}
-        else {result=try pipe.receive(count,stage:tankWrite ? "Tank firmware reply" : "read backup command data");guard result.count==count else{throw FXError("Short USB data read.")}}
-        let status=try pipe.receive(13,stage:tankWrite ? "Tank firmware status" : "read backup command status")
+        if let output = outgoing {try pipe.send(output,stage:tankWrite ? "Firmware restore payload" : "send RAM reader chunk");result=[]}
+        else {result=try pipe.receive(count,stage:tankWrite ? "Firmware restore reply" : "read backup command data");guard result.count==count else{throw FXError("Short USB data read.")}}
+        let status=try pipe.receive(13,stage:tankWrite ? "Firmware restore status" : "read backup command status")
         guard status.count == 13, OTA.le(status,0,4) == 0x53425355, OTA.le(status,4,4) == Int(tag),
               OTA.le(status,8,4) == 0, status[12] == 0 else { throw FXError("USB command status did not confirm a complete transfer.") }
         return result
@@ -304,5 +314,56 @@ enum StereoNativeBackup {
         let encoder=JSONEncoder();encoder.outputFormatting=[.prettyPrinted,.sortedKeys]
         try save("manifest.json",try encoder.encode(m))
         ROMBackup.emit("complete",["folder":args.output.path,"sha256":digest,"flash_size":size])
+    }
+}
+
+// Explicit restore only. Read-only backup entry points cannot reach this job.
+enum StereoNativeRestore {
+    static func run(_ reader:ROMReader,bulk:ROMBulk,flashID:Int,args:StereoRestoreArguments,stock:Data)throws {
+        guard flashID==GalaxiaBackupEvidence.flashID,reader.tankKey==GalaxiaBackupEvidence.key,
+              reader.flashSize==GalaxiaBackupEvidence.size,ROMBackup.sha256(stock)==args.sha else{throw FXError("Stereo live geometry or backup digest differs.")}
+        let owner=try ROMFiles.validate(args.output),size=reader.flashSize
+        func save(_ name:String,_ data:Data)throws {
+            let path=args.output.appendingPathComponent(name)
+            let h=try ROMFiles.exclusive(path,owner:owner);defer{try? h.close()}
+            try h.write(contentsOf:data);try h.synchronize();try h.close()
+            guard try Data(contentsOf:path)==data else{throw FXError("Rollback file readback differs.")}
+        }
+        func readAll(_ label:String,_ base:Double,_ scale:Double)throws->Data {
+            let deadline=ProcessInfo.processInfo.systemUptime+600
+            var data=Data();data.reserveCapacity(size)
+            for address in stride(from:0,to:size,by:ROMBackup.chunk) {
+                guard ProcessInfo.processInfo.systemUptime<=deadline else{throw FXError("Stereo restore read timed out.")}
+                let bytes=try reader.read(address,ROMBackup.chunk)
+                guard bytes.count==ROMBackup.chunk else{throw FXError("Short stereo flash read.")}
+                data.append(contentsOf:bytes)
+                if address%32768==0 || address+ROMBackup.chunk==size {
+                    ROMBackup.emit("progress",["message":label,"fraction":base+scale*Double(address+ROMBackup.chunk)/Double(size)])
+                }
+            }
+            return data
+        }
+        let a=try readAll("Preserving current flash (1/2)",0,0.15);try save("before-1.bin",a)
+        let b=try readAll("Preserving current flash (2/2)",0.15,0.15);try save("before-2.bin",b)
+        guard a==b,let first=a.first,a.contains(where:{$0 != first}) else{throw FXError("Pre-restore reads differ or are blank; nothing written.")}
+        let plan=try StereoRestorePlan(before:a,stock:stock)
+        try save("rollback.json",try JSONSerialization.data(withJSONObject:["kind":"pocketfx-stereo-pre-restore","sha256":ROMBackup.sha256(a),"target_sha256":args.sha,"bytes":size,"sectors":plan.sectors.count],options:[.sortedKeys,.prettyPrinted]))
+        ROMBackup.emit("rollback_saved",["sectors":plan.sectors.count])
+        let deadline=ProcessInfo.processInfo.systemUptime+900
+        for (i,address) in plan.sectors.enumerated() {
+            guard ProcessInfo.processInfo.systemUptime<=deadline else{throw FXError("Restore write timed out. Keep the pedal powered.")}
+            try bulk.stereoErase(address,plan:plan)
+            for off in stride(from:address,to:address+StereoRestorePlan.sector,by:StereoRestorePlan.page) {
+                let page=stock.subdata(in:off..<off+StereoRestorePlan.page)
+                if page.contains(where:{$0 != 0xff}) {try bulk.stereoProgram(off,data:page,plan:plan)}
+            }
+            ROMBackup.emit("progress",["message":"Restoring original stock: sector \(i+1)/\(plan.sectors.count)","fraction":0.3+0.4*Double(i+1)/Double(plan.sectors.count)])
+        }
+        let restored=try readAll("Verifying restored full flash (1/2)",0.7,0.15)
+        guard restored==stock else{throw FXError("Restored flash does not match original. Keep power connected.")}
+        let again=try readAll("Verifying restored full flash (2/2)",0.85,0.15)
+        guard again==stock else{throw FXError("Second restore readback differs. Keep power connected.")}
+        try save("restored.sha256",Data((args.sha+"\n").utf8))
+        ROMBackup.emit("complete",["sha256":args.sha,"flash_size":size,"sectors":plan.sectors.count])
     }
 }

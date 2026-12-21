@@ -90,3 +90,62 @@ struct StereoBackupArguments {
         output=URL(fileURLWithPath:args[2],isDirectory:true);identity=args[4];location=loc;serialSHA=args[8]
     }
 }
+
+// Session evidence is deliberately not restored from UserDefaults: a loader
+// identity is shared by all SDK builds and cannot prove ownership of a device.
+struct StereoResumeTicket: Equatable {
+    let sourceIdentity:String, product:String, packageSHA:String, backupSHA:String
+    let location:UInt32
+    func permits(_ p:FirmwarePackage,backup b:GalaxiaBackupEvidence,identity:String,location:UInt32)->Bool {
+        self.location != 0 && location==self.location && p.trusted && p.galaxiaCandidate &&
+        p.product==product && p.sha==packageSHA && b.sha256==backupSHA && b.nativeManifest != nil &&
+        OTA.galaxiaNormal(sourceIdentity) && identity=="ota-SDK-Galaxia_900"
+    }
+}
+
+struct StereoRestoreArguments {
+    let source:URL, output:URL, sha:String, location:UInt32
+    init(_ args:[String])throws {
+        guard args.count==9,["--gx-restore","--gx-check-restore"].contains(args[0]),
+              args[1]=="--source",args[2].hasPrefix("/"),args[3]=="--output",args[4].hasPrefix("/"),
+              args[2] != args[4],args[5]=="--sha256",args[6].range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil,
+              args[7]=="--location",let loc=UInt32(args[8]),loc != 0,
+              args.allSatisfy({!$0.utf8.contains(0)}) else{throw FXError("Invalid same-unit stereo restore authorization.")}
+        source=URL(fileURLWithPath:args[2],isDirectory:true);output=URL(fileURLWithPath:args[4],isDirectory:true)
+        sha=args[6];location=loc
+    }
+    func verifiedSource(hash:(Data)->String)throws->Data {
+        let b=try GalaxiaBackupEvidence.verify(source,hash:hash)
+        guard b.nativeManifest != nil,b.sha256==sha else{throw FXError("Restore requires the original verified native dual-read backup folder.")}
+        let bytes=try FirmwareInput.bounded(source.appendingPathComponent("flash_full_1MiB.bin"),maximum:GalaxiaBackupEvidence.size)
+        guard bytes.count==GalaxiaBackupEvidence.size,hash(bytes)==sha else{throw FXError("Backup changed after verification.")}
+        return bytes
+    }
+}
+
+// Same range as the pinned upstream gx_flash.py restore. No boot-head,
+// factory-key, whole-chip erase, arbitrary RAM or arbitrary page writes.
+struct StereoRestorePlan {
+    static let start=0x4000,end=0xff000,sector=0x1000,page=0x100
+    let target:Data
+    let sectors:[Int]
+    init(before:Data,stock:Data)throws {
+        guard before.count==GalaxiaBackupEvidence.size,stock.count==before.count,
+              before.prefix(Self.start)==stock.prefix(Self.start),
+              before.suffix(from:Self.end)==stock.suffix(from:Self.end) else {
+            throw FXError("Original boot head or protected factory sector differs. Wrong unit or unexpected flash layout; nothing written.")
+        }
+        target=stock
+        sectors=Array(stride(from:Self.start,to:Self.end,by:Self.sector)).filter{
+            before[$0..<($0+Self.sector)] != stock[$0..<($0+Self.sector)]
+        }
+    }
+    func permitsSector(_ address:Int)->Bool {
+        address>=Self.start && address<=Self.end-Self.sector && address%Self.sector==0 && sectors.contains(address)
+    }
+    func permitsPage(_ address:Int,data:Data)->Bool {
+        address>=Self.start && address<=Self.end-Self.page && address%Self.page==0 &&
+        permitsSector(address-address%Self.sector) && data.count==Self.page &&
+        data==target.subdata(in:address..<address+Self.page)
+    }
+}

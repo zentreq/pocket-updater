@@ -51,6 +51,21 @@ final class CoreTransport: DeviceTransport {
                 }
             }
         }
+        // Some SDK USB MIDI interfaces appear only in the global endpoint list.
+        // Never pair arbitrary globals: require one known SDK USB device, no
+        // normal entity pairs, exactly one global input/output, matching names
+        // and a subsequent exact SysEx identity before any write.
+        if result.isEmpty,let devices=try? JieliUSBInventory.snapshot(),
+           devices.filter({JieliROMRoute.knownNormal.contains($0.id) || JieliROMRoute.romIDs.contains($0.id)}).count==1,
+           devices.contains(where:{$0.id==JieliROMRoute.galaxiaSDKUSB && $0.location != 0}),
+           MIDIGetNumberOfSources()==1,MIDIGetNumberOfDestinations()==1 {
+            let src=MIDIGetSource(0),dst=MIDIGetDestination(0)
+            let input=midiName(src),output=midiName(dst)
+            let names=[input,output,midiRawName(src),midiRawName(dst)]
+            if src != 0,dst != 0,input==output,names.contains(where:{$0.lowercased().contains("galaxia") || $0.lowercased()=="usb composite device"}) {
+                result.append(DevicePort(source:src,destination:dst,name:input))
+            }
+        }
         return result
     }
     // Read-only inventory, for troubleshooting only. Never admits an excluded port.

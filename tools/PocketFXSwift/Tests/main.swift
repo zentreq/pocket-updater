@@ -753,6 +753,16 @@ if let paths=ProcessInfo.processInfo.environment["POCKET_GALAXIA_FIXTURES"] {
         reject{_=try up.update(p,d,requiredGalaxiaLocation:10)};check(t.arms==0,"preverified USB location cannot change")
         check(gxNative.permits(p,device:"ELEMENTAL PRO_004",crossflash:true) && !gxNative.permits(p,device:"ELEMENTAL PRO_004"),"crossed stock can return to SDK only with original evidence and consent")
         check(try up.update(p,d)==p.product && t.arms==2,"two-phase SDK transfer with physical USB location")
+        let ticket=StereoResumeTicket(sourceIdentity:"Galaxia_004",product:p.product,packageSHA:p.sha,backupSHA:gxNative.sha256,location:9)
+        check(ticket.permits(p,backup:gxNative,identity:"ota-SDK-Galaxia_900",location:9),"bound explicit SDK resume")
+        check(!ticket.permits(p,backup:gxNative,identity:"ota-SDK-Galaxia_900",location:10),"resume different location denied")
+        check(!ticket.permits(p,backup:gxExternal,identity:"ota-SDK-Galaxia_900",location:9),"resume unbound backup denied")
+        check(!ticket.permits(gxOriginal,backup:gxNative,identity:"ota-SDK-Galaxia_900",location:9),"resume different package denied")
+        t.id="ota-SDK-Galaxia_900";t.arms=0;t.gxLocation=9
+        let loader=try up.detect(t.port)
+        reject{_=try up.resumeGalaxia(p,loader,location:10)}
+        check(t.arms==0,"wrong resume location does not arm")
+        check(try up.resumeGalaxia(p,loader,location:9)==p.product && t.arms==1,"explicit resume sends only second-stage arm")
         t.id="Galaxia_004";t.arms=0;t.gxLocation=9;t.gxNextLocation=10
         reject{_=try up.update(p,up.detect(t.port))};check(t.arms==1,"different USB location prevents second arm")
     }

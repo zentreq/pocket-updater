@@ -44,3 +44,5 @@ for id in ["Galaxia_002","Galaxia_004","ELEMENTAL PRO_001","ELEMENTAL PRO_004"] 
 }
 check(JieliROMRoute.profile("SDK-Galaxia_900")?.normal==[JieliROMRoute.galaxiaSDKUSB],"SDK test ID route")
 check(JieliROMRoute.profile("USB Composite Device")==nil && JieliROMRoute.profile("ota-SDK-Galaxia_900")==nil,"USB label and loader not model evidence")
+
+check(JieliROMRoute.describe([JieliUSBDevice(id:JieliROMRoute.galaxiaSDKUSB,location:1)]).contains("Galaxia SDK application or update loader"),"SDK USB shown in diagnostics")

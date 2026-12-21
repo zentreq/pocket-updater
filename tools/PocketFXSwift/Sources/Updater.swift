@@ -52,7 +52,7 @@ final class Updater {
         guard let id = try identity(link), !id.isEmpty else { throw FXError("No valid identity response. Check USB and close other MIDI apps.") }
         log("\(port.name): \(id)"); return Detected(port:port,identity:id)
     }
-    func update(_ pkg: FirmwarePackage, _ device: Detected, requiredGalaxiaLocation:UInt32?=nil) throws -> String {
+    func update(_ pkg: FirmwarePackage, _ device: Detected, requiredGalaxiaLocation:UInt32?=nil, onGalaxiaHandoff:(()->Void)?=nil) throws -> String {
         guard pkg.permits(device.identity) else { throw FXError("Unsupported device or firmware, or already updated.") }
         guard transport.ports() == [device.port] else { throw FXError("Disconnect other MIDI hardware and detect the device again.") }
         let location:UInt32?
@@ -69,13 +69,14 @@ final class Updater {
             progress("Preparing update loader",0); try link.send(OTA.arm)
             if pkg.isFM1 { Thread.sleep(forTimeInterval:2.0) }
             try serve(link,pkg.image,OTA.loaderEnd,10,"Loading updater",fm1:pkg.isFM1)
+            if pkg.isGalaxia {onGalaxiaHandoff?()}
             link.close(); progress("Waiting for update mode",nil)
             // The pinned Pendel BSP's Pocket AMP writer identifies as ota-Pocket AMP_900.
             // Custom installation from the unrelated Fame identity or a pre-existing
             // loader is deliberately disallowed; the current verified backup is required.
             let expected = pkg.isFM1 ? "ota-FM-1_900" : (pkg.usesPendelLoader ? "ota-Pocket AMP_900" : "ota-" + device.identity)
             if let location=location {
-                link = try waitForGalaxia(pkg.product,location:location,loader:true,timeout:40)
+                link = try waitForGalaxia(pkg.product,location:location,loader:true,timeout:60)
             } else {link = try waitFor(expected,40)}
         }
         if let location=location {
@@ -91,6 +92,22 @@ final class Updater {
         progress("Update complete",1); log("Verified restart: \(pkg.product)")
         if pkg.isGalaxia {log("Stereo pedal restart identity verified; this is not byte-for-byte flash readback or proof of a same-version build.")}
         if pkg.isFM1 { log("FM-1 restart identity only; build suffix and exact flashed bytes cannot be read back via this protocol.") }
+        return pkg.product
+    }
+    // Called only after the UI verifies the live-session ticket, exact
+    // package digest, backup and explicit owner confirmation.
+    func resumeGalaxia(_ pkg:FirmwarePackage,_ device:Detected,location:UInt32)throws->String {
+        guard pkg.trusted,pkg.galaxiaCandidate,device.identity=="ota-SDK-Galaxia_900",
+              location != 0,transport.ports()==[device.port],
+              try transport.galaxiaUSBLocation()==location else{throw FXError("SDK resume preconditions failed.")}
+        let link=try transport.open(device.port);defer{link.close()}
+        guard try identity(link)==device.identity,transport.ports()==[device.port],
+              try transport.galaxiaUSBLocation()==location else{throw FXError("SDK loader identity or USB location changed.")}
+        progress("Resuming verified firmware",0);try link.send(OTA.arm)
+        try serve(link,pkg.image,OTA.flashEnd,180,"Writing firmware")
+        link.close();progress("Waiting for restart",nil)
+        let back=try waitForGalaxia(pkg.product,location:location,loader:false,timeout:60);back.close()
+        progress("Update complete",1);log("Verified restart: "+pkg.product)
         return pkg.product
     }
     // A loader is admitted only during a live same-session handoff, at the

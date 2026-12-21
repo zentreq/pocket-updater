@@ -262,6 +262,7 @@ struct BackupRunner {
     let tankProNative: URL
 
     static func validateAdministratorArguments(_ arguments: [String]) throws {
+        if ["--gx-restore","--gx-check-restore"].contains(arguments.first ?? "") {_ = try StereoRestoreArguments(arguments);return}
         if ["--gx-dump","--gx-check-output"].contains(arguments.first ?? "") {_ = try StereoBackupArguments(arguments);return}
         if arguments.first=="--tank-pro-dump" {
             guard arguments.count==7,arguments[1]=="--output",arguments[3]=="--loader",arguments[5]=="--stock",
@@ -356,7 +357,7 @@ struct BackupRunner {
         event(["event":"diagnostic","details":["stage":"administrator helper launched","authorization":"AuthorizationExecuteWithPrivileges"]])
         // The helper owns its USB deadline. Never abandon a running privileged operation.
         var pending = Data(), buffer = [UInt8](repeating:0,count:8192)
-        var lastError = "", expected = ["--check-output","--fm1-check-output","--gx-check-output"].contains(arguments.first ?? "") ? "ready" : "complete"
+        var lastError = "", expected = ["--check-output","--fm1-check-output","--gx-check-output","--gx-check-restore"].contains(arguments.first ?? "") ? "ready" : "complete"
         var completed = false, terminal = false, malformed = false
         func receive(_ line: Data) {
             guard !line.isEmpty else { return }

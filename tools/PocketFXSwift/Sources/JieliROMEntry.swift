@@ -76,11 +76,11 @@ struct JieliROMRoute: Equatable {
         return .waiting
     }
     static func describe(_ devices:[JieliUSBDevice])->String {
-        let jieli = devices.filter{$0.id.vendor==0x4c4a}
+        let jieli = devices.filter{$0.id.vendor==0x4c4a || $0.id==galaxiaSDKUSB}
         guard !jieli.isEmpty else{return "No JieLi USB identifiers observed. This is not a hardware recovery capability test."}
         let ids=Dictionary(grouping:jieli,by:{$0.id})
         return ids.keys.sorted{$0.description<$1.description}.map { id in
-            let label = romIDs.contains(id) ? "ROM VID/PID candidate" : (id==fm1USB ? "shared FM-1 / Galaxia / Elemental Pro normal USB candidate; identify via MIDI" : "unclassified JieLi USB")
+            let label = romIDs.contains(id) ? "ROM VID/PID candidate" : (id==galaxiaSDKUSB ? "Galaxia SDK application or update loader; identify via MIDI" : (id==fm1USB ? "shared FM-1 / Galaxia / Elemental Pro normal USB candidate; identify via MIDI" : "unclassified JieLi USB"))
             return "\(id.description) · \(ids[id]!.count) · \(label)"
         }.joined(separator:"\n")
     }
