@@ -98,6 +98,13 @@ try FileManager.default.createSymbolicLink(at:backupOne,withDestinationURL:backu
 reject { _ = try BackupEvidence.verify(folder:backupFolder,hash:fixtureHash) }
 print("PASS: backup equality, corruption, changed-file evidence, uniform reads, manifest paths, original identity and symlink rejection.")
 reject { try BackupRunner.validateAdministratorArguments(["--diagnose"]) }
+for operation in ["--probe-rom","--probe-tank-v2"] {
+    try BackupRunner.validateAdministratorArguments([operation,"--location","1048576","--registry-id","123"])
+    reject { try BackupRunner.validateAdministratorArguments([operation,"--location","0","--registry-id","123"]) }
+    reject { try BackupRunner.validateAdministratorArguments([operation,"--location","1048576","--registry-id","0"]) }
+    reject { try BackupRunner.validateAdministratorArguments([operation,"--location","1048576","--registry-id","123","--write"]) }
+    reject { try BackupRunner.validateAdministratorArguments([operation,"--location","1048576"]) }
+}
 let routeIdentity = "URM Tour FX_007"
 let adminRoute = BackupMode.administrator
 let standardRoute = BackupMode.standard

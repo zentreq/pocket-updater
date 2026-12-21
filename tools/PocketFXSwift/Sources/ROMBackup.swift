@@ -136,10 +136,22 @@ final class ROMReader {
         guard bytes.count == 16, Array(bytes.prefix(2)) == ROMBackup.be(opcode,2) else { throw FXError("The RAM reader returned an unexpected command response.") }
         return Array(bytes.dropFirst(2))
     }
-    func start(_ bytes: [UInt8], verify: ([UInt8]) throws -> Void = ROMBackup.verifyReader, tank: Bool = false) throws -> Int {
+    // A strict standalone inquiry sends exactly one standard SCSI command.
+    func inquire(strict: Bool = true) throws -> (vendor:String,product:String,revision:String) {
+        let reply = try transport.transfer([0x12,0,0,0,0x24,0],count:36,outgoing:nil)
+        guard reply.count == 36 else { throw FXError("Short SCSI INQUIRY.") }
+        func field(_ range:Range<Int>)->String {
+            String(bytes:reply[range],encoding:.ascii)?.trimmingCharacters(in:.whitespaces) ?? ""
+        }
+        let vendor=field(8..<16),product=field(16..<32),revision=field(32..<36)
+        guard product=="UBOOT1.00", !strict || (vendor=="WL82" && revision=="1.00") else {
+            throw FXError("USB device is not the expected WL82 / UBOOT1.00 / 1.00 ROM loader.")
+        }
+        return (vendor,product,revision)
+    }
+    func start(_ bytes: [UInt8], verify: ([UInt8]) throws -> Void = ROMBackup.verifyReader, tank: Bool = false, strictROM: Bool = false, readChipKey: Bool = true) throws -> Int {
         try verify(bytes)
-        let inquiry = try transport.transfer([0x12,0,0,0,0x24,0],count:36,outgoing:nil)
-        guard inquiry.count == 36, String(bytes:inquiry[16..<32],encoding:.ascii)?.trimmingCharacters(in:.whitespaces) == "UBOOT1.00" else { throw FXError("USB device is not the expected UBOOT1.00 ROM loader.") }
+        _ = try inquire(strict:strictROM)
         for offset in stride(from:0,to:bytes.count,by:ROMBackup.chunk) {
             let chunk = Array(bytes[offset..<min(offset+ROMBackup.chunk,bytes.count)])
             var args = ROMBackup.be(ROMBackup.ram+offset,4)
@@ -149,8 +161,10 @@ final class ROMReader {
             _ = try transport.transfer(ROMBackup.cdb(0xFB06,args),count:chunk.count,outgoing:chunk)
         }
         _ = try response(0xFB08,ROMBackup.be(ROMBackup.ram,4)+ROMBackup.be(1,2))
-        let keyReply = try response(0xFC09,ROMBackup.be(0xAC6900,4))
-        if tank { tankKey = try TankGBackup.chipKey(keyReply) }
+        if readChipKey {
+            let keyReply = try response(0xFC09,ROMBackup.be(0xAC6900,4))
+            if tank { tankKey = try TankGBackup.chipKey(keyReply) }
+        }
         let info = try response(0xFC0A), flashID = OTA.le(info,2,4), capacity = flashID & 255
         guard [0x03,0x16].contains(Int(info[0])), (0x13...0x18).contains(capacity) else { throw FXError("Unsupported flash type or capacity; no flash read was started.") }
         if tank, Int(info[0]) != 3 || capacity != 0x14 { throw FXError("Tank v2 backup requires the expected 1 MiB SPI flash; no flash read started.") }

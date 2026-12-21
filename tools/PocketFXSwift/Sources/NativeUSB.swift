@@ -54,7 +54,7 @@ final class NativeUSB: ROMPipe {
         }
         diagnostic("IOUSBHostDevice cleanup complete")
     }
-    static func open() throws -> NativeUSB {
+    static func open(expectedLocation: UInt32? = nil, expectedRegistryID: UInt64? = nil) throws -> NativeUSB {
         guard geteuid() == 0 else { throw FXError("Native USB capture requires the explicitly authorized administrator backup action.") }
         let deadline = ProcessInfo.processInfo.systemUptime+30
         var found = try services()
@@ -67,6 +67,17 @@ final class NativeUSB: ROMPipe {
         defer { if !transferred { found.forEach { IOObjectRelease($0) } } }
         guard found.count == 1, let service = found.first else { throw FXError(found.isEmpty ? "The device did not enter USB ROM mode." : "More than one ROM device appeared; backup stopped.") }
         guard property(service,"idVendor") == 0x4c4a, property(service,"idProduct") == 0x8057 else { throw FXError("Refused capture: device is not the selected JieLi ROM device.") }
+        if let location=expectedLocation {
+            guard location != 0, property(service,"locationID")==Int(location) else {
+                throw FXError("ROM USB location changed; capture blocked.")
+            }
+        }
+        if let registryID=expectedRegistryID {
+            var actual:UInt64=0
+            guard registryID != 0,IORegistryEntryGetRegistryEntryID(service,&actual)==KERN_SUCCESS,actual==registryID else {
+                throw FXError("ROM registry instance changed; capture blocked.")
+            }
+        }
         let device: IOUSBHostDevice
         do { device = try IOUSBHostDevice(__ioService:service,options:[.deviceCapture],queue:nil,interestHandler:nil); transferred = true }
         catch { throw ROMAccessError("IOUSBHostDevice capture",error,["capture_result":"failed"]) }

@@ -45,6 +45,9 @@ final class Model: ObservableObject {
     @Published var tankProStockResult = ""
     @Published var tankProPhysicalFolder: URL?
     @Published var jieliROMReport = ""
+    // Only a same-session, identified Tank v2 transition admits a RAM probe.
+    @Published private var jieliTankROMDevice: JieliUSBDevice?
+    var canProbeTankROM: Bool { !busy && !flashing && jieliTankROMDevice != nil }
     var selectedROMRoute:JieliROMRoute? {
         guard let d=detected,ports == [d.port],selected==d.port.source else{return nil}
         return JieliROMRoute.profile(d.identity)
@@ -142,6 +145,57 @@ final class Model: ObservableObject {
         do{jieliROMReport=JieliROMRoute.describe(try JieliUSBInventory.snapshot());append(jieliROMReport)}
         catch{jieliROMReport=error.localizedDescription}
     }
+    func requestJieliROMProbe(ram:Bool) {
+        guard !busy,!flashing else{return}
+        let candidate:JieliUSBDevice
+        do {
+            let devices=try JieliUSBInventory.snapshot()
+            let roms=devices.filter{JieliROMRoute.romIDs.contains($0.id)}
+            guard roms.count==1,let rom=roms.first,rom.id==JieliROMRoute.wl82,rom.location != 0,rom.registryID != 0,
+                  !devices.contains(where:{JieliROMRoute.knownNormal.contains($0.id)}),
+                  !ram || jieliTankROMDevice==rom else {
+                throw FXError("Connect only one WL82 ROM. A Tank RAM probe requires a fresh, same-session Tank v2 ROM transition.")
+            }
+            candidate=rom
+        }catch{jieliROMReport=error.localizedDescription;append(jieliROMReport);return}
+        let alert=NSAlert()
+        alert.messageText=ram ? "Inspect Tank v2 flash geometry?" : "Validate WL82 ROM?"
+        alert.informativeText=ram ? "Uses administrator USB capture, verifies the exact bundled reader, uploads it into volatile RAM and queries SPI flash type and capacity. No flash contents read, erase or program command. The reader can remain running until power-cycle. Keep the device connected. Do not initialize a disk." : "Uses administrator USB capture and sends one standard SCSI INQUIRY. No RAM reader, flash read, erase or program command. Do not initialize a disk."
+        alert.addButton(withTitle:ram ? "Inspect Flash" : "Validate ROM");alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn,!busy,!flashing else{return}
+        if ram {guard jieliTankROMDevice==candidate else{return};jieliTankROMDevice=nil}
+        busy=true;consent=false;backupConfirmed=false;fraction=nil;jieliROMReport=""
+        AppDelegate.updating=true;status="Authorizing USB ROM access…"
+        work.async{
+            do {
+                var report=""
+                try BackupRunner().run([ram ? "--probe-tank-v2" : "--probe-rom","--location",String(candidate.location),"--registry-id",String(candidate.registryID)],administrator:true){object in
+                    if object["event"] as? String=="complete" {
+                        if ram,let id=object["flash_id"] as? String,let count=object["flash_bytes"] as? Int {
+                            report="Tank v2 SPI NOR ID "+id+" · "+String(count)+" bytes. Volatile RAM reader ran; no flash contents read or erase/program commands."
+                        }else if !ram,let v=object["vendor"] as? String,let p=object["product"] as? String,let r=object["revision"] as? String {
+                            report="Direct SCSI INQUIRY verified: "+v+" / "+p+" / "+r+". No loader or flash commands."
+                        }
+                    }
+                    if object["event"] as? String=="diagnostic",let details=object["details"],let data=try? JSONSerialization.data(withJSONObject:details,options:[.sortedKeys]),let line=String(data:data,encoding:.utf8){
+                        DispatchQueue.main.async{self.append("ROM probe: "+line)}
+                    }
+                }
+                guard !report.isEmpty else{throw FXError("Probe stopped without an expected result.")}
+                let completedReport=report
+                DispatchQueue.main.async{
+                    self.busy=false;AppDelegate.updating=false;self.jieliROMReport=completedReport
+                    self.status=ram ? "Flash geometry verified. Power-cycle before normal use." : "ROM protocol verified."
+                    self.append(completedReport)
+                }
+            }catch{
+                DispatchQueue.main.async{
+                    self.busy=false;AppDelegate.updating=false;self.jieliROMReport=error.localizedDescription
+                    self.status="ROM probe stopped. No automatic retry.";self.append(self.jieliROMReport)
+                }
+            }
+        }
+    }
     func requestJieliROMEntry() {
         guard canEnterJieliROM,let d=detected,let route=selectedROMRoute else{return}
         let alert=NSAlert()
@@ -160,6 +214,7 @@ final class Model: ObservableObject {
         }
         guard canEnterJieliROM,detected==d else{return}
         let stockInput=proStock,loaderInput=proLoader
+        jieliTankROMDevice=nil
         busy=true;consent=false;backupConfirmed=false;fraction=nil;jieliROMReport=""
         status="Rechecking identity and USB recovery capability…";AppDelegate.updating=true
         work.async{
@@ -185,11 +240,15 @@ final class Model: ObservableObject {
                 DispatchQueue.main.async{self.detected=nil;self.status="Waiting for "+route.rom.description+" at the original USB port…";self.append("Software ROM request sent once; no loader or flash commands.")}
                 let deadline=ProcessInfo.processInfo.systemUptime+20
                 while ProcessInfo.processInfo.systemUptime<deadline {
-                    let observed=route.inspect(try JieliUSBInventory.snapshot(),at:location,midiCount:t.ports().count)
+                    let inventory=try JieliUSBInventory.snapshot()
+                    let observed=route.inspect(inventory,at:location,midiCount:t.ports().count)
                     if observed == .conflict{throw FXError("Unexpected USB recovery identity or location. Do not retry blindly.")}
                     if observed == .arrived {
                         DispatchQueue.main.async{
                             self.ports=[];self.selected=0;self.detected=nil;self.busy=false;AppDelegate.updating=false
+                            if TankGBackup.supported(d.identity) || TankGBackup.customIdentity(d.identity) {
+                                self.jieliTankROMDevice=inventory.first{ $0.id==route.rom && $0.location==location && $0.registryID != 0 }
+                            }
                             self.jieliROMReport="Observed "+route.rom.description+" at the original port. USB descriptor evidence only; no INQUIRY, loader or flash command. Not independent power-on recovery."
                             self.status="USB ROM observed. Do not format the USB disk.";self.append(self.jieliROMReport)
                         }
@@ -1184,6 +1243,10 @@ struct ContentView: View {
                 HStack {
                     Button("Enter ROM…"){model.requestJieliROMEntry()}.buttonStyle(.borderedProminent).disabled(!model.canEnterJieliROM || !probeAvailable)
                     Button("Check USB ROM Devices"){model.inspectJieliROM()}.disabled(model.busy)
+                }
+                HStack {
+                    Button("Validate WL82 ROM…"){model.requestJieliROMProbe(ram:false)}.disabled(!probeAvailable)
+                    Button("Inspect Tank v2 Flash…"){model.requestJieliROMProbe(ram:true)}.disabled(!probeAvailable || !model.canProbeTankROM)
                 }
                 if !model.jieliROMReport.isEmpty {Text(model.jieliROMReport).font(pocketFont(11)).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)}
             }
