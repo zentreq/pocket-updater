@@ -1,0 +1,69 @@
+name: GalaxiaSDK passthrough build-only
+on:
+  push:
+    branches: [build-only/galaxia-passthrough]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: galaxia-passthrough-build-only
+  cancel-in-progress: true
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check out pinned public SDK and BSP
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/GalaxiaSDK"
+          git clone --no-checkout https://github.com/dhilowitz/GalaxiaSDK.git "$sdk"
+          git -C "$sdk" checkout --detach 60820d5780ee0cca42fa96f3a22906d60decc53b
+          git -C "$sdk" submodule update --init --recursive
+          git -C "$sdk" submodule status --recursive
+      - name: Verify SDK-tested toolchain before execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/jieli.tar.xz"
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 -o "$archive" 'https://pkgman.jieliapp.com/s/linux-toolchain'
+          printf '%s  %s\n' a1545cddbc451a06bac43eb5cd96d831470c42a97c5c0b1f98879a20fc7647bd "$archive" | sha256sum --check
+          sh "$RUNNER_TEMP/GalaxiaSDK/tools/get_toolchain.sh" "$RUNNER_TEMP/jieli" "$archive"
+      - name: Compile the unmodified public SDK passthrough example
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/GalaxiaSDK"
+          out="$RUNNER_TEMP/passthrough-candidates"
+          mkdir -p "$out"
+          export JIELI_TOOLCHAIN="$RUNNER_TEMP/jieli/toolchain"
+          (cd "$sdk" && ./build.sh passthrough) | tee "$out/target-build.log"
+          cp "$sdk/build/passthrough/passthrough.bin" "$sdk/build/passthrough/passthrough.elf" "$out/"
+          cp "$sdk/LICENSE" "$out/SDK-LICENSE"
+          cp "$sdk/NOTICE" "$out/SDK-NOTICE"
+      - name: Package and inspect offline candidate using public SDK fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/GalaxiaSDK"
+          source="$RUNNER_TEMP/upstream-sdk-reverb.fwsc"
+          out="$RUNNER_TEMP/passthrough-candidates"
+          curl -fsSL --retry 2 -o "$source" 'https://raw.githubusercontent.com/dhilowitz/GalaxiaSDK/45d83961646602954565695eb312f4708be60823/firmware/reverb.fwsc'
+          printf '%s  %s\n' de31580dad0dd51557cd2ef06fe322db33d6e898bdf32f07aede52b9a7c3f4b9 "$source" | sha256sum --check
+          python3 "$sdk/tools/gx_pkg.py" sdk-files "$source"
+          python3 "$sdk/tools/gx_pkg.py" package "$out/passthrough.bin" "$out/GalaxiaSDK-Passthrough-UNTESTED.fwsc"
+          python3 build-only/drift/inspect-drift-fwsc.py "$out/GalaxiaSDK-Passthrough-UNTESTED.fwsc" "$out/passthrough.bin" --identity SDK-Galaxia_900 --manifest "$out/PASSTHROUGH-MANIFEST.json"
+          cp "$sdk/bsp/LICENSES/Apache-2.0.txt" "$out/AC79-SDK-APACHE-2.0.txt"
+          printf '%s\n' 'Offline experimental build output. Not a release or hardware-qualified firmware. Do not flash. No OEM firmware, private research or backup is included.' > "$out/UNVALIDATED.txt"
+          (cd "$out" && sha256sum *.bin *.elf *.fwsc PASSTHROUGH-MANIFEST.json > SHA256SUMS)
+      - name: Retain temporary unvalidated build outputs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: galaxia-passthrough-build-only-unvalidated
+          path: ${{ runner.temp }}/passthrough-candidates
+          if-no-files-found: error
+          retention-days: 7
