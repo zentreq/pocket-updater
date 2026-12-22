@@ -40,6 +40,11 @@ struct JieliROMRoute: Equatable {
         if identity.range(of:"^SDK-Galaxia_[0-9]{1,8}$",options:.regularExpression) != nil {
             return JieliROMRoute(name:"Galaxia SDK (shared stereo board)",normal:[galaxiaSDKUSB],rom:wl82,needsTankProInputs:false)
         }
+        if identity == "HUSH-I-PRO_056" {
+            // Experimental: shared USB VID/PID and WL82 hypothesis. The
+            // software reboot key has not been validated on HUSH hardware.
+            return JieliROMRoute(name:"HUSH-I Pro v056 (experimental)",normal:[fm1USB],rom:wl82,needsTankProInputs:false)
+        }
         switch identity {
         case "TANK-Gv2_097","TANK-Bv2_099","TANK-B2_099":
             return JieliROMRoute(name:"Tank v2 stock",normal:[sinco],rom:wl82,needsTankProInputs:false)
