@@ -157,7 +157,9 @@ struct FirmwarePackage {
     // stock digests independently matched against the vendor V04 packages.
     static let galaxiaStockPins: [String:String] = [
         "b26f4e5807d18e46bcb08924249d8490ebca135e370afcbc0dca47ca975a0f77":"Galaxia_004",
-        "0642a11425d269b2663e0f3bc695d33773b4f20677bcdd62a474c1b1fd751c14":"ELEMENTAL PRO_004"
+        "0642a11425d269b2663e0f3bc695d33773b4f20677bcdd62a474c1b1fd751c14":"ELEMENTAL PRO_004",
+        // Reconstructed V001: user reports successful physical installation on Elemental Pro.
+        "af3269616a4a04d26f49aea51ab2408b866306875f5eaee652b61e53b45365d5":"ELEMENTAL PRO_001"
     ]
     static let galaxiaSDKPins: Set<String> = [
         "de31580dad0dd51557cd2ef06fe322db33d6e898bdf32f07aede52b9a7c3f4b9",
@@ -299,9 +301,17 @@ struct FirmwarePackage {
             prefix.indices.contains(where:{ i in i+marker.count <= prefix.count && Array(prefix[i..<i+marker.count]) == marker })
         if package.isGalaxia {
             if let stock=stockIdentity {
-                guard count == 7, package.loaderHash == Self.galaxiaStockLoader,
-                      loader.count == 19958, flash.count == (stock=="Galaxia_004" ? 0x42000 : 0x56000),
-                      raw.count == (stock=="Galaxia_004" ? 294900 : 376820) else {
+                let reconstructedV001 = digest == "af3269616a4a04d26f49aea51ab2408b866306875f5eaee652b61e53b45365d5"
+                let standardStock = count == 7 && package.loaderHash == Self.galaxiaStockLoader &&
+                    loader.count == 19958 && flash.count == (stock=="Galaxia_004" ? 0x42000 : 0x56000) &&
+                    raw.count == (stock=="Galaxia_004" ? 294900 : 376820)
+                // V001's complete SHA pins its bytes, including loader and flash entries.
+                // Do not assume it shares V004's byte counts.
+                let pinnedV001 = reconstructedV001 && stock == "ELEMENTAL PRO_001" &&
+                    count == 7 && raw.count == 372724 &&
+                    (16384...0x93000).contains(flash.count) && flash.count % 4096 == 0 &&
+                    (1..<32768).contains(loader.count)
+                guard standardStock || pinnedV001 else {
                     throw FXError("Reviewed stock stereo-pedal package layout differs.")
                 }
             } else {
