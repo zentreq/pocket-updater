@@ -709,7 +709,7 @@ let gxExternal=GalaxiaBackupEvidence(url:URL(fileURLWithPath:"/tmp/owned.bin"),i
 var gxNative=gxExternal;gxNative.nativeManifest=gxManifest
 let gxOriginal=try gxStockFixture("Galaxia_004"),gxOpposite=try gxStockFixture("ELEMENTAL PRO_004")
 check(gxOriginal.galaxiaPinned && gxOpposite.galaxiaPinned,"both synthetic stock package shapes")
-check(!gxOpposite.permits("Galaxia_004"),"direct opposite-stock OTA blocked")
+check(gxOpposite.permits("Galaxia_004"),"opposite-stock package passes identity precheck; native backup and explicit crossflash consent are enforced by update admission")
 check(gxNative.permits(gxOriginal,device:"SDK-Galaxia_900"),"same-model original restore via SDK")
 check(gxNative.needsCrossflashConsent(gxOpposite,device:"SDK-Galaxia_900"),"opposite target requires consent")
 check(!gxNative.permits(gxOpposite,device:"SDK-Galaxia_900") && gxNative.permits(gxOpposite,device:"SDK-Galaxia_900",crossflash:true),"native backup plus explicit crossflash consent")
