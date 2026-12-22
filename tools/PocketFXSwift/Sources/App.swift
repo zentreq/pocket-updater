@@ -520,9 +520,14 @@ final class Model: ObservableObject {
         if p.isGalaxia,let b=galaxiaBackup,b.needsCrossflashConsent(p,device:d.identity) {
             let alert=NSAlert();alert.messageText="Experimental stereo-pedal conversion?"
             alert.informativeText="Original backup: "+b.identity+". Running firmware: "+d.identity+". Target: "+p.product+". You are converting this physical pedal, not performing an ordinary stock update. Stock firmware may interpret settings differently. Keep the original raw backup private, lower audio output and leave USB/power connected. The SDK bridge and exact stock image do not prove this conversion on your unit. Raw restoration uses the native bounded restore action or the documented upstream ROM tool."
-            let f=NSTextField(frame:NSRect(x:0,y:0,width:240,height:24));f.placeholderString="Type CROSSFLASH"
-            alert.accessoryView=f;alert.addButton(withTitle:"Continue");alert.addButton(withTitle:"Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn,f.stringValue=="CROSSFLASH",canUpdate,detected==d,package?.sha==p.sha,galaxiaBackup==b else{return}
+            alert.addButton(withTitle:"Review and Continue");alert.addButton(withTitle:"Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else{return}
+            let final=NSAlert()
+            final.messageText="Confirm stereo-pedal crossflash"
+            final.informativeText="Running: "+d.identity+". Target: "+p.product+". Firmware SHA-256: "+p.sha+". Original native backup: "+b.identity+"."
+            final.addButton(withTitle:"Authorize Crossflash")
+            final.addButton(withTitle:"Cancel")
+            guard final.runModal() == .alertFirstButtonReturn,canUpdate,detected==d,package?.sha==p.sha,galaxiaBackup==b else{return}
             stereoCrossflashAuthorization=p.sha
         }
         confirm=true
@@ -1810,6 +1815,16 @@ struct HushLabView: View {
     @State private var report: HushResearch.Report?
     @State private var resource: [HushResearch.ResourceSlot] = []
     @State private var message = "Choose a locally obtained firmware or resource bank."
+    @State private var hushUSBReport = "USB hardware not inspected."
+    private func inspectHushUSB() {
+        do {
+            let candidates = try JieliUSBInventory.snapshot().filter { $0.id == JieliROMRoute.fm1USB }
+            hushUSBReport = candidates.isEmpty ? "No 4C4A:C755 JieLi USB device detected." : candidates.map { device in
+                let suffix = device.serial.map { String($0.suffix(4)) } ?? "unavailable"
+                return String(format:"Candidate 4C4A:C755 at USB location 0x%08X · serial suffix %@. Shared USB ID; HUSH-I Pro not yet authenticated.",device.location,suffix)
+            }.joined(separator:"\\n")
+        } catch { hushUSBReport = "USB inspection failed: " + error.localizedDescription }
+    }
     @State private var resourceSHA = ""
     @State private var presets: [HushResearch.PresetRecord] = []
     @State private var presetSHA = ""
@@ -1819,6 +1834,9 @@ struct HushLabView: View {
                 Text("HUSH-I Pro and BLACKBOX packages are not authorized for installation. Scan uses the existing identity-only request; hardware compatibility, flash reads and recovery are unverified.")
                     .fixedSize(horizontal: false, vertical: true)
                 ValueRow(key: "Last USB identity", value: identity ?? "Not identified")
+                Button("Inspect HUSH USB Device") { inspectHushUSB() }
+                Text(hushUSBReport).foregroundColor(.secondary).textSelection(.enabled)
+                    .fixedSize(horizontal:false,vertical:true)
                 HStack {
                     Button("Inspect FWSC…") { choose(resourceBank: false) }
                     Button("Inspect PDH / PD40 BIN…") { choose(resourceBank: true) }
