@@ -58,8 +58,13 @@ struct JieliROMRoute: Equatable {
     // A single eligible MIDI pair must also be freshly identified by the caller.
     // The shared normal USB IDs alone do not identify a physical model.
     func preflight(_ devices:[JieliUSBDevice])->UInt32? {
+        // SDK and OTA have dedicated IDs: unrelated HUSH hardware may remain
+        // connected. Shared 4C4A:C755 stock mode retains the strict gate.
+        let candidates = normal == [Self.galaxiaSDKUSB] || normal == [Self.stereoOTAUSB]
+            ? devices.filter({normal.contains($0.id) || Self.romIDs.contains($0.id)})
+            : devices.filter({Self.knownNormal.contains($0.id) || Self.romIDs.contains($0.id)})
         guard devices.filter({Self.romIDs.contains($0.id)}).isEmpty,
-              devices.filter({Self.knownNormal.contains($0.id)}).count == 1 else{return nil}
+              candidates.count == 1 else{return nil}
         let matches=devices.filter{normal.contains($0.id)}
         guard matches.count == 1,let match=matches.first,match.location != 0,
               devices.filter({$0.location == match.location}).count == 1 else{return nil}
