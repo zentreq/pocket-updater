@@ -1719,7 +1719,7 @@ struct ContentView: View {
             Button("Verify Existing Backup…") {model.verifyBackup()}.disabled(model.busy)
         }
 
-        if model.detected.map({OTA.galaxiaStock($0.identity) || OTA.galaxiaSDK($0.identity) || $0.identity=="ota-SDK-Galaxia_900"}) == true || model.galaxiaBackup != nil {stereoCard}
+        if model.detected.map({OTA.galaxiaStock($0.identity) || OTA.galaxiaSDK($0.identity) || OTA.galaxiaOTA($0.identity) || $0.identity=="ota-SDK-Galaxia_900"}) == true || model.galaxiaBackup != nil {stereoCard}
         if model.detected == nil || model.detected.map({OTA.family($0.identity) == "TANK PRO"}) == true || model.tankProBackupFolder != nil || model.tankProPhysicalFolder != nil {
             tankProCard
         }
