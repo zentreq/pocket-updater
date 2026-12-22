@@ -240,6 +240,20 @@ final class Model: ObservableObject {
         do{jieliROMReport=JieliROMRoute.describe(try JieliUSBInventory.snapshot());append(jieliROMReport)}
         catch{jieliROMReport=error.localizedDescription}
     }
+    var canLeaveJieliROM:Bool {
+        !busy && (detected.map {OTA.galaxiaOTA($0.identity) || $0.identity.hasPrefix("ota-")} ?? false ||
+            (try? JieliUSBInventory.snapshot().contains(where:{JieliROMRoute.romIDs.contains($0.id)})) == true)
+    }
+    func requestLeaveJieliROM() {
+        guard canLeaveJieliROM else{return}
+        let alert=NSAlert()
+        alert.messageText="Leave ROM / OTA mode"
+        alert.informativeText="This updater has no verified non-writing reboot command for this JieLi ROM or OTA loader. To exit without flashing, disconnect USB and any external power, wait until the pedal is fully off, then reconnect normally without holding recovery buttons. If it returns to OTA mode, its installed application may not be bootable. No USB reset or firmware write will be sent."
+        alert.addButton(withTitle:"OK — I'll Power Cycle")
+        alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        append("Leave ROM: manual full power cycle requested; no device command sent.")
+    }
     func requestJieliROMEntry() {
         guard canEnterJieliROM,let d=detected,let route=selectedROMRoute else{return}
         let alert=NSAlert()
@@ -1611,6 +1625,7 @@ struct ContentView: View {
                 HStack {
                     Button("Enter ROM…"){model.requestJieliROMEntry()}.buttonStyle(.borderedProminent).disabled(!model.canEnterJieliROM || !probeAvailable)
                     Button("Check USB ROM Devices"){model.inspectJieliROM()}.disabled(model.busy)
+                    Button("Leave ROM…"){model.requestLeaveJieliROM()}.disabled(!model.canLeaveJieliROM)
                 }
                 if !model.jieliROMReport.isEmpty {Text(model.jieliROMReport).font(pocketFont(11)).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)}
             }
