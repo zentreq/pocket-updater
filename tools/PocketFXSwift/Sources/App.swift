@@ -205,7 +205,7 @@ final class Model: ObservableObject {
     func scan() {
         guard !busy else { append("Scan ignored: another operation is busy."); return }
         append("Scan requested: enumerating CoreMIDI devices and private endpoints.")
-        busy=true; detected=nil; consent=false; backupConfirmed=false; status="Scanning MIDI devices…"; fraction=nil
+        busy=true; detected=nil; stereoForceMode=false; stereoForceAuthorization=nil; consent=false; backupConfirmed=false; status="Scanning MIDI devices…"; fraction=nil
         work.async {
             do {
                 // Recreate the idle client so a scan does not reuse cached endpoint state after USB re-enumeration.
@@ -225,12 +225,12 @@ final class Model: ObservableObject {
     func identify() {
         guard !busy else { append("Identify ignored: another operation is busy."); return }
         guard let p=ports.first(where:{$0.source == selected}) else { append("Identify blocked: no selected paired MIDI endpoint. Scan again."); status="No selected MIDI endpoint."; return }
-        busy=true; detected=nil; consent=false; backupConfirmed=false; status="Reading device identity…"; fraction=nil
+        busy=true; detected=nil; stereoForceMode=false; stereoForceAuthorization=nil; consent=false; backupConfirmed=false; status="Reading device identity…"; fraction=nil
         append("Identifying \(p.name) [IN \(p.source), OUT \(p.destination)]")
         work.async {
             do {
                 guard let t=self.transport else { throw FXError("Scan devices first.") }; let d = try self.updater(t).detect(p)
-                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=TankProRead.eligible(self.ports,d) ? "Tank Pro identified. Read-only user backups available in Backups." : CubeBabyRead.eligible(self.ports,d) ? "Cube Baby AC identified. Read-only backup available in Backups." : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (TankGBackup.original(d.identity) || TankGBackup.customIdentity(d.identity) || OTA.fm1(d.identity) || OTA.galaxiaNormal(d.identity) || d.identity=="ota-SDK-Galaxia_900") ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
+                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=TankProRead.eligible(self.ports,d) ? "Tank Pro identified. Read-only user backups available in Backups." : CubeBabyRead.eligible(self.ports,d) ? "Cube Baby AC identified. Read-only backup available in Backups." : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (TankGBackup.original(d.identity) || TankGBackup.customIdentity(d.identity) || OTA.fm1(d.identity) || OTA.galaxiaNormal(d.identity) || OTA.galaxiaOTA(d.identity) || d.identity=="ota-SDK-Galaxia_900") ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
             } catch { DispatchQueue.main.async { self.fail(error) } }
         }
     }
