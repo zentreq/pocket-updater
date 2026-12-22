@@ -39,7 +39,7 @@ struct JieliROMRoute: Equatable {
         if identity.range(of:"^(Galaxia|ELEMENTAL PRO)_(001|002|003|004)$",options:.regularExpression) != nil {
             return JieliROMRoute(name:identity.hasPrefix("Galaxia") ? "Galaxia stock" : "Elemental Pro stock",normal:[fm1USB],rom:wl82,needsTankProInputs:false)
         }
-        if OTA.galaxiaOTA(identity) {
+        if identity.range(of:"^ota-(Galaxia|ELEMENTAL PRO)_[0-9]{1,8}$",options:.regularExpression) != nil {
             return JieliROMRoute(name:"Stereo stock OTA loader",normal:[stereoOTAUSB],rom:wl82,needsTankProInputs:false)
         }
         if identity.range(of:"^SDK-Galaxia_[0-9]{1,8}$",options:.regularExpression) != nil {
