@@ -71,7 +71,11 @@ xcrun --sdk macosx swiftc -swift-version 5 -O -sdk "$sdk" -target "$arch-apple-m
   Sources/Protocol.swift Sources/StereoPedal.swift Sources/ROMBackup.swift Sources/TankGInstall.swift Sources/NativeUSB.swift BackupHelper/main.swift \
   -framework IOKit -framework IOUSBHost -o "$bundle/Contents/MacOS/PocketFXBackup"
 codesign --force --sign - "$bundle/Contents/MacOS/PocketFXBackup"
-bash FM1Helper/build_fm1_helper.sh "$bundle"
+if [[ "${POCKET_SKIP_FM1_HELPERS:-0}" == "1" ]]; then
+  echo "Skipping FM-1 helpers for Command Line Tools-only local build."
+else
+  bash FM1Helper/build_fm1_helper.sh "$bundle"
+fi
 python3 Backup/build_support.py "$bundle/Contents/Resources/Backup"
 cp "$ghr" "$bundle/Contents/Resources/Backup/ghr_ambient_app.bin"
 codesign --force --sign - "$bundle/Contents/Resources/Backup/libusb-1.0.dylib"
