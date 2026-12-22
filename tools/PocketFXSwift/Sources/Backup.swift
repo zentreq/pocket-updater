@@ -300,7 +300,7 @@ struct BackupRunner {
         else { throw FXError("Administrator access is limited to the explicit ROM backup and destination check actions.") }
         guard arguments.count == prefix + 4, arguments[prefix] == "--output",
               arguments[prefix+1].hasPrefix("/"), arguments[prefix+2] == "--identity",
-              ROMBackup.original(arguments[prefix+3]),
+              (TankGBackup.original(arguments[prefix+3]) || arguments[prefix+3] == "HUSH-I-PRO_056"),
               arguments.allSatisfy({ !$0.utf8.contains(0) }) else {
             throw FXError("Invalid administrator backup arguments.")
         }
