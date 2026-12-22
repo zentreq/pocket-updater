@@ -89,7 +89,7 @@ final class Model: ObservableObject {
         if HushResearch.isHushIdentity(d.identity) {return "HUSH-I Pro · identity only, no writes"}
         if PadStockRead.knownIdentity(d.identity) {return "Pad · read-only backup (private port required)"}
         if OTA.galaxiaStock(d.identity) {return OTA.family(d.identity)+" · experimental USB MIDI OTA / WL82 ROM"}
-        if d.identity=="ota-SDK-Galaxia_900" {return "Galaxia SDK loader · resume only a verified interrupted session"}
+        if (d.identity=="ota-SDK-Galaxia_900" || d.identity=="ota-Galaxia_002") {return "Galaxia SDK loader · resume only a verified interrupted session"}
         if OTA.galaxiaSDK(d.identity) {return "Galaxia SDK · shared Galaxia / Elemental Pro board · physical model from original backup"}
         if OTA.fm1(d.identity) {return "FM-1 · experimental OTA"}
         if TankGBackup.customIdentity(d.identity) {return "GHR AMBIENT · Tank v2 custom firmware · same-unit application restore only (verified original backup required)"}
@@ -120,7 +120,7 @@ final class Model: ObservableObject {
            OTA.family(d.identity)==OTA.family(p.product) {
             return "Use M-UPGRADE for routine stock updates. Cross-model conversion requires the original native backup."
         }
-        if d.identity=="ota-SDK-Galaxia_900" {
+        if (d.identity=="ota-SDK-Galaxia_900" || d.identity=="ota-Galaxia_002") {
             guard let ticket=stereoResumeTicket,let b=galaxiaBackup,
                   ticket.permits(p,backup:b,identity:d.identity,location:ticket.location) else {
                 return "SDK loader detected. Resume requires the original application session, exact selected FWSC and original native backup. Do not retry blindly."
@@ -179,7 +179,7 @@ final class Model: ObservableObject {
         work.async {
             do {
                 guard let t=self.transport else { throw FXError("Scan devices first.") }; let d = try self.updater(t).detect(p)
-                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=TankProRead.eligible(self.ports,d) ? "Tank Pro identified. Read-only user backups available in Backups." : CubeBabyRead.eligible(self.ports,d) ? "Cube Baby AC identified. Read-only backup available in Backups." : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (TankGBackup.original(d.identity) || TankGBackup.customIdentity(d.identity) || OTA.fm1(d.identity) || OTA.galaxiaNormal(d.identity) || d.identity=="ota-SDK-Galaxia_900") ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
+                DispatchQueue.main.async { self.detected=d; self.busy=false; self.status=TankProRead.eligible(self.ports,d) ? "Tank Pro identified. Read-only user backups available in Backups." : CubeBabyRead.eligible(self.ports,d) ? "Cube Baby AC identified. Read-only backup available in Backups." : HushResearch.isHushIdentity(d.identity) ? "HUSH-I Pro identified. HUSH Lab is read-only; firmware writes and backups are not qualified." : PadStockRead.eligible(self.ports,d) ? "Pad identified. Read-only firmware extraction is available in Backups." : (TankGBackup.original(d.identity) || TankGBackup.customIdentity(d.identity) || OTA.fm1(d.identity) || OTA.galaxiaNormal(d.identity) || (d.identity=="ota-SDK-Galaxia_900" || d.identity=="ota-Galaxia_002")) ? (d.identity.hasPrefix("ota-") ? "Device is in update mode." : "Device identified.") : "Identity received; firmware updates are not supported for this device." }
             } catch { DispatchQueue.main.async { self.fail(error) } }
         }
     }
@@ -1324,7 +1324,7 @@ final class Model: ObservableObject {
     func update() {
         guard canUpdate,let d=detected,let p=package else { return }
         let evidence=backup, fmRecovery=fm1Recovery, gxBackup=galaxiaBackup, gxSession=stereoSession
-        let resumeTicket=stereoResumeTicket,resuming=d.identity=="ota-SDK-Galaxia_900"
+        let resumeTicket=stereoResumeTicket,resuming=(d.identity=="ota-SDK-Galaxia_900" || d.identity=="ota-Galaxia_002")
         let crossConsent=stereoCrossflashAuthorization==p.sha
         stereoCrossflashAuthorization=nil
         if p.isGalaxia,let b=gxBackup,b.needsCrossflashConsent(p,device:d.identity),!crossConsent {return}
@@ -1645,7 +1645,7 @@ struct ContentView: View {
             }
             Card(title:"Before updating",symbol:"exclamationmark.triangle") {
                 let recoveryKind = UpdateRecoveryKind.choose(identity:model.detected?.identity,packageIsFM1:model.package?.isFM1)
-                if model.detected.map({OTA.galaxiaNormal($0.identity) || $0.identity=="ota-SDK-Galaxia_900"}) == true || model.package?.isGalaxia == true || model.galaxiaBackup != nil {
+                if model.detected.map({OTA.galaxiaNormal($0.identity) || ($0.identity=="ota-SDK-Galaxia_900" || $0.identity=="ota-Galaxia_002")}) == true || model.package?.isGalaxia == true || model.galaxiaBackup != nil {
                     stereoControls
                 } else if recoveryKind == .fm1 {
                     if let r=model.fm1Recovery {ValueRow(key:"FM-1 recovery file",value:r.url.lastPathComponent)}
@@ -1703,7 +1703,7 @@ struct ContentView: View {
             Button("Verify Existing Backup…") {model.verifyBackup()}.disabled(model.busy)
         }
 
-        if model.detected.map({OTA.galaxiaStock($0.identity) || OTA.galaxiaSDK($0.identity) || $0.identity=="ota-SDK-Galaxia_900"}) == true || model.galaxiaBackup != nil {stereoCard}
+        if model.detected.map({OTA.galaxiaStock($0.identity) || OTA.galaxiaSDK($0.identity) || ($0.identity=="ota-SDK-Galaxia_900" || $0.identity=="ota-Galaxia_002")}) == true || model.galaxiaBackup != nil {stereoCard}
         if model.detected == nil || model.detected.map({OTA.family($0.identity) == "TANK PRO"}) == true || model.tankProBackupFolder != nil || model.tankProPhysicalFolder != nil {
             tankProCard
         }
