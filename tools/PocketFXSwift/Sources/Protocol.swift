@@ -66,6 +66,9 @@ enum OTA {
     static func galaxiaSDK(_ id:String) -> Bool {
         id.range(of:"^SDK-Galaxia_[0-9]{1,8}$",options:.regularExpression) != nil
     }
+    static func galaxiaOTA(_ id:String) -> Bool {
+        id.range(of:"^ota-(Galaxia|ELEMENTAL PRO)_[0-9]{1,8}$",options:.regularExpression) != nil
+    }
     static func galaxiaNormal(_ id:String) -> Bool { galaxiaStock(id) || galaxiaSDK(id) }
     static func galaxiaLoader(_ id:String,product:String) -> Bool {
         if galaxiaSDK(product) { return id == "ota-SDK-Galaxia_900" }
@@ -221,7 +224,7 @@ struct FirmwarePackage {
     // Force admission is restricted to validated stereo FWSC packages. It changes
     // model/version routing, not package parsing, loader layout or integrity.
     func permitsStereoForce(_ identity:String) -> Bool {
-        isGalaxia && trusted && OTA.galaxiaNormal(identity)
+        isGalaxia && trusted && (OTA.galaxiaNormal(identity) || OTA.galaxiaOTA(identity))
     }
     func permits(_ identity: String) -> Bool {
         // USB1 and USB2 have the same reported ID. Same-ID installs are permitted
