@@ -119,6 +119,7 @@ final class Model: ObservableObject {
         if OTA.family(d.identity) == "TANK PRO" { return "Tank Pro firmware writes are not qualified. Use its read-only backup and stock file verification tools." }
         guard let p = package else { return hasFirmwareInput ? "Verify the firmware's expected SHA-256 before installing." : "Choose firmware or load a GitHub release." }
         guard p.trusted else { return "Firmware is not approved. Reopen it and verify its checksum." }
+        if stereoForceMode && p.isGalaxia && stereoForceAuthorization != p.sha { return "Force authorization is tied to the previous firmware. Reauthorize this package." }
         if p.isGalaxia,OTA.galaxiaStock(d.identity),OTA.galaxiaStock(p.product),!stereoForceMode {
             return "Use M-UPGRADE for routine stock updates. For conversion, first install the reviewed GalaxiaSDK bridge."
         }
@@ -1669,7 +1670,7 @@ struct ContentView: View {
                 if model.package?.pendelRollback == true {
                     Text("Rollback uses your existing compatible same-unit recovery backup. Only resume your own interrupted update. This restores the Pendel app, not the original Fame raw flash.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
-                if model.canEnableStereoForce && !model.stereoForceMode {
+                if model.canEnableStereoForce && (!model.stereoForceMode || model.updateBlocker != nil) {
                     Button("Enable Force Stereo Flash") {model.enableStereoForce()}.buttonStyle(.bordered).tint(.orange)
                 }
                 if model.stereoForceMode {Text("FORCE MODE: selected stereo package and original backup authorized.").foregroundColor(.orange)}
