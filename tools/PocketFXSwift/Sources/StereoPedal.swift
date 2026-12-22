@@ -67,10 +67,10 @@ struct GalaxiaBackupEvidence: Equatable {
     func permits(_ p:FirmwarePackage,device:String,crossflash:Bool=false)->Bool {
         guard byteCount==Self.size,p.isGalaxia,p.permits(device),OTA.galaxiaStock(identity) else{return false}
         if OTA.galaxiaStock(device),OTA.family(device) != OTA.family(identity) {
-            guard nativeManifest != nil,crossflash,OTA.galaxiaSDK(p.product) else{return false}
+            guard nativeManifest != nil,crossflash,(OTA.galaxiaSDK(p.product) || OTA.galaxiaStock(p.product)) else{return false}
         }
         if OTA.galaxiaStock(p.product),OTA.family(p.product) != OTA.family(identity) {
-            guard nativeManifest != nil,crossflash,OTA.galaxiaSDK(device) else{return false}
+            guard nativeManifest != nil,crossflash,(OTA.galaxiaSDK(device) || OTA.galaxiaStock(device)) else{return false}
         }
         return true
     }
