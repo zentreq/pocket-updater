@@ -1,7 +1,7 @@
 name: Pocket Updater macOS
 on:
   push:
-    branches: [main, feature/galaxia-elemental-pro]
+    branches: [main, feature/galaxia-elemental-pro, feature/galaxia-051-crossflash-hush]
     paths:
       - 'tools/PocketFXSwift/**'
       - '.github/workflows/macos.yml'
