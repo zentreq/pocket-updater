@@ -368,6 +368,11 @@ restorePipe.replies=[Array(repeating:0,count:16),validStatus,ROMBackup.le(0x5342
 try restoreBulk.stereoErase(0x4000,plan:stereoRestorePlan)
 try restoreBulk.stereoProgram(0x4000,data:goodPage,plan:stereoRestorePlan)
 check(restorePipe.writes.count==3 && Array(restorePipe.writes[0][15..<17])==[0xfb,0x01] && Array(restorePipe.writes[1][15..<17])==[0xfb,0x04] && Data(restorePipe.writes[2])==goodPage,"exact sector and 256-byte page BOT framing")
+// HUSH in WL80 UBOOT mode has no MIDI identity; its read-only administrator actions must be admitted.
+for mode in [["--check-output"],["--dump","--capture-rom"]] {
+    try BackupRunner.validateAdministratorArguments(mode + ["--output","/tmp/hush-rom-test","--identity","HUSH-I-PRO_056"])
+    reject("foreign HUSH identity denied"){try BackupRunner.validateAdministratorArguments(mode + ["--output","/tmp/hush-rom-test","--identity","HUSH-I-PRO_057"])}
+}
 let restoreArgs=["--gx-restore","--source","/tmp/original","--output","/tmp/rollback","--sha256",String(repeating:"a",count:64),"--location","1"]
 try BackupRunner.validateAdministratorArguments(restoreArgs)
 reject("no arbitrary restore flags"){try BackupRunner.validateAdministratorArguments(restoreArgs+["--force"])}
