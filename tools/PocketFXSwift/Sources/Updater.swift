@@ -15,13 +15,15 @@ protocol DeviceTransport {
     func ports() -> [DevicePort]
     func open(_ port: DevicePort) throws -> DeviceLink
     func galaxiaUSBLocation() throws -> UInt32?
+    func reopenedAfterUSBHandoff() throws -> DeviceTransport
 }
 extension DeviceTransport {
     func galaxiaUSBLocation() throws -> UInt32? {nil}
+    func reopenedAfterUSBHandoff() throws -> DeviceTransport {self}
 }
 struct Detected: Equatable { let port: DevicePort; let identity: String }
 final class Updater {
-    let transport: DeviceTransport
+    var transport: DeviceTransport
     let log: (String) -> Void
     let progress: (String, Double?) -> Void
     init(_ transport: DeviceTransport, log: @escaping (String)->Void, progress: @escaping (String,Double?)->Void) { self.transport=transport;self.log=log;self.progress=progress }
@@ -71,6 +73,12 @@ final class Updater {
             try serve(link,pkg.image,OTA.loaderEnd,10,"Loading updater",fm1:pkg.isFM1)
             if pkg.isGalaxia {onGalaxiaHandoff?()}
             link.close(); progress("Waiting for update mode",nil)
+            // The 0.3.51 Scan fix recreated CoreMIDI after re-enumeration,
+            // but this live handoff retained the stale client. Refresh it now.
+            if pkg.isGalaxia {
+                transport = try transport.reopenedAfterUSBHandoff()
+                log("Reopened CoreMIDI client for Galaxia OTA handoff.")
+            }
             // The pinned Pendel BSP's Pocket AMP writer identifies as ota-Pocket AMP_900.
             // Custom installation from the unrelated Fame identity or a pre-existing
             // loader is deliberately disallowed; the current verified backup is required.
