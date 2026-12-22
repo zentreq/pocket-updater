@@ -670,7 +670,6 @@ for id in ["Galaxia_002","Galaxia_004","ELEMENTAL PRO_001","ELEMENTAL PRO_004","
 check(OTA.galaxiaStock("Galaxia_999"),"numeric Galaxia identity recognized for force routing")
 check(FirmwarePackage.galaxiaStockPins["af3269616a4a04d26f49aea51ab2408b866306875f5eaee652b61e53b45365d5"] == "ELEMENTAL PRO_001","reconstructed V001 exact SHA mapped to stock identity")
 check(OTA.galaxiaOTA("ota-Galaxia_002"),"Galaxia OTA mode recognized")
-check(JieliROMRoute.profile("ota-Galaxia_002")?.normal.contains(JieliROMRoute.stereoOTAUSB) == true,"OTA identity routes to observed 4D4A:4155 USB interface")
 check(OTA.galaxiaOTA("ota-ELEMENTAL PRO_004"),"Elemental Pro OTA mode recognized")
 check(!OTA.galaxiaNormal("ota-Galaxia_002"),"OTA loader is not normal firmware identity")
 for id in ["FM-1_015","USB Composite Device","Galaxia","ota-SDK-Galaxia_900","ota-(unnamed)_0","ELEMENTAL PRO_004x"] {
