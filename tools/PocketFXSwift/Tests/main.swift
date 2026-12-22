@@ -667,7 +667,8 @@ print("PASS: Tank Pro exact identities, bounded 1 KiB reads, quick/full dual-pas
 for id in ["Galaxia_002","Galaxia_004","ELEMENTAL PRO_001","ELEMENTAL PRO_004","SDK-Galaxia_900"] {
     check(OTA.galaxiaNormal(id) && !OTA.fm1(id) && !OTA.allowed(id),"isolated stereo-pedal identity "+id)
 }
-for id in ["FM-1_015","USB Composite Device","Galaxia","Galaxia_999","ota-SDK-Galaxia_900","ota-(unnamed)_0","ELEMENTAL PRO_004x"] {
+check(OTA.galaxiaStock("Galaxia_999"),"numeric Galaxia identity recognized for force routing")
+for id in ["FM-1_015","USB Composite Device","Galaxia","ota-SDK-Galaxia_900","ota-(unnamed)_0","ELEMENTAL PRO_004x"] {
     check(!OTA.galaxiaNormal(id),"unqualified identity "+id)
 }
 check(OTA.galaxiaLoader("ota-SDK-Galaxia_900",product:"SDK-Galaxia_900"),"SDK loader identity")
