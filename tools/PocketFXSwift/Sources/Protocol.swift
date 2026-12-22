@@ -223,7 +223,7 @@ struct FirmwarePackage {
         // only for the separate reviewed FM-1 profile; restart ID cannot prove suffix.
         if isGalaxia {
             guard trusted, OTA.galaxiaNormal(identity) else {return false}
-            return OTA.galaxiaSDK(product) || OTA.galaxiaSDK(identity) || OTA.family(product)==OTA.family(identity)
+            // Cross-model stock firmware remains gated by native backup and\n            // explicit two-click consent in the stereo update UI.\n            return OTA.galaxiaSDK(product) || OTA.galaxiaSDK(identity) || OTA.galaxiaStock(product)
         }
         if isFM1 { return trusted && OTA.fm1(identity) }
         guard trusted, OTA.allowed(identity), identity != product else { return false }
