@@ -64,13 +64,13 @@ struct GalaxiaBackupEvidence: Equatable {
     // Normal stock-to-stock OTA is deliberately not the conversion path.
     // An SDK pivot can take either pinned stock image; an opposite-stock
     // conversion must have local native backup evidence and explicit consent.
-    func permits(_ p:FirmwarePackage,device:String,crossflash:Bool=false)->Bool {
-        guard byteCount==Self.size,p.isGalaxia,p.permits(device),OTA.galaxiaStock(identity) else{return false}
+    func permits(_ p:FirmwarePackage,device:String,crossflash:Bool=false,force:Bool=false)->Bool {
+        guard byteCount==Self.size,p.isGalaxia,(force ? p.permitsStereoForce(device) : p.permits(device)),OTA.galaxiaStock(identity) else{return false}
         if OTA.galaxiaStock(device),OTA.family(device) != OTA.family(identity) {
-            guard nativeManifest != nil,crossflash,OTA.galaxiaSDK(p.product) else{return false}
+            guard nativeManifest != nil,crossflash,(force || OTA.galaxiaSDK(p.product)) else{return false}
         }
         if OTA.galaxiaStock(p.product),OTA.family(p.product) != OTA.family(identity) {
-            guard nativeManifest != nil,crossflash,OTA.galaxiaSDK(device) else{return false}
+            guard nativeManifest != nil,crossflash,(force || OTA.galaxiaSDK(device)) else{return false}
         }
         return true
     }
