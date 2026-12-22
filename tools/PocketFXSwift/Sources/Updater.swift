@@ -52,8 +52,8 @@ final class Updater {
         guard let id = try identity(link), !id.isEmpty else { throw FXError("No valid identity response. Check USB and close other MIDI apps.") }
         log("\(port.name): \(id)"); return Detected(port:port,identity:id)
     }
-    func update(_ pkg: FirmwarePackage, _ device: Detected, requiredGalaxiaLocation:UInt32?=nil, onGalaxiaHandoff:(()->Void)?=nil) throws -> String {
-        guard pkg.permits(device.identity) else { throw FXError("Unsupported device or firmware, or already updated.") }
+    func update(_ pkg: FirmwarePackage, _ device: Detected, requiredGalaxiaLocation:UInt32?=nil, forceStereo:Bool=false, onGalaxiaHandoff:(()->Void)?=nil) throws -> String {
+        guard forceStereo ? pkg.permitsStereoForce(device.identity) : pkg.permits(device.identity) else { throw FXError("Unsupported device or firmware, or already updated.") }
         guard transport.ports() == [device.port] else { throw FXError("Disconnect other MIDI hardware and detect the device again.") }
         let location:UInt32?
         if pkg.isGalaxia {
