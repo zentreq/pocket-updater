@@ -99,7 +99,7 @@ struct StereoResumeTicket: Equatable {
     func permits(_ p:FirmwarePackage,backup b:GalaxiaBackupEvidence,identity:String,location:UInt32)->Bool {
         self.location != 0 && location==self.location && p.trusted && p.galaxiaCandidate &&
         p.product==product && p.sha==packageSHA && b.sha256==backupSHA && b.nativeManifest != nil &&
-        OTA.galaxiaNormal(sourceIdentity) && identity=="ota-SDK-Galaxia_900"
+        OTA.galaxiaNormal(sourceIdentity) && (identity=="ota-SDK-Galaxia_900" || (sourceIdentity=="Galaxia_002" && identity=="ota-Galaxia_002"))
     }
 }
 
