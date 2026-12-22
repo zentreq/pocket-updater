@@ -159,12 +159,15 @@ final class Model: ObservableObject {
         let alert=NSAlert()
         alert.messageText="Force stereo firmware conversion"
         alert.informativeText="This overrides Galaxia / Elemental Pro model and version restrictions, including direct stock-to-stock conversion. It does NOT prove matching flash layouts or provide raw readback. A failed loader handoff may require ROM recovery. Source: "+d.identity+". Target: "+p.product+". Original backup: "+b.identity+"."
-        let field=NSTextField(frame:NSRect(x:0,y:0,width:350,height:24))
-        field.placeholderString="Type FORCE STEREO FLASH"
-        alert.accessoryView=field
-        alert.addButton(withTitle:"Enable Force Mode")
+        alert.addButton(withTitle:"Review and Continue")
         alert.addButton(withTitle:"Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn,field.stringValue=="FORCE STEREO FLASH",
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        let final=NSAlert()
+        final.messageText="Confirm force flash: "+d.identity+" → "+p.product
+        final.informativeText="Final confirmation. This may require independent ROM recovery. Continue with the selected firmware SHA-256: "+p.sha
+        final.addButton(withTitle:"Enable Force Mode")
+        final.addButton(withTitle:"Cancel")
+        guard final.runModal() == .alertFirstButtonReturn,
               detected==d,package?.sha==p.sha,galaxiaBackup==b else{return}
         stereoForceMode=true;stereoForceAuthorization=p.sha
         append("Force stereo mode authorized for "+d.identity+" → "+p.product+" · "+p.sha)
@@ -180,13 +183,15 @@ final class Model: ObservableObject {
         let alert=NSAlert()
         alert.messageText="Experimental unbound SDK crossflash"
         alert.informativeText="This SDK firmware has no same-session binding to the original backup. The SDK identity and USB location do NOT prove physical ownership. Continue only if you have independently restored and cold-booted this exact Galaxia through ROM recovery. Package: "+p.product+". Backup: "+b.identity+". This can leave the pedal unbootable."
-        let f=NSTextField(frame:NSRect(x:0,y:0,width:350,height:24))
-        f.placeholderString="Type FORCE GALAXIA CROSSFLASH"
-        alert.accessoryView=f
-        alert.addButton(withTitle:"Authorize Experimental Write")
+        alert.addButton(withTitle:"Review and Continue")
         alert.addButton(withTitle:"Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn,
-              f.stringValue=="FORCE GALAXIA CROSSFLASH",
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        let final=NSAlert()
+        final.messageText="Confirm experimental unbound crossflash"
+        final.informativeText="Target: "+p.product+". Firmware SHA-256: "+p.sha+". The device may require independent ROM recovery."
+        final.addButton(withTitle:"Authorize Experimental Write")
+        final.addButton(withTitle:"Cancel")
+        guard final.runModal() == .alertFirstButtonReturn,
               detected==d,package?.sha==p.sha,galaxiaBackup==b else{return}
         stereoUnboundAuthorization=p.sha
         append("Experimental unbound SDK crossflash authorized for selected package; native backup and live USB location will be rechecked before writing.")
@@ -566,9 +571,14 @@ final class Model: ObservableObject {
         if p.isGalaxia && !(stereoForceMode && stereoForceAuthorization==p.sha),let b=galaxiaBackup,b.needsCrossflashConsent(p,device:d.identity) {
             let alert=NSAlert();alert.messageText="Experimental stereo-pedal conversion?"
             alert.informativeText="Original backup: "+b.identity+". Running firmware: "+d.identity+". Target: "+p.product+". You are converting this physical pedal, not performing an ordinary stock update. Stock firmware may interpret settings differently. Keep the original raw backup private, lower audio output and leave USB/power connected. The SDK bridge and exact stock image do not prove this conversion on your unit. Raw restoration uses the native bounded restore action or the documented upstream ROM tool."
-            let f=NSTextField(frame:NSRect(x:0,y:0,width:240,height:24));f.placeholderString="Type CROSSFLASH"
-            alert.accessoryView=f;alert.addButton(withTitle:"Continue");alert.addButton(withTitle:"Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn,f.stringValue=="CROSSFLASH",canUpdate,detected==d,package?.sha==p.sha,galaxiaBackup==b else{return}
+            alert.addButton(withTitle:"Review and Continue");alert.addButton(withTitle:"Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else{return}
+            let final=NSAlert()
+            final.messageText="Confirm stereo-pedal conversion"
+            final.informativeText="Source: "+d.identity+". Target: "+p.product+". Package SHA-256: "+p.sha
+            final.addButton(withTitle:"Authorize Crossflash")
+            final.addButton(withTitle:"Cancel")
+            guard final.runModal() == .alertFirstButtonReturn,canUpdate,detected==d,package?.sha==p.sha,galaxiaBackup==b else{return}
             stereoCrossflashAuthorization=p.sha
         }
         confirm=true
