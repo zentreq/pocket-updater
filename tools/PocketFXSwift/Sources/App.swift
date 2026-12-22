@@ -43,6 +43,8 @@ final class Model: ObservableObject {
     private var stereoResumeTicket:StereoResumeTicket?
     private var stereoCrossflashAuthorization:String?
     private var stereoUnboundAuthorization:String?
+    @Published var stereoForceMode = false
+    private var stereoForceAuthorization:String?
     var canBackUpStereo:Bool {
         guard let d=detected else{return false}
         return !busy && OTA.galaxiaStock(d.identity) && ports==[d.port]
@@ -117,7 +119,7 @@ final class Model: ObservableObject {
         if OTA.family(d.identity) == "TANK PRO" { return "Tank Pro firmware writes are not qualified. Use its read-only backup and stock file verification tools." }
         guard let p = package else { return hasFirmwareInput ? "Verify the firmware's expected SHA-256 before installing." : "Choose firmware or load a GitHub release." }
         guard p.trusted else { return "Firmware is not approved. Reopen it and verify its checksum." }
-        if p.isGalaxia,OTA.galaxiaStock(d.identity),OTA.galaxiaStock(p.product) {
+        if p.isGalaxia,OTA.galaxiaStock(d.identity),OTA.galaxiaStock(p.product),!stereoForceMode {
             return "Use M-UPGRADE for routine stock updates. For conversion, first install the reviewed GalaxiaSDK bridge."
         }
         if d.identity=="ota-SDK-Galaxia_900" {
@@ -127,9 +129,9 @@ final class Model: ObservableObject {
             }
             return nil
         }
-        guard p.permits(d.identity) else { return "This firmware cannot be installed from the detected identity." }
+        guard (stereoForceMode && p.isGalaxia ? p.permitsStereoForce(d.identity) : p.permits(d.identity)) else { return "This firmware cannot be installed from the detected identity." }
         if p.isGalaxia {
-            guard let b=galaxiaBackup,b.permits(p,device:d.identity,crossflash:true) else {
+            guard let b=galaxiaBackup,b.permits(p,device:d.identity,crossflash:true,force:stereoForceMode) else {
                 return "Preserve the original 1 MiB flash first. Crossflash requires a verified native backup."
             }
             if b.nativeManifest != nil,OTA.galaxiaSDK(d.identity),stereoSession?.backupSHA != b.sha256 && stereoUnboundAuthorization != p.sha {
@@ -146,6 +148,26 @@ final class Model: ObservableObject {
         return nil
     }
     var canUpdate: Bool { updateBlocker == nil }
+    var canEnableStereoForce:Bool {
+        guard !busy,let d=detected,let p=package,let b=galaxiaBackup else{return false}
+        return p.permitsStereoForce(d.identity) && b.nativeManifest != nil &&
+            b.permits(p,device:d.identity,crossflash:true,force:true)
+    }
+    func enableStereoForce() {
+        guard canEnableStereoForce,let d=detected,let p=package,let b=galaxiaBackup else{return}
+        let alert=NSAlert()
+        alert.messageText="Force stereo firmware conversion"
+        alert.informativeText="This overrides Galaxia / Elemental Pro model and version restrictions, including direct stock-to-stock conversion. It does NOT prove matching flash layouts or provide raw readback. A failed loader handoff may require ROM recovery. Source: "+d.identity+". Target: "+p.product+". Original backup: "+b.identity+"."
+        let field=NSTextField(frame:NSRect(x:0,y:0,width:350,height:24))
+        field.placeholderString="Type FORCE STEREO FLASH"
+        alert.accessoryView=field
+        alert.addButton(withTitle:"Enable Force Mode")
+        alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn,field.stringValue=="FORCE STEREO FLASH",
+              detected==d,package?.sha==p.sha,galaxiaBackup==b else{return}
+        stereoForceMode=true;stereoForceAuthorization=p.sha
+        append("Force stereo mode authorized for "+d.identity+" → "+p.product+" · "+p.sha)
+    }
     var canAuthorizeUnboundStereo:Bool {
         guard !busy,let d=detected,let p=package,let b=galaxiaBackup else{return false}
         return OTA.galaxiaSDK(d.identity) && p.isGalaxia &&
@@ -359,7 +381,7 @@ final class Model: ObservableObject {
         panel.message="Select the native backup folder (preferred) or original V04 .bin from gx_flash.py backup."
         panel.canChooseDirectories=true;panel.canChooseFiles=true;panel.allowsMultipleSelection=false
         guard panel.runModal() == .OK,let url=panel.url else{return}
-        galaxiaBackup=nil;stereoSession=nil;stereoCrossflashAuthorization=nil;stereoUnboundAuthorization=nil;stereoResumeTicket=nil;busy=true;status="Verifying stereo-pedal original backup…"
+        galaxiaBackup=nil;stereoSession=nil;stereoCrossflashAuthorization=nil;stereoUnboundAuthorization=nil;stereoForceAuthorization=nil;stereoForceMode=false;stereoForceMode=false;stereoForceAuthorization=nil;stereoResumeTicket=nil;busy=true;status="Verifying stereo-pedal original backup…"
         work.async{
             do {
                 let b=try GalaxiaBackupEvidence.verify(url,hash:self.backupHash)
@@ -540,7 +562,7 @@ final class Model: ObservableObject {
     func requestFirmwareUpdate() {
         guard canUpdate,let d=detected,let p=package else{return}
         stereoCrossflashAuthorization=nil
-        if p.isGalaxia,let b=galaxiaBackup,b.needsCrossflashConsent(p,device:d.identity) {
+        if p.isGalaxia && !(stereoForceMode && stereoForceAuthorization==p.sha),let b=galaxiaBackup,b.needsCrossflashConsent(p,device:d.identity) {
             let alert=NSAlert();alert.messageText="Experimental stereo-pedal conversion?"
             alert.informativeText="Original backup: "+b.identity+". Running firmware: "+d.identity+". Target: "+p.product+". You are converting this physical pedal, not performing an ordinary stock update. Stock firmware may interpret settings differently. Keep the original raw backup private, lower audio output and leave USB/power connected. The SDK bridge and exact stock image do not prove this conversion on your unit. Raw restoration uses the native bounded restore action or the documented upstream ROM tool."
             let f=NSTextField(frame:NSRect(x:0,y:0,width:240,height:24));f.placeholderString="Type CROSSFLASH"
@@ -1293,7 +1315,8 @@ final class Model: ObservableObject {
         guard canUpdate,let d=detected,let p=package else { return }
         let evidence=backup, fmRecovery=fm1Recovery, gxBackup=galaxiaBackup, gxSession=stereoSession
         let resumeTicket=stereoResumeTicket,resuming=d.identity=="ota-SDK-Galaxia_900"
-        let crossConsent=stereoCrossflashAuthorization==p.sha
+        let forceConsent=stereoForceMode && stereoForceAuthorization==p.sha && p.permitsStereoForce(d.identity)
+        let crossConsent=forceConsent || stereoCrossflashAuthorization==p.sha
         let unboundConsent=stereoUnboundAuthorization==p.sha
         stereoCrossflashAuthorization=nil;stereoUnboundAuthorization=nil
         if p.isGalaxia,let b=gxBackup,b.needsCrossflashConsent(p,device:d.identity),!crossConsent {return}
@@ -1323,7 +1346,7 @@ final class Model: ObservableObject {
                     gxLocation=location
                     DispatchQueue.main.async{self.append("Explicit resume: same-session SDK loader, package and backup digests, and USB location rechecked.")}
                 } else if p.isGalaxia {
-                    guard let b=gxBackup,b.permits(p,device:d.identity,crossflash:crossConsent),
+                    guard let b=gxBackup,b.permits(p,device:d.identity,crossflash:crossConsent,force:forceConsent),
                           try GalaxiaBackupEvidence.verify(b.url,hash:self.backupHash)==b else {
                         throw FXError("Stereo pedal backup changed or is incompatible.")
                     }
@@ -1334,7 +1357,7 @@ final class Model: ObservableObject {
                             guard try self.stereoSerialHash(usb)==m.usb_serial_sha256 else{throw FXError("Stock USB serial differs from the original native backup. Select the corresponding physical pedal's backup.")}
                         }else{
                             let bound = gxSession?.backupSHA == b.sha256 && gxSession?.location == usb.location
-                            guard bound || (unboundConsent && OTA.galaxiaSDK(d.identity) && m.usb_location != 0 && usb.location != 0) else {
+                            guard bound || ((unboundConsent || forceConsent) && OTA.galaxiaSDK(d.identity) && m.usb_location != 0 && usb.location != 0) else {
                                 throw FXError("SDK bridge is unbound. Explicit experimental authorization or valid session required.")
                             }
                             if !bound {
@@ -1365,7 +1388,7 @@ final class Model: ObservableObject {
                 guard let t=self.transport else { throw FXError("No MIDI transport.") }
                 let id:String
                 if resuming,let location=gxLocation {id=try self.updater(t).resumeGalaxia(p,d,location:location)}
-                else{id=try self.updater(t).update(p,d,requiredGalaxiaLocation:gxLocation,onGalaxiaHandoff:{pendingTicket=candidateTicket})}
+                else{id=try self.updater(t).update(p,d,requiredGalaxiaLocation:gxLocation,forceStereo:forceConsent,onGalaxiaHandoff:{pendingTicket=candidateTicket})}
                 DispatchQueue.main.async {
                     if p.isGalaxia {
                         self.stereoResumeTicket=nil
@@ -1646,6 +1669,10 @@ struct ContentView: View {
                 if model.package?.pendelRollback == true {
                     Text("Rollback uses your existing compatible same-unit recovery backup. Only resume your own interrupted update. This restores the Pendel app, not the original Fame raw flash.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
+                if model.canEnableStereoForce && !model.stereoForceMode {
+                    Button("Enable Force Stereo Flash") {model.enableStereoForce()}.buttonStyle(.bordered).tint(.orange)
+                }
+                if model.stereoForceMode {Text("FORCE MODE: selected stereo package and original backup authorized.").foregroundColor(.orange)}
                 if model.canAuthorizeUnboundStereo {
                     Button("Experimental: Authorize Unbound Galaxia Crossflash") {model.authorizeUnboundStereo()}
                         .buttonStyle(.bordered).tint(.orange)
