@@ -96,7 +96,7 @@ final class CoreTransport: DeviceTransport {
         let known=devices.filter{JieliROMRoute.knownNormal.contains($0.id) || $0.id==JieliROMRoute.galaxiaSDKUSB || JieliROMRoute.romIDs.contains($0.id)}
         guard !known.isEmpty else {return nil}
         guard known.count==1,let match=known.first,
-              [JieliROMRoute.fm1USB,JieliROMRoute.galaxiaSDKUSB].contains(match.id),
+              [JieliROMRoute.fm1USB,JieliROMRoute.galaxiaSDKUSB,JieliROMRoute.stereoOTAUSB].contains(match.id),
               match.location != 0,devices.filter({$0.location==match.location}).count==1 else {
             throw FXError("Ambiguous or unexpected stereo-pedal USB topology.")
         }
