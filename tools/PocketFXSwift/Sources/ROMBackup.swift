@@ -10,7 +10,7 @@ enum ROMBackup {
     static let readerSize = 24064
     static let ram = 0x1C02000
     static let chunk = 512
-    static func original(_ identity: String) -> Bool { TankGBackup.original(identity) }
+    static func original(_ identity: String) -> Bool { TankGBackup.original(identity) || identity == "HUSH-I-PRO_056" }
     static func sha256(_ data: Data) -> String { SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined() }
     static func verifyReader(_ bytes: [UInt8]) throws {
         let header = Array("blob \(bytes.count)\0".utf8)
