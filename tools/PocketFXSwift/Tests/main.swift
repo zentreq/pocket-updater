@@ -668,6 +668,9 @@ for id in ["Galaxia_002","Galaxia_004","ELEMENTAL PRO_001","ELEMENTAL PRO_004","
     check(OTA.galaxiaNormal(id) && !OTA.fm1(id) && !OTA.allowed(id),"isolated stereo-pedal identity "+id)
 }
 check(OTA.galaxiaStock("Galaxia_999"),"numeric Galaxia identity recognized for force routing")
+check(OTA.galaxiaOTA("ota-Galaxia_002"),"Galaxia OTA mode recognized")
+check(OTA.galaxiaOTA("ota-ELEMENTAL PRO_004"),"Elemental Pro OTA mode recognized")
+check(!OTA.galaxiaNormal("ota-Galaxia_002"),"OTA loader is not normal firmware identity")
 for id in ["FM-1_015","USB Composite Device","Galaxia","ota-SDK-Galaxia_900","ota-(unnamed)_0","ELEMENTAL PRO_004x"] {
     check(!OTA.galaxiaNormal(id),"unqualified identity "+id)
 }
