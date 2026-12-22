@@ -46,3 +46,13 @@ check(JieliROMRoute.profile("SDK-Galaxia_900")?.normal==[JieliROMRoute.galaxiaSD
 check(JieliROMRoute.profile("USB Composite Device")==nil && JieliROMRoute.profile("ota-SDK-Galaxia_900")==nil,"USB label and loader not model evidence")
 
 check(JieliROMRoute.describe([JieliUSBDevice(id:JieliROMRoute.galaxiaSDKUSB,location:1)]).contains("Galaxia SDK application or update loader"),"SDK USB shown in diagnostics")
+
+// HUSH-I Pro uses the shared normal-mode USB ID; never infer its model from USB alone.
+let hush=JieliROMRoute.profile("HUSH-I-PRO_056")!
+check(hush.rom==JieliROMRoute.wl82 && hush.normal==[JieliROMRoute.fm1USB],"HUSH experimental WL82 route")
+let hushUSB=JieliUSBDevice(id:JieliROMRoute.fm1USB,location:17)
+check(hush.preflight([hushUSB])==17,"HUSH single USB preflight")
+check(hush.preflight([hushUSB,hushUSB])==nil,"HUSH ambiguous USB blocked")
+check(hush.inspect([JieliUSBDevice(id:JieliROMRoute.wl82,location:17)],at:17,midiCount:0) == .arrived,"HUSH ROM at bound location")
+check(hush.inspect([JieliUSBDevice(id:JieliROMRoute.wl82,location:18)],at:17,midiCount:0) == .conflict,"HUSH ROM at wrong location blocked")
+check(JieliROMRoute.profile("HUSH-I-PRO_057")==nil,"Unreviewed HUSH version blocked")
