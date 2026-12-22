@@ -193,7 +193,11 @@ final class Model: ObservableObject {
         guard canEnterJieliROM,let d=detected,let route=selectedROMRoute else{return}
         let alert=NSAlert()
         alert.messageText="Enter USB ROM on "+d.identity+"?"
-        alert.informativeText="Connect only this physical device directly by USB. Save edits and stop audio/MIDI performance; close other editors. This sends a single reviewed software reboot request and observes the expected USB location and ROM VID/PID. It does not upload a loader, read or write flash, or prove that recovery works with a broken application. Do not initialize or format the USB disk."
+        if d.identity == "HUSH-I-PRO_056" {
+            alert.informativeText="EXPERIMENTAL HUSH-I PRO: The FM-1/Galaxia software ROM-entry key is NOT validated on this model. This sends one reboot request only after rechecking the HUSH MIDI identity and unique physical USB location, then watches for 4C4A:8057 at that same location. It may reboot, disconnect, or do nothing. No flash write or automatic retry. Save edits and stop audio; do not format a USB disk."
+        } else {
+            alert.informativeText="Connect only this physical device directly by USB. Save edits and stop audio/MIDI performance; close other editors. This sends a single reviewed software reboot request and observes the expected USB location and ROM VID/PID. It does not upload a loader, read or write flash, or prove that recovery works with a broken application. Do not initialize or format the USB disk."
+        }
         alert.addButton(withTitle:"Enter ROM");alert.addButton(withTitle:"Cancel")
         guard alert.runModal() == .alertFirstButtonReturn,canEnterJieliROM,detected==d else{return}
         var proStock:URL?,proLoader:URL?
