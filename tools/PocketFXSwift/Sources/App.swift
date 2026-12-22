@@ -338,19 +338,20 @@ final class Model: ObservableObject {
     // HUSH: only operate after the WL82 ROM is already visible. Never send
     // an unverified HUSH reboot/ROM-entry command or firmware write.
     func requestHushROMDump() {
-        guard !busy,!flashing,detected?.identity == "HUSH-I-PRO_056" else {return}
+        guard !busy,!flashing else {return}
         let devices: [JieliUSBDevice]
         do { devices = try JieliUSBInventory.snapshot() }
         catch {fail(error);return}
-        guard devices.filter({$0.id == JieliROMRoute.wl82}).count == 1,
-              devices.filter({$0.id == JieliROMRoute.wl82}).first?.location != 0,
-              !devices.contains(where:{$0.id == JieliROMRoute.wl83 || $0.id == JieliROMRoute.br25}) else {
+        guard devices.count == 1,
+              let romDevice = devices.first,
+              romDevice.id == JieliROMRoute.wl82,
+              romDevice.location != 0 else {
             status="HUSH ROM dump requires a single WL82 UBOOT device. No ROM-entry command was sent."
             return
         }
         let alert=NSAlert()
         alert.messageText="Read HUSH-I Pro flash in WL82 ROM mode?"
-        alert.informativeText="This experimental operation uses the existing WL82 RAM reader to capture all detected flash twice and compare SHA-256. It never erases or programs flash. Confirm the ROM device is your HUSH-I Pro, not the FM-1 or another JieLi device. The device must already be in ROM mode."
+        alert.informativeText=String(format:"Only one USB device was found: WL80 UBOOT 4C4A:8057 at location 0x%08X. The ROM descriptor cannot prove this is a HUSH-I Pro (FM-1 uses the same ID). Confirm this is the HUSH you just placed into ROM, with other JieLi devices unplugged. This experimental RAM reader reads flash twice; it does not erase or program flash.",romDevice.location)
         alert.addButton(withTitle:"Read Flash Twice");alert.addButton(withTitle:"Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else{return}
         let panel=NSSavePanel();panel.title="Choose new HUSH flash backup folder";panel.prompt="Create Backup"
@@ -363,7 +364,7 @@ final class Model: ObservableObject {
         busy=true;fraction=nil;status="Reading HUSH WL82 flash twice…";AppDelegate.updating=true
         work.async {
             do {
-                guard try JieliUSBInventory.snapshot().filter({$0.id == JieliROMRoute.wl82}).count == 1 else {
+                guard try JieliUSBInventory.snapshot() == devices else {
                     throw FXError("WL82 ROM device changed; backup stopped.")
                 }
                 let runner=try BackupRunner()
@@ -1890,8 +1891,8 @@ struct HushLabView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 ValueRow(key: "Last USB identity", value: identity ?? "Not identified")
                 Button("Inspect HUSH USB Device") { inspectHushUSB() }
-                Button("Read HUSH Flash Twice (WL82 ROM Mode)…") { onDump() }.disabled(identity != "HUSH-I-PRO_056")
-                Text("Requires HUSH already in WL82 UBOOT mode; no automatic ROM entry or firmware writes.").foregroundColor(.secondary)
+                Button("Read HUSH Flash Twice (WL82 ROM Mode)…") { onDump() }
+                Text("Requires one WL82 UBOOT device, explicitly confirmed as your HUSH. ROM mode has no MIDI identity; no automatic ROM entry or firmware writes.").foregroundColor(.secondary)
                 Text(hushUSBReport).foregroundColor(.secondary).textSelection(.enabled)
                     .fixedSize(horizontal:false,vertical:true)
                 HStack {
