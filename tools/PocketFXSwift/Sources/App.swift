@@ -116,8 +116,9 @@ final class Model: ObservableObject {
         if OTA.family(d.identity) == "TANK PRO" { return "Tank Pro firmware writes are not qualified. Use its read-only backup and stock file verification tools." }
         guard let p = package else { return hasFirmwareInput ? "Verify the firmware's expected SHA-256 before installing." : "Choose firmware or load a GitHub release." }
         guard p.trusted else { return "Firmware is not approved. Reopen it and verify its checksum." }
-        if p.isGalaxia,OTA.galaxiaStock(d.identity),OTA.galaxiaStock(p.product) {
-            return "Use M-UPGRADE for routine stock updates. For conversion, first install the reviewed GalaxiaSDK bridge."
+        if p.isGalaxia,OTA.galaxiaStock(d.identity),OTA.galaxiaStock(p.product),
+           OTA.family(d.identity)==OTA.family(p.product) {
+            return "Use M-UPGRADE for routine stock updates. Cross-model conversion requires the original native backup."
         }
         if d.identity=="ota-SDK-Galaxia_900" {
             guard let ticket=stereoResumeTicket,let b=galaxiaBackup,
