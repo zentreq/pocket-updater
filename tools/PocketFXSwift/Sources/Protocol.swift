@@ -218,6 +218,11 @@ struct FirmwarePackage {
               expectedSHA == sha else { throw FXError("Custom build checksum or package layout does not match.") }
         var copy = self; copy.customApproved = true; return copy
     }
+    // Force admission is restricted to validated stereo FWSC packages. It changes
+    // model/version routing, not package parsing, loader layout or integrity.
+    func permitsStereoForce(_ identity:String) -> Bool {
+        isGalaxia && trusted && OTA.galaxiaNormal(identity)
+    }
     func permits(_ identity: String) -> Bool {
         // USB1 and USB2 have the same reported ID. Same-ID installs are permitted
         // only for the separate reviewed FM-1 profile; restart ID cannot prove suffix.
