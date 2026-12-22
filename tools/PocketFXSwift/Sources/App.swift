@@ -331,6 +331,55 @@ final class Model: ObservableObject {
             self.verifyFirmware(input,expectedSHA:"",source:"GitHub "+catalog.source.owner+"/"+catalog.source.repository+" · "+catalog.tag)
         } catch {DispatchQueue.main.async {self.fail(error)}}
     }
+    // HUSH: only operate after the WL82 ROM is already visible. Never send
+    // an unverified HUSH reboot/ROM-entry command or firmware write.
+    func requestHushROMDump() {
+        guard !busy,!flashing,detected?.identity == "HUSH-I-PRO_056" else {return}
+        let devices: [JieliUSBDevice]
+        do { devices = try JieliUSBInventory.snapshot() }
+        catch {fail(error);return}
+        guard devices.filter({$0.id == JieliROMRoute.wl82}).count == 1,
+              devices.filter({$0.id == JieliROMRoute.wl82}).first?.location != 0,
+              !devices.contains(where:{$0.id == JieliROMRoute.wl83 || $0.id == JieliROMRoute.br25}) else {
+            status="HUSH ROM dump requires a single WL82 UBOOT device. No ROM-entry command was sent."
+            return
+        }
+        let alert=NSAlert()
+        alert.messageText="Read HUSH-I Pro flash in WL82 ROM mode?"
+        alert.informativeText="This experimental operation uses the existing WL82 RAM reader to capture all detected flash twice and compare SHA-256. It never erases or programs flash. Confirm the ROM device is your HUSH-I Pro, not the FM-1 or another JieLi device. The device must already be in ROM mode."
+        alert.addButton(withTitle:"Read Flash Twice");alert.addButton(withTitle:"Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else{return}
+        let panel=NSSavePanel();panel.title="Choose new HUSH flash backup folder";panel.prompt="Create Backup"
+        panel.nameFieldStringValue="HUSH-I-PRO_056-rom-backup"
+        guard panel.runModal() == .OK,let folder=panel.url else{return}
+        do {
+            guard !FileManager.default.fileExists(atPath:folder.path) else{throw FXError("Choose a new backup folder.")}
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        }catch{fail(error);return}
+        busy=true;fraction=nil;status="Reading HUSH WL82 flash twice…";AppDelegate.updating=true
+        work.async {
+            do {
+                guard try JieliUSBInventory.snapshot().filter({$0.id == JieliROMRoute.wl82}).count == 1 else {
+                    throw FXError("WL82 ROM device changed; backup stopped.")
+                }
+                let runner=try BackupRunner()
+                try runner.run(["--check-output","--output",folder.path,"--identity","HUSH-I-PRO_056"],administrator:true)
+                try runner.run(["--dump","--capture-rom","--output",folder.path,"--identity","HUSH-I-PRO_056"],administrator:true) { event in
+                    if event["event"] as? String == "progress" {
+                        DispatchQueue.main.async {
+                            self.fraction=event["fraction"] as? Double
+                            self.status=event["message"] as? String ?? "Reading HUSH flash…"
+                        }
+                    }
+                }
+                DispatchQueue.main.async {
+                    self.busy=false;self.fraction=1;AppDelegate.updating=false
+                    self.status="HUSH flash read twice; see backup folder and SHA-256 manifest."
+                    NSWorkspace.shared.open(folder)
+                }
+            }catch{DispatchQueue.main.async{self.fail(error)}}
+        }
+    }
     func chooseGalaxiaBackup() {
         guard !busy else{return}
         let panel=NSOpenPanel();panel.title="Choose Original Stereo Pedal Backup"
@@ -1469,7 +1518,7 @@ struct ContentView: View {
         case 7:ScriptLabView(workspace:scriptLab)
         case 8:HardwareProbeView(probe:hardwareProbe,available:probeAvailable)
         case 9:PerformanceLabView(lab:performance,available:probeAvailable)
-        case 10:HushLabView(identity:model.detected?.identity)
+        case 10:HushLabView(identity:model.detected?.identity,onDump:{model.requestHushROMDump()})
         default:diagnostics
         }
     }
@@ -1813,6 +1862,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 // No DeviceTransport, updater, backup or install callbacks in this view.
 struct HushLabView: View {
     let identity: String?
+    let onDump: () -> Void
     @State private var report: HushResearch.Report?
     @State private var resource: [HushResearch.ResourceSlot] = []
     @State private var message = "Choose a locally obtained firmware or resource bank."
@@ -1836,6 +1886,8 @@ struct HushLabView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 ValueRow(key: "Last USB identity", value: identity ?? "Not identified")
                 Button("Inspect HUSH USB Device") { inspectHushUSB() }
+                Button("Read HUSH Flash Twice (WL82 ROM Mode)…") { onDump() }.disabled(identity != "HUSH-I-PRO_056")
+                Text("Requires HUSH already in WL82 UBOOT mode; no automatic ROM entry or firmware writes.").foregroundColor(.secondary)
                 Text(hushUSBReport).foregroundColor(.secondary).textSelection(.enabled)
                     .fixedSize(horizontal:false,vertical:true)
                 HStack {
