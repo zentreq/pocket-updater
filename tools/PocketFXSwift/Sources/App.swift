@@ -92,6 +92,7 @@ final class Model: ObservableObject {
         if HushResearch.isHushIdentity(d.identity) {return "HUSH-I Pro · identity only, no writes"}
         if PadStockRead.knownIdentity(d.identity) {return "Pad · read-only backup (private port required)"}
         if OTA.galaxiaStock(d.identity) {return OTA.family(d.identity)+" · experimental USB MIDI OTA / WL82 ROM"}
+        if OTA.galaxiaOTA(d.identity) {return "Galaxia / Elemental Pro OTA loader · experimental force flash with verified native backup"}
         if d.identity=="ota-SDK-Galaxia_900" {return "Galaxia SDK loader · resume only a verified interrupted session"}
         if OTA.galaxiaSDK(d.identity) {return "Galaxia SDK · shared Galaxia / Elemental Pro board · physical model from original backup"}
         if OTA.fm1(d.identity) {return "FM-1 · experimental OTA"}
@@ -1368,7 +1369,7 @@ final class Model: ObservableObject {
                             guard try self.stereoSerialHash(usb)==m.usb_serial_sha256 else{throw FXError("Stock USB serial differs from the original native backup. Select the corresponding physical pedal's backup.")}
                         }else{
                             let bound = gxSession?.backupSHA == b.sha256 && gxSession?.location == usb.location
-                            guard bound || ((unboundConsent || forceConsent) && OTA.galaxiaSDK(d.identity) && m.usb_location != 0 && usb.location != 0) else {
+                            guard bound || ((unboundConsent || forceConsent) && (OTA.galaxiaSDK(d.identity) || OTA.galaxiaOTA(d.identity)) && m.usb_location != 0 && usb.location != 0) else {
                                 throw FXError("SDK bridge is unbound. Explicit experimental authorization or valid session required.")
                             }
                             if !bound {
