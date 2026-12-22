@@ -1823,7 +1823,7 @@ struct HushLabView: View {
             hushUSBReport = candidates.isEmpty ? "No 4C4A:C755 JieLi USB device detected." : candidates.map { device in
                 let suffix = device.serial.map { String($0.suffix(4)) } ?? "unavailable"
                 return String(format:"Candidate 4C4A:C755 at USB location 0x%08X · serial suffix %@. Shared USB ID; HUSH-I Pro not yet authenticated.",device.location,suffix)
-            }.joined(separator:"\\n")
+            }.joined(separator:"\n")
         } catch { hushUSBReport = "USB inspection failed: " + error.localizedDescription }
     }
     @State private var resourceSHA = ""
