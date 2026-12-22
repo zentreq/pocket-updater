@@ -68,7 +68,12 @@ enum OTA {
     }
     static func galaxiaNormal(_ id:String) -> Bool { galaxiaStock(id) || galaxiaSDK(id) }
     static func galaxiaLoader(_ id:String,product:String) -> Bool {
-        if galaxiaSDK(product) { return id == "ota-SDK-Galaxia_900" }
+        if galaxiaSDK(product) {
+            // The stock Galaxia bootloader retains its stock identity after
+            // the SDK loader handoff. Accept only the observed Galaxia OTA
+            // identity, never an arbitrary device or opposite-model loader.
+            return id == "ota-SDK-Galaxia_900" || id == "ota-Galaxia_002"
+        }
         // Blank vendor identity is allowed only in a location-bound handoff,
         // never as a standalone detected device or a resume target.
         return id == "ota-(unnamed)_0" || (id.hasPrefix("ota-") && family(id) == family(product) &&
