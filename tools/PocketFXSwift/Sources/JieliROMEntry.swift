@@ -26,8 +26,10 @@ struct JieliROMRoute: Equatable {
     static let sinco = JieliUSBID(vendor:0x3654,product:0x7756)
     static let customUSB = JieliUSBID(vendor:0x1209,product:0x000a)
     static let fm1USB = JieliUSBID(vendor:0x4c4a,product:0xc755)
+    // Observed on physical Galaxia while MIDI identifies as ota-Galaxia_002.
+    static let stereoOTAUSB = JieliUSBID(vendor:0x4d4a,product:0x4155)
     static let galaxiaSDKUSB = JieliUSBID(vendor:0x1209,product:0x0007)
-    static let knownNormal: Set<JieliUSBID> = [sinco,customUSB,fm1USB,galaxiaSDKUSB]
+    static let knownNormal: Set<JieliUSBID> = [sinco,customUSB,fm1USB,galaxiaSDKUSB,stereoOTAUSB]
     static func profile(_ identity: String) -> JieliROMRoute? {
         // GHR v0.11 source handles the exact software key; Rxx is reset source,
         // not a board ID. This is intentionally not a general GHR grammar.
@@ -36,6 +38,9 @@ struct JieliROMRoute: Equatable {
         }
         if identity.range(of:"^(Galaxia|ELEMENTAL PRO)_(001|002|003|004)$",options:.regularExpression) != nil {
             return JieliROMRoute(name:identity.hasPrefix("Galaxia") ? "Galaxia stock" : "Elemental Pro stock",normal:[fm1USB],rom:wl82,needsTankProInputs:false)
+        }
+        if OTA.galaxiaOTA(identity) {
+            return JieliROMRoute(name:"Stereo stock OTA loader",normal:[stereoOTAUSB],rom:wl82,needsTankProInputs:false)
         }
         if identity.range(of:"^SDK-Galaxia_[0-9]{1,8}$",options:.regularExpression) != nil {
             return JieliROMRoute(name:"Galaxia SDK (shared stereo board)",normal:[galaxiaSDKUSB],rom:wl82,needsTankProInputs:false)
