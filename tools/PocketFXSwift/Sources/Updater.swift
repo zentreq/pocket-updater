@@ -114,27 +114,44 @@ final class Updater {
     // original physical USB location. No anonymous or foreign-loader resume.
     private func waitForGalaxia(_ product:String,location:UInt32,loader:Bool,timeout:TimeInterval)throws->DeviceLink {
         let end=ProcessInfo.processInfo.systemUptime+timeout
+        let expected=loader ? (OTA.galaxiaSDK(product) ? "ota-SDK-Galaxia_900" : "matching stock Galaxia/Elemental OTA loader") : product
+        var lastObservation=""
+        log("Galaxia handoff: waiting for "+expected+" at USB location "+String(format:"0x%08X",location))
         while ProcessInfo.processInfo.systemUptime<end {
             let ports=transport.ports()
             guard ports.count<=1 else {throw FXError("Multiple MIDI devices appeared; update stopped.")}
-            if let current=try transport.galaxiaUSBLocation() {
+            let current=try transport.galaxiaUSBLocation()
+            if let current=current {
                 guard current==location else {throw FXError("Different USB location appeared; update stopped.")}
-                if let p=ports.first,let l=try? transport.open(p) {
-                    let id=try? identity(l,allowUnnamedGalaxiaLoader:loader && OTA.galaxiaStock(product))
-                    if let id=id, (loader ? OTA.galaxiaLoader(id,product:product) : id==product) {
-                        do {
-                            guard transport.ports()==[p],try transport.galaxiaUSBLocation()==location else {
-                                throw FXError("Stereo pedal endpoint changed during identification.")
-                            }
-                        } catch {l.close();throw error}
-                        log("Found "+id+" at original USB location.");return l
+                if let p=ports.first {
+                    if let l=try? transport.open(p) {
+                        let id=try? identity(l,allowUnnamedGalaxiaLoader:loader && OTA.galaxiaStock(product))
+                        if let id=id, (loader ? OTA.galaxiaLoader(id,product:product) : id==product) {
+                            do {
+                                guard transport.ports()==[p],try transport.galaxiaUSBLocation()==location else {
+                                    throw FXError("Stereo pedal endpoint changed during identification.")
+                                }
+                            } catch {l.close();throw error}
+                            log("Found "+id+" at original USB location.");return l
+                        }
+                        let observation="MIDI port "+p.name+" identity "+(id ?? "(no response)")+"; expected "+expected
+                        if observation != lastObservation {log("Galaxia handoff: "+observation);lastObservation=observation}
+                        l.close()
+                    } else {
+                        let observation="MIDI port "+p.name+" could not be opened"
+                        if observation != lastObservation {log("Galaxia handoff: "+observation);lastObservation=observation}
                     }
-                    l.close()
+                } else if lastObservation != "No MIDI ports at bound USB location" {
+                    lastObservation="No MIDI ports at bound USB location"
+                    log("Galaxia handoff: "+lastObservation)
                 }
+            } else if lastObservation != "Galaxia USB device absent" {
+                lastObservation="Galaxia USB device absent"
+                log("Galaxia handoff: "+lastObservation)
             }
             Thread.sleep(forTimeInterval:0.6)
         }
-        throw FXError("Expected stereo-pedal loader or restart not observed. Keep power connected. No blind resume; inspect recovery instructions.")
+        throw FXError("Expected "+expected+" not observed at original USB location. Last observation: "+(lastObservation.isEmpty ? "none" : lastObservation)+". No firmware write was started in this phase.")
     }
     private func waitFor(_ expected: String,_ timeout: TimeInterval) throws -> DeviceLink {
         let end = ProcessInfo.processInfo.systemUptime + timeout
