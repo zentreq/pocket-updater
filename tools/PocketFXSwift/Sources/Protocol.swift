@@ -61,7 +61,7 @@ enum OTA {
     // 4C4A:C755 and the MIDI name FM-1 are shared with unrelated hardware.
     // Model admission depends on the returned SINCO identity, not descriptors.
     static func galaxiaStock(_ id:String) -> Bool {
-        id.range(of:"^(Galaxia|ELEMENTAL PRO)_(001|002|003|004)$",options:.regularExpression) != nil
+        id.range(of:"^(Galaxia|ELEMENTAL PRO)_[0-9]{1,8}$",options:.regularExpression) != nil
     }
     static func galaxiaSDK(_ id:String) -> Bool {
         id.range(of:"^SDK-Galaxia_[0-9]{1,8}$",options:.regularExpression) != nil
