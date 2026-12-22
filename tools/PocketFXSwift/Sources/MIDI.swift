@@ -93,15 +93,19 @@ final class CoreTransport: DeviceTransport {
     }
     func galaxiaUSBLocation() throws -> UInt32? {
         let devices=try JieliUSBInventory.snapshot()
-        let known=devices.filter{JieliROMRoute.knownNormal.contains($0.id) || $0.id==JieliROMRoute.galaxiaSDKUSB || JieliROMRoute.romIDs.contains($0.id)}
+        // SDK and stereo OTA have distinct USB IDs. A connected HUSH/FM-1
+        // shares 4C4A:C755 with stock Galaxia and cannot authenticate it.
+        // Never select that shared ID for a Galaxia firmware handoff.
+        let known=devices.filter{[JieliROMRoute.galaxiaSDKUSB,JieliROMRoute.stereoOTAUSB].contains($0.id) || JieliROMRoute.romIDs.contains($0.id)}
         guard !known.isEmpty else {return nil}
         guard known.count==1,let match=known.first,
-              [JieliROMRoute.fm1USB,JieliROMRoute.galaxiaSDKUSB,JieliROMRoute.stereoOTAUSB].contains(match.id),
+              [JieliROMRoute.galaxiaSDKUSB,JieliROMRoute.stereoOTAUSB].contains(match.id),
               match.location != 0,devices.filter({$0.location==match.location}).count==1 else {
             throw FXError("Ambiguous or unexpected stereo-pedal USB topology.")
         }
         return match.location
     }
+    func reopenedAfterUSBHandoff() throws -> DeviceTransport { try CoreTransport() }
     func open(_ port: DevicePort) throws -> DeviceLink { try CoreLink(client:client,port:port) }
     // Read-only Lumen HELLO discrimination, matching Tank Studio's stock-only gate.
     func tankProHasLumenReply(_ link:DeviceLink)throws->Bool {
