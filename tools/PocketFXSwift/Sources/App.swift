@@ -1353,12 +1353,20 @@ final class Model: ObservableObject {
             do {
                 var gxLocation:UInt32?=nil
                 if resuming && p.experimentalGalaxia && d.identity=="ota-Galaxia_002" {
-                    guard crossConsent,let b=gxBackup,b.identity=="Galaxia_002",b.nativeManifest != nil,
-                          try GalaxiaBackupEvidence.verify(b.url,hash:self.backupHash)==b,
-                          let t=self.transport,t.ports()==[d.port],
-                          let location=try t.galaxiaUSBLocation(),location != 0,
-                          location==b.nativeManifest!.usb_location else {
-                        throw FXError("Experimental OTA resume: native backup, original USB location or explicit authorization missing.")
+                    guard crossConsent else {throw FXError("Experimental OTA resume: per-flash authorization missing.")}
+                    guard let b=gxBackup,b.identity=="Galaxia_002",let manifest=b.nativeManifest else {
+                        throw FXError("Experimental OTA resume: verified original Galaxia native backup or manifest missing.")
+                    }
+                    guard try GalaxiaBackupEvidence.verify(b.url,hash:self.backupHash)==b else {
+                        throw FXError("Experimental OTA resume: original native backup verification changed.")
+                    }
+                    guard let t=self.transport else {throw FXError("Experimental OTA resume: MIDI transport unavailable.")}
+                    guard t.ports()==[d.port] else {throw FXError("Experimental OTA resume: expected sole MIDI port changed.")}
+                    guard let location=try t.galaxiaUSBLocation(),location != 0 else {
+                        throw FXError("Experimental OTA resume: OTA USB location unavailable; expected original "+String(format:"0x%08X",manifest.usb_location)+".")
+                    }
+                    guard location==manifest.usb_location else {
+                        throw FXError("Experimental OTA resume: OTA USB location "+String(format:"0x%08X",location)+" differs from original backup "+String(format:"0x%08X",manifest.usb_location)+".")
                     }
                     gxLocation=location
                     DispatchQueue.main.async{self.append("Freshly authorized experimental OTA resume: exact ota-Galaxia_002, verified FWSC and original native backup at bound USB location.")}
