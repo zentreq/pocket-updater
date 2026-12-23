@@ -76,7 +76,7 @@ final class Updater {
             // loader is deliberately disallowed; the current verified backup is required.
             let expected = pkg.isFM1 ? "ota-FM-1_900" : (pkg.usesPendelLoader ? "ota-Pocket AMP_900" : "ota-" + device.identity)
             if let location=location {
-                link = try waitForGalaxia(pkg.product,location:location,loader:true,timeout:60,sourceIdentity:device.identity)
+                link = try waitForGalaxia(pkg.product,location:location,loader:true,timeout:60,sourceIdentity:device.identity,experimental:pkg.experimentalGalaxia)
             } else {link = try waitFor(expected,40)}
         }
         if let location=location {
@@ -87,7 +87,7 @@ final class Updater {
         try serve(link,pkg.image,OTA.flashEnd,180,"Writing firmware",fm1:pkg.isFM1)
         link.close(); progress("Waiting for restart",nil)
         if let location=location {
-            link = try waitForGalaxia(pkg.product,location:location,loader:false,timeout:60)
+            link = try waitForGalaxia(pkg.product,location:location,loader:false,timeout:60,experimental:pkg.experimentalGalaxia)
         } else {link = try waitFor(pkg.product,60)}
         progress("Update complete",1); log("Verified restart: \(pkg.product)")
         if pkg.isGalaxia {log("Stereo pedal restart identity verified; this is not byte-for-byte flash readback or proof of a same-version build.")}
@@ -112,7 +112,7 @@ final class Updater {
     }
     // A loader is admitted only during a live same-session handoff, at the
     // original physical USB location. No anonymous or foreign-loader resume.
-    private func waitForGalaxia(_ product:String,location:UInt32,loader:Bool,timeout:TimeInterval,sourceIdentity:String?=nil)throws->DeviceLink {
+    private func waitForGalaxia(_ product:String,location:UInt32,loader:Bool,timeout:TimeInterval,sourceIdentity:String?=nil,experimental:Bool=false)throws->DeviceLink {
         let end=ProcessInfo.processInfo.systemUptime+timeout
         let expected=loader ? (OTA.galaxiaSDK(product) ? "ota-SDK-Galaxia_900" : "matching stock Galaxia/Elemental OTA loader") : product
         var lastObservation=""
@@ -127,10 +127,10 @@ final class Updater {
                     if let l=try? transport.open(p) {
                         let id=try? identity(l,allowUnnamedGalaxiaLoader:loader && OTA.galaxiaStock(product))
                         if let id=id,
-                           (loader ? OTA.galaxiaLoader(id,product:product) : id==product),
+                           (loader ? (experimental ? id.hasPrefix("ota-") : OTA.galaxiaLoader(id,product:product)) : (experimental ? !id.hasPrefix("ota-") : id==product)),
                            // A stock OTA loader is admissible only when it is
                            // the same stock Galaxia unit that initiated handoff.
-                           id != "ota-Galaxia_002" || sourceIdentity == "Galaxia_002" {
+                           experimental || id != "ota-Galaxia_002" || sourceIdentity == "Galaxia_002" {
                             do {
                                 guard transport.ports()==[p],try transport.galaxiaUSBLocation()==location else {
                                     throw FXError("Stereo pedal endpoint changed during identification.")
