@@ -1365,8 +1365,8 @@ final class Model: ObservableObject {
                     guard let location=try t.galaxiaUSBLocation(),location != 0 else {
                         throw FXError("Experimental OTA resume: OTA USB location unavailable; expected original "+String(format:"0x%08X",manifest.usb_location)+".")
                     }
-                    guard location==manifest.usb_location else {
-                        throw FXError("Experimental OTA resume: OTA USB location "+String(format:"0x%08X",location)+" differs from original backup "+String(format:"0x%08X",manifest.usb_location)+".")
+                    if location != manifest.usb_location {
+                        DispatchQueue.main.async {self.append("Experimental OTA resume: current USB location "+String(format:"0x%08X",location)+" differs from historical backup location "+String(format:"0x%08X",manifest.usb_location)+"; USB topology is not a permanent device identifier. Continuing with live OTA identity and sole-port verification.")}
                     }
                     gxLocation=location
                     DispatchQueue.main.async{self.append("Freshly authorized experimental OTA resume: exact ota-Galaxia_002, verified FWSC and original native backup at bound USB location.")}
