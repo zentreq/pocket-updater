@@ -681,6 +681,22 @@ let gxExperimentalHash=String(repeating:"a",count:64)
 let gxExperimental=try FirmwarePackage(product:"ELEMENTAL PRO_001",image:img,sha:gxExperimentalHash,loaderHash:"unreviewed-loader").authorizingExperimental(expectedSHA:gxExperimentalHash)
 check(gxExperimental.experimentalGalaxia && gxExperimental.trusted && gxExperimental.permits("Galaxia_002"),"explicit SHA-bound experimental stereo package allows owner-selected target")
 check(!gxExperimental.permits("FM-1_015"),"experimental stereo authorization cannot target unrelated hardware")
+// Regression: interrupted experimental OTA resume must not depend on the USB
+// location recorded when the original native backup was captured.
+let gxResumeTransport=FakeTransport()
+gxResumeTransport.id="ota-Galaxia_002"
+gxResumeTransport.gxLocation=0x02300000
+gxResumeTransport.nextProduct="ELEMENTAL PRO_001"
+let gxResumeUpdater=Updater(gxResumeTransport,log:{_ in},progress:{_,_ in})
+let gxResumeDevice=try gxResumeUpdater.detect(gxResumeTransport.port)
+check(try gxResumeUpdater.resumeGalaxia(gxExperimental,gxResumeDevice,location:0x02300000)=="ELEMENTAL PRO_001" && gxResumeTransport.arms==1,"authorized experimental OTA resumes directly at current USB location")
+gxResumeTransport.id="ota-Galaxia_002";gxResumeTransport.arms=0
+reject{_=try gxResumeUpdater.resumeGalaxia(gxExperimental,gxResumeDevice,location:0x00100000)}
+check(gxResumeTransport.arms==0,"stale USB location must never arm OTA flash")
+gxResumeTransport.id="ota-FM-1_900";gxResumeTransport.arms=0
+reject{_=try gxResumeUpdater.resumeGalaxia(gxExperimental,try gxResumeUpdater.detect(gxResumeTransport.port),location:0x02300000)}
+check(gxResumeTransport.arms==0,"unrelated OTA identity must never arm Galaxia flash")
+
 reject{_=try FirmwarePackage(product:"ELEMENTAL PRO_001",image:img,sha:gxExperimentalHash,loaderHash:"unreviewed-loader").authorizingExperimental(expectedSHA:String(repeating:"b",count:64))}
 
 reject{_=try gxFake.approvingCustom(expectedSHA:gxFake.sha)}
