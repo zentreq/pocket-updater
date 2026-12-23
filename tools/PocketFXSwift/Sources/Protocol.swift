@@ -169,6 +169,14 @@ struct FirmwarePackage {
     static let galaxiaStockLoader = "9c62bbdfd55f6527a3cffe43abc16c621d0900a8ff47685240abb1ee596eb66e"
     private(set) var galaxiaLayout = false
     private(set) var galaxiaApproved = false
+    private(set) var experimentalUserAuthorized = false
+    var experimentalGalaxia: Bool { isGalaxia && experimentalUserAuthorized }
+    func authorizingExperimental(expectedSHA:String) throws -> FirmwarePackage {
+        guard isGalaxia,expectedSHA == sha,expectedSHA.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil else {
+            throw FXError("Experimental Galaxia approval requires an exact SHA-256 and a stereo-pedal FWSC.")
+        }
+        var copy=self;copy.experimentalUserAuthorized=true;return copy
+    }
     var isGalaxia: Bool { OTA.galaxiaNormal(product) }
     var galaxiaCandidate: Bool { OTA.galaxiaSDK(product) && galaxiaLayout && loaderHash == Self.galaxiaSDKLoader }
     var galaxiaPinned: Bool {
@@ -228,6 +236,7 @@ struct FirmwarePackage {
         // only for the separate reviewed FM-1 profile; restart ID cannot prove suffix.
         if isGalaxia {
             guard trusted, OTA.galaxiaNormal(identity) else {return false}
+            if experimentalGalaxia {return true}
             // Cross-model stock firmware remains gated by native backup and
             // explicit two-click consent in the stereo update UI.
             return OTA.galaxiaSDK(product) || OTA.galaxiaSDK(identity) || OTA.galaxiaStock(product)
@@ -253,7 +262,7 @@ struct FirmwarePackage {
         return b.map { v in let out = v ^ UInt8(k & 255); k = ((k << 1) ^ ((k & 0x8000) != 0 ? 0x1021 : 0)) & 0xffff; return out }
     }
     // SHA implementation is injected: CryptoKit on macOS, synthetic tests on Linux.
-    static func parse(_ raw: [UInt8], sha256: ([UInt8]) -> String) throws -> FirmwarePackage {
+    static func parse(_ raw: [UInt8], sha256: ([UInt8]) -> String, experimentalGalaxia: Bool = false) throws -> FirmwarePackage {
         guard (1024...2097152).contains(raw.count) else { throw FXError("Invalid package size.") }
         let digest=sha256(raw)
         // The vendor Galaxia marker collides with the 0x7D terminator. Only
@@ -296,7 +305,7 @@ struct FirmwarePackage {
         package.customLayout = count == 2 && flashSizes[0] == 0xA5000 &&
             loader.count >= 96 && loader.count <= 0x4e00 &&
             prefix.indices.contains(where:{ i in i+marker.count <= prefix.count && Array(prefix[i..<i+marker.count]) == marker })
-        if package.isGalaxia {
+        if package.isGalaxia && !experimentalGalaxia {
             if let stock=stockIdentity {
                 guard count == 7, package.loaderHash == Self.galaxiaStockLoader,
                       loader.count == 19958, flash.count == (stock=="Galaxia_004" ? 0x42000 : 0x56000),
@@ -324,6 +333,7 @@ struct FirmwarePackage {
             try checkFM1Area(flash)
             package.fm1Layout=true
         }
+        if package.isGalaxia && experimentalGalaxia {package.galaxiaLayout=true}
         return package
     }
     private var galaxiaCandidateIdentity: Bool { OTA.galaxiaSDK(product) }
@@ -492,7 +502,7 @@ struct FirmwarePackage {
         }
         guard ended,app,vm,prct,btif,otp,usr else { throw FXError("App or protected-region layout differs from Pendel Pocket AMP.") }
     }
-    var trusted: Bool { if isGalaxia {return galaxiaPinned || (galaxiaApproved && galaxiaCandidate)}; if isFM1 { return fm1Pinned || (fm1Approved && fm1Candidate) }; return (product == "Pocket AMP_105" && sha == Self.officialSHA && loaderHash == Self.loaderSHA) || (customApproved && customCandidate) || pendelRollback || pinnedBeta }
+    var trusted: Bool { if isGalaxia {return experimentalGalaxia || galaxiaPinned || (galaxiaApproved && galaxiaCandidate)}; if isFM1 { return fm1Pinned || (fm1Approved && fm1Candidate) }; return (product == "Pocket AMP_105" && sha == Self.officialSHA && loaderHash == Self.loaderSHA) || (customApproved && customCandidate) || pendelRollback || pinnedBeta }
 }
 
 
@@ -597,11 +607,15 @@ struct FirmwareInput {
         }
         return FirmwareInput(name:url.lastPathComponent,bytes:try bounded(url,maximum:2097152),checksums:hashes)
     }
-    func verified(expectedSHA:String = "",hash:([UInt8])->String) throws -> FirmwarePackage {
+    func verified(expectedSHA:String = "",hash:([UInt8])->String,experimentalGalaxia:Bool=false) throws -> FirmwarePackage {
         var expected=checksums
         if !expectedSHA.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {expected.append(try Self.pastedDigest(expectedSHA))}
-        let p=try FirmwarePackage.parse(Array(bytes),sha256:hash)
+        let p=try FirmwarePackage.parse(Array(bytes),sha256:hash,experimentalGalaxia:experimentalGalaxia)
         guard expected.allSatisfy({$0==p.sha}) else {throw FXError("SHA-256 mismatch. No firmware will be written.")}
+        if experimentalGalaxia && p.isGalaxia {
+            guard !expected.isEmpty else {throw MissingChecksum()}
+            return try p.authorizingExperimental(expectedSHA:expected[0])
+        }
         if p.trusted {return p}
         guard !expected.isEmpty else {throw MissingChecksum()}
         return try p.approvingCustom(expectedSHA:expected[0])
