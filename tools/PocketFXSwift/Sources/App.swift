@@ -122,6 +122,10 @@ final class Model: ObservableObject {
             return "Use M-UPGRADE for routine stock updates. Cross-model conversion requires the original native backup."
         }
         if (d.identity=="ota-SDK-Galaxia_900" || d.identity=="ota-Galaxia_002") {
+            // A fresh app launch loses the in-memory ticket. Permit explicit
+            // reauthorization for the exact stock loader with a native backup.
+            if d.identity=="ota-Galaxia_002" && p.experimentalGalaxia,
+               let b=galaxiaBackup,b.identity=="Galaxia_002",b.nativeManifest != nil {return nil}
             guard let ticket=stereoResumeTicket,let b=galaxiaBackup,
                   ticket.permits(p,backup:b,identity:d.identity,location:ticket.location) else {
                 return "SDK loader detected. Resume requires the original application session, exact selected FWSC and original native backup. Do not retry blindly."
@@ -1348,7 +1352,17 @@ final class Model: ObservableObject {
             var candidateTicket:StereoResumeTicket?=nil
             do {
                 var gxLocation:UInt32?=nil
-                if resuming {
+                if resuming && p.experimentalGalaxia && d.identity=="ota-Galaxia_002" {
+                    guard crossConsent,let b=gxBackup,b.identity=="Galaxia_002",b.nativeManifest != nil,
+                          try GalaxiaBackupEvidence.verify(b.url,hash:self.backupHash)==b,
+                          let t=self.transport,t.ports()==[d.port],
+                          let location=try t.galaxiaUSBLocation(),location != 0,
+                          location==b.nativeManifest!.usb_location else {
+                        throw FXError("Experimental OTA resume: native backup, original USB location or explicit authorization missing.")
+                    }
+                    gxLocation=location
+                    DispatchQueue.main.async{self.append("Freshly authorized experimental OTA resume: exact ota-Galaxia_002, verified FWSC and original native backup at bound USB location.")}
+                } else if resuming {
                     guard let b=gxBackup,let ticket=resumeTicket,
                           try GalaxiaBackupEvidence.verify(b.url,hash:self.backupHash)==b,
                           let t=self.transport,t.ports()==[d.port],
