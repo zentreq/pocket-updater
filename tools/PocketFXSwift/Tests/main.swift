@@ -677,6 +677,12 @@ check(OTA.galaxiaLoader("ota-(unnamed)_0",product:"Galaxia_004"),"vendor blank l
 check(!OTA.galaxiaLoader("ota-ELEMENTAL PRO_004",product:"Galaxia_004"),"foreign vendor loader denied")
 let gxFake=FirmwarePackage(product:"SDK-Galaxia_900",image:img,sha:"de31580dad0dd51557cd2ef06fe322db33d6e898bdf32f07aede52b9a7c3f4b9",loaderHash:FirmwarePackage.galaxiaSDKLoader)
 check(!gxFake.trusted && !gxFake.permits("Galaxia_004"),"unparsed SDK metadata denied")
+let gxExperimentalHash=String(repeating:"a",count:64)
+let gxExperimental=try FirmwarePackage(product:"ELEMENTAL PRO_001",image:img,sha:gxExperimentalHash,loaderHash:"unreviewed-loader").authorizingExperimental(expectedSHA:gxExperimentalHash)
+check(gxExperimental.experimentalGalaxia && gxExperimental.trusted && gxExperimental.permits("Galaxia_002"),"explicit SHA-bound experimental stereo package allows owner-selected target")
+check(!gxExperimental.permits("FM-1_015"),"experimental stereo authorization cannot target unrelated hardware")
+reject{_=try FirmwarePackage(product:"ELEMENTAL PRO_001",image:img,sha:gxExperimentalHash,loaderHash:"unreviewed-loader").authorizingExperimental(expectedSHA:String(repeating:"b",count:64))}
+
 reject{_=try gxFake.approvingCustom(expectedSHA:gxFake.sha)}
 // Synthetic package fixtures use injected hashes solely to exercise the
 // stock shape and conversion policy without distributing vendor firmware.
