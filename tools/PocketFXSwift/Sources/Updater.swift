@@ -97,7 +97,7 @@ final class Updater {
     // Called only after the UI verifies the live-session ticket, exact
     // package digest, backup and explicit owner confirmation.
     func resumeGalaxia(_ pkg:FirmwarePackage,_ device:Detected,location:UInt32)throws->String {
-        guard pkg.trusted,pkg.galaxiaCandidate,(device.identity=="ota-SDK-Galaxia_900" || device.identity=="ota-Galaxia_002"),
+        guard pkg.trusted,(pkg.galaxiaCandidate || pkg.experimentalGalaxia),(device.identity=="ota-SDK-Galaxia_900" || device.identity=="ota-Galaxia_002"),
               location != 0,transport.ports()==[device.port],
               try transport.galaxiaUSBLocation()==location else{throw FXError("SDK resume preconditions failed.")}
         let link=try transport.open(device.port);defer{link.close()}
@@ -106,7 +106,7 @@ final class Updater {
         progress("Resuming verified firmware",0);try link.send(OTA.arm)
         try serve(link,pkg.image,OTA.flashEnd,180,"Writing firmware")
         link.close();progress("Waiting for restart",nil)
-        let back=try waitForGalaxia(pkg.product,location:location,loader:false,timeout:60);back.close()
+        let back=try waitForGalaxia(pkg.product,location:location,loader:false,timeout:60,experimental:pkg.experimentalGalaxia);back.close()
         progress("Update complete",1);log("Verified restart: "+pkg.product)
         return pkg.product
     }
