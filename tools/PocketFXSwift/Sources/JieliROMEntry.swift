@@ -27,6 +27,8 @@ struct JieliROMRoute: Equatable {
     static let customUSB = JieliUSBID(vendor:0x1209,product:0x000a)
     static let fm1USB = JieliUSBID(vendor:0x4c4a,product:0xc755)
     static let galaxiaSDKUSB = JieliUSBID(vendor:0x1209,product:0x0007)
+    // Observed stock Galaxia OTA: Jieli Technology, USB Composite Device, ota-Galaxia_002.
+    static let galaxiaStockOTAUSB = JieliUSBID(vendor:0x4d4a,product:0x4155)
     static let knownNormal: Set<JieliUSBID> = [sinco,customUSB,fm1USB,galaxiaSDKUSB]
     static func profile(_ identity: String) -> JieliROMRoute? {
         // GHR v0.11 source handles the exact software key; Rxx is reset source,
