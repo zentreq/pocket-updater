@@ -37,6 +37,7 @@ final class Model: ObservableObject {
     @Published var fraction: Double? = nil
     @Published var consent = false
     @Published var confirm = false
+    @Published var experimentalGalaxiaMode = false
     @Published var backup: BackupEvidence?
     @Published var galaxiaBackup:GalaxiaBackupEvidence?
     private var stereoSession:(backupSHA:String, location:UInt32)?
@@ -116,7 +117,7 @@ final class Model: ObservableObject {
         if OTA.family(d.identity) == "TANK PRO" { return "Tank Pro firmware writes are not qualified. Use its read-only backup and stock file verification tools." }
         guard let p = package else { return hasFirmwareInput ? "Verify the firmware's expected SHA-256 before installing." : "Choose firmware or load a GitHub release." }
         guard p.trusted else { return "Firmware is not approved. Reopen it and verify its checksum." }
-        if p.isGalaxia,OTA.galaxiaStock(d.identity),OTA.galaxiaStock(p.product),
+        if p.isGalaxia,!p.experimentalGalaxia,OTA.galaxiaStock(d.identity),OTA.galaxiaStock(p.product),
            OTA.family(d.identity)==OTA.family(p.product) {
             return "Use M-UPGRADE for routine stock updates. Cross-model conversion requires the original native backup."
         }
@@ -129,7 +130,7 @@ final class Model: ObservableObject {
         }
         guard p.permits(d.identity) else { return "This firmware cannot be installed from the detected identity." }
         if p.isGalaxia {
-            guard let b=galaxiaBackup,b.permits(p,device:d.identity,crossflash:true) else {
+            guard let b=galaxiaBackup,(p.experimentalGalaxia ? b.identity==d.identity && b.nativeManifest != nil : b.permits(p,device:d.identity,crossflash:true)) else {
                 return "Preserve the original 1 MiB flash first. Crossflash requires a verified native backup."
             }
             if b.nativeManifest != nil,OTA.galaxiaSDK(d.identity),stereoSession?.backupSHA != b.sha256 {
@@ -291,10 +292,10 @@ final class Model: ObservableObject {
     private func verifyFirmware(_ input:FirmwareInput,expectedSHA:String,source:String) {
         let sha=backupHash(input.bytes)
         do {
-            let p=try input.verified(expectedSHA:expectedSHA,hash:{self.backupHash(Data($0))})
+            let p=try input.verified(expectedSHA:expectedSHA,hash:{self.backupHash(Data($0))},experimentalGalaxia:self.experimentalGalaxiaMode)
             DispatchQueue.main.async {
                 self.firmwareInput=input;self.hasFirmwareInput=true;self.fileSHA=sha;self.filename=input.name;self.firmwareSource=source
-                self.package=p;self.busy=false;self.status="Firmware checksum and compatibility checks passed."
+                self.package=p;self.busy=false;self.status=p.experimentalGalaxia ? "Experimental package parsed and SHA-256 verified. Compatibility NOT verified." : "Firmware checksum and compatibility checks passed."
                 if CommandLine.arguments.contains("--smoke-test") {AppDelegate.smokeImportVerified=p.trusted}
                 self.append("Verified "+input.name+" · "+p.product+" · "+source+" · SHA-256 "+p.sha)
             }
@@ -572,14 +573,14 @@ final class Model: ObservableObject {
     func requestFirmwareUpdate() {
         guard canUpdate,let d=detected,let p=package else{return}
         stereoCrossflashAuthorization=nil
-        if p.isGalaxia,let b=galaxiaBackup,b.needsCrossflashConsent(p,device:d.identity) {
+        if p.isGalaxia,let b=galaxiaBackup,(p.experimentalGalaxia || b.needsCrossflashConsent(p,device:d.identity)) {
             let alert=NSAlert();alert.messageText="Experimental stereo-pedal conversion?"
             alert.informativeText="Original backup: "+b.identity+". Running firmware: "+d.identity+". Target: "+p.product+". You are converting this physical pedal, not performing an ordinary stock update. Stock firmware may interpret settings differently. Keep the original raw backup private, lower audio output and leave USB/power connected. The SDK bridge and exact stock image do not prove this conversion on your unit. Raw restoration uses the native bounded restore action or the documented upstream ROM tool."
             alert.addButton(withTitle:"Review and Continue");alert.addButton(withTitle:"Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else{return}
             let final=NSAlert()
-            final.messageText="Confirm stereo-pedal crossflash"
-            final.informativeText="Running: "+d.identity+". Target: "+p.product+". Firmware SHA-256: "+p.sha+". Original native backup: "+b.identity+"."
+            final.messageText=p.experimentalGalaxia ? "Authorize UNREVIEWED experimental flash" : "Confirm stereo-pedal crossflash"
+            final.informativeText="Running: "+d.identity+". Target: "+p.product+". Firmware SHA-256: "+p.sha+". Loader SHA-256: "+p.loaderHash+". Original native backup: "+b.identity+". "+(p.experimentalGalaxia ? "YOU, not the updater, assert compatibility. This package is unreviewed and may be reconstructed or archive-only. Loader execution may brick the device; recovery is not guaranteed. No flash readback is promised. " : "")
             final.addButton(withTitle:"Authorize Crossflash")
             final.addButton(withTitle:"Cancel")
             guard final.runModal() == .alertFirstButtonReturn,canUpdate,detected==d,package?.sha==p.sha,galaxiaBackup==b else{return}
@@ -1332,7 +1333,7 @@ final class Model: ObservableObject {
         let resumeTicket=stereoResumeTicket,resuming=(d.identity=="ota-SDK-Galaxia_900" || d.identity=="ota-Galaxia_002")
         let crossConsent=stereoCrossflashAuthorization==p.sha
         stereoCrossflashAuthorization=nil
-        if p.isGalaxia,let b=gxBackup,b.needsCrossflashConsent(p,device:d.identity),!crossConsent {return}
+        if p.isGalaxia,let b=gxBackup,(p.experimentalGalaxia || b.needsCrossflashConsent(p,device:d.identity)),!crossConsent {return}
         if !p.isFM1,!p.isGalaxia,let evidence=evidence {
             UserDefaults.standard.set(evidence.directory.path,forKey:"RecoveryBackupPath")
             UserDefaults.standard.set(evidence.sha256,forKey:"RecoveryBackupSHA")
@@ -1359,7 +1360,7 @@ final class Model: ObservableObject {
                     gxLocation=location
                     DispatchQueue.main.async{self.append("Explicit resume: same-session SDK loader, package and backup digests, and USB location rechecked.")}
                 } else if p.isGalaxia {
-                    guard let b=gxBackup,b.permits(p,device:d.identity,crossflash:crossConsent),
+                    guard let b=gxBackup,(p.experimentalGalaxia ? (crossConsent && b.identity==d.identity && b.nativeManifest != nil) : b.permits(p,device:d.identity,crossflash:crossConsent)),
                           try GalaxiaBackupEvidence.verify(b.url,hash:self.backupHash)==b else {
                         throw FXError("Stereo pedal backup changed or is incompatible.")
                     }
@@ -1374,7 +1375,7 @@ final class Model: ObservableObject {
                             }
                         }
                     }
-                    if b.nativeManifest != nil,p.galaxiaCandidate {
+                    if b.nativeManifest != nil,(p.galaxiaCandidate || p.experimentalGalaxia) {
                         candidateTicket=StereoResumeTicket(sourceIdentity:d.identity,product:p.product,packageSHA:p.sha,backupSHA:b.sha256,location:usb.location)
                     }
                     DispatchQueue.main.async {self.append("Original "+b.identity+" backup rechecked; same-unit ownership explicitly confirmed.")}
@@ -1684,6 +1685,8 @@ struct ContentView: View {
     }
     private var stereoControls:some View {
         VStack(alignment:.leading,spacing:10) {
+            Toggle("Experimental — I decide firmware compatibility",isOn:$model.experimentalGalaxiaMode).disabled(model.busy).onChange(of:model.experimentalGalaxiaMode) { _ in model.package=nil;model.consent=false;model.status="Mode changed. Re-verify the selected FWSC and its SHA-256." }
+            Text("Experimental mode accepts structurally valid but unreviewed stereo-pedal FWSC files with an exact checksum and explicit per-flash consent. It cannot guarantee a compatible loader, successful write, or recovery. Original same-unit native backup remains required.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
             Text("Preserve both physical pedals before converting either. Stock → reviewed SDK bridge → opposite official V04 FWSC. Routine stock updates belong in M-UPGRADE.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
             if let b=model.galaxiaBackup {
                 ValueRow(key:"Original backup",value:b.identity+" · 1 MiB")
