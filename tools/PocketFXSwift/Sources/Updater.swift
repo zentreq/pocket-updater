@@ -121,6 +121,20 @@ final class Updater {
             let ports=transport.ports()
             guard ports.count<=1 else {throw FXError("Multiple MIDI devices appeared; update stopped.")}
             let current=try transport.galaxiaUSBLocation()
+            // Stock Galaxia OTA can enumerate as a CoreMIDI USB Composite Device
+            // without a JieLi VID/PID recognized by the normal-mode inventory.
+            // In an explicitly authorized same-session experimental handoff,
+            // admit ONLY the exact stock Galaxia loader on the sole MIDI port.
+            // USB-location continuity cannot be established in this fallback.
+            if loader && experimental && sourceIdentity == "Galaxia_002" && current == nil,
+               ports.count == 1,let p=ports.first,let l=try? transport.open(p) {
+                let id=try? identity(l,allowUnnamedGalaxiaLoader:true)
+                if id == "ota-Galaxia_002" && transport.ports()==[p] && (try transport.galaxiaUSBLocation()) == nil {
+                    log("Galaxia handoff: exact ota-Galaxia_002 identity verified on sole MIDI port; USB VID/PID and location unavailable in OTA mode. Experimental same-session fallback.")
+                    return l
+                }
+                l.close()
+            }
             if let current=current {
                 guard current==location else {throw FXError("Different USB location appeared; update stopped.")}
                 if let p=ports.first {
