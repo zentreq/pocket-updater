@@ -2,7 +2,9 @@
 
 [![Pocket Updater macOS](https://github.com/zentreq/pocket-updater/actions/workflows/macos.yml/badge.svg)](https://github.com/zentreq/pocket-updater/actions/workflows/macos.yml)
 
-Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
+Native macOS firmware management for M-VAVE and compatible devices.
+
+**Firmware release notes:** [Galaxia and Elemental Pro V005 (2026-12-20)](docs/STEREO-PEDAL-V005-2026-12-20.md), including the supplied vendor changelogs, file sizes and SHA-256 checksums. The FWSC binaries have not yet been published in this repository. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
 **Current version: 0.3.48 (experimental guarded JieLi software ROM entry).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
 
