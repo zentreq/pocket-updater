@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* EBB native bench adapter. Experimental; not a qualified installer. */
-#define GX_USB_PRODUCT "Occean Ebb Lab"
-#define GX_UPDATE_ID "SDK-OcceanEBB_Lab"
+#define GX_USB_PRODUCT "Galaxia EBB Lab"
+#define GX_UPDATE_ID "SDK-Galaxia_920"
 #ifdef EBB_HOST_TEST
 #include "gx_test_stub.inc"
 #else

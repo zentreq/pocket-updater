@@ -1,4 +1,4 @@
-name: OCCEAN native bench build-only
+name: OCCEAN native and FWSC candidate build-only
 on:
   push:
     branches: [build-only/galaxia-pro-ebb]
@@ -30,7 +30,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/occean-native/galaxia-pro" "$RUNNER_TEMP/occean-native/ebb"
-          printf '%s\n' 'Experimental raw SDK applications; not installable FWSC packages. No hardware validation, installation, flashing, release, or updater changes.' > "$RUNNER_TEMP/occean-native/UNVALIDATED.txt"
+          printf '%s\n' 'Experimental SDK FWSC candidates; offline inspection only. No hardware validation, installation, flashing, release, or updater changes. Do not flash before recovery and qualification.' > "$RUNNER_TEMP/occean-native/UNVALIDATED.txt"
           git rev-parse HEAD > "$RUNNER_TEMP/occean-native/PUBLIC-SOURCE-COMMIT"
       - name: Portable DSP and adapter tests
         shell: bash
@@ -80,6 +80,12 @@ jobs:
           sh build-only/occean-suite/ebb/sdk/build-native.sh "$sdk" 2>&1 | tee "$out/target-build.log"
           cp "$sdk/build/occean_ebb_lab/"{occean_ebb_lab.bin,occean_ebb_lab.elf,native-report.json} "$out/"
           (cd "$out" && sha256sum occean_ebb_lab.bin occean_ebb_lab.elf native-report.json > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+      - name: Package and validate both offline FWSC candidates
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/occean-native"
+          bash build-only/galaxia-pro/package/package-fwsc.sh "$RUNNER_TEMP/GalaxiaSDK" "$out" 2>&1 | tee "$out/fwsc-validation.log"
       - name: Include applicable licenses and notices
         shell: bash
         run: |
@@ -91,10 +97,10 @@ jobs:
           cp "$sdk/bsp/NOTICE" "$out/NOTICE-felucca-bsp.txt"
           cp build-only/galaxia-pro/LICENSE "$out/LICENSE-MIT.txt"
       - name: Retain temporary build-only evidence
-        if: always()
+        if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: occean-native-build-only-unvalidated
+          name: occean-fwsc-build-only-unvalidated
           path: ${{ runner.temp }}/occean-native
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
