@@ -38,8 +38,10 @@ for model, version in (("Galaxia", 4), ("SDK-Galaxia", 900)):
 need(gx_update.refusal(gx_update.I.Identity("Other_001", "Other", 1), identity) is not None, "unrelated model allowed")
 # Negative controls exercise the independent inspector; no physical updater calls.
 bad = bytearray(raw)
-bad[1000] ^= 1
-for case, data, identifier in (("wrong ID", raw, "SDK-Galaxia_999"), ("corruption", bytes(bad), identity), ("truncation", raw[:-1], identity)):
+bad[1000] ^= 1  # UFW unchecksummed padding: inspector must require erased bytes.
+payload = bytearray(raw)
+payload[2048] ^= 1  # flash payload covered by entry CRC.
+for case, data, identifier in (("wrong ID", raw, "SDK-Galaxia_999"), ("padding corruption", bytes(bad), identity), ("payload corruption", bytes(payload), identity), ("truncation", raw[:-1], identity)):
     try:
         inspect.parse(data, identifier)
     except (ValueError, UnicodeError, struct.error):

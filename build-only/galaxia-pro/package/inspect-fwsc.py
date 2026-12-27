@@ -38,14 +38,18 @@ def parse(raw, expected_id=IDENTITY):
     h=cipher(image[:64]);table=image[64:224]
     need(u16(h,0)==crc(h[2:]) and u16(h,2)==crc(table),"UFW header/directory CRC")
     need(u32(h,4)==len(image) and u16(h,8)==2 and z(h[16:32])=="AC791N","UFW geometry/chip")
+    need(u16(h,10)==4 and u16(h,12)==0x200 and u16(h,14)==0,"UFW header fields")
     entries={};ranges=[]
     for i in range(2):
         e=cipher(table[80*i:80*(i+1)]);kind=u16(e,0);at=u32(e,8);size=u32(e,12)
         need(kind in (0,100) and kind not in entries and u32(e,24)==0,"entry type/flags")
         need(224<=at<=len(image) and 0<size<=len(image)-at,"entry extent")
+        expected = (0,0x400,0x93000,"flash.bin") if i==0 else (100,0x93400,7544,"ota.bin")
+        need((kind,at,size,z(e[64:80]))==expected and u16(e,2)==i and u16(e,6)==0 and u32(e,16)==((size+31)&~31) and e[20:64]==bytes(44),"exact pinned UFW layout")
         need(not any(at<b and a<at+size for a,b in ranges),"entry overlap")
         data=image[at:at+size];need(crc(data)==u16(e,4),"entry CRC")
         ranges.append((at,at+size));entries[kind]=data
+    need(image[224:0x400]==b"\xff"*(0x400-224) and ranges[-1][1]==len(image),"UFW erased padding/end")
     flash,loader=entries[0],entries[100]
     need(len(flash)==0x93000 and len(loader)==7544 and sha(loader)==LOADER_SHA,"reviewed loader or flash extent")
     need(flash[0x7c000:]==b"\xff"*(0x93000-0x7c000),"nonempty protected tail")
