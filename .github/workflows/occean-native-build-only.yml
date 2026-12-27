@@ -1,0 +1,100 @@
+name: OCCEAN native bench build-only
+on:
+  push:
+    branches: [build-only/galaxia-pro-ebb]
+    paths:
+      - 'build-only/galaxia-pro/**'
+      - 'build-only/occean-suite/**'
+      - '.github/workflows/occean-native-build-only.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: occean-native-build-only
+  cancel-in-progress: true
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SDK_REV: 60820d5780ee0cca42fa96f3a22906d60decc53b
+      BSP_REV: cd76d43ab4b94d6da9a8f1f24f3f4446135196b7
+      ROM_REV: adb3f18889e88ac512ce0a3c4d8cc3d3cb30696a
+      TOOLCHAIN_SHA: a1545cddbc451a06bac43eb5cd96d831470c42a97c5c0b1f98879a20fc7647bd
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Initialize build-only outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/occean-native/galaxia-pro" "$RUNNER_TEMP/occean-native/ebb"
+          printf '%s\n' 'Experimental raw SDK applications; not installable FWSC packages. No hardware validation, installation, flashing, release, or updater changes.' > "$RUNNER_TEMP/occean-native/UNVALIDATED.txt"
+          git rev-parse HEAD > "$RUNNER_TEMP/occean-native/PUBLIC-SOURCE-COMMIT"
+      - name: Portable DSP and adapter tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ASAN_OPTIONS=detect_leaks=0
+          make -C build-only/galaxia-pro test sanitize 2>&1 | tee "$RUNNER_TEMP/occean-native/galaxia-pro/host-tests.log"
+          sh build-only/occean-suite/ebb/run.sh 2>&1 | tee "$RUNNER_TEMP/occean-native/ebb/host-tests.log"
+      - name: Check out pinned public SDK and both submodules
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/GalaxiaSDK"
+          git clone --no-checkout https://github.com/dhilowitz/GalaxiaSDK.git "$sdk"
+          git -C "$sdk" checkout --detach "$SDK_REV"
+          git -C "$sdk" submodule update --init --recursive
+          test "$(git -C "$sdk" rev-parse HEAD)" = "$SDK_REV"
+          test "$(git -C "$sdk/bsp" rev-parse HEAD)" = "$BSP_REV"
+          test "$(git -C "$sdk/tools/jl-uboot-tool" rev-parse HEAD)" = "$ROM_REV"
+          { git -C "$sdk" rev-parse HEAD; git -C "$sdk" submodule status --recursive; } | tee "$RUNNER_TEMP/occean-native/SDK-REVISIONS.txt"
+      - name: Download and verify toolchain before execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/jieli.tar.xz"
+          curl --fail --location --proto '=https' --proto-redir '=https' --retry 2 --max-time 180 -o "$archive" 'https://pkgman.jieliapp.com/s/linux-toolchain'
+          printf '%s  %s\n' "$TOOLCHAIN_SHA" "$archive" | sha256sum --check
+          printf '%s  %s\n' "$TOOLCHAIN_SHA" 'jieli-linux-toolchains-20260730.1.tar.xz' > "$RUNNER_TEMP/occean-native/TOOLCHAIN-SHA256.txt"
+          sh "$RUNNER_TEMP/GalaxiaSDK/tools/get_toolchain.sh" "$RUNNER_TEMP/jieli" "$archive"
+      - name: Compile Galaxia Pro Lab
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/GalaxiaSDK"
+          out="$RUNNER_TEMP/occean-native/galaxia-pro"
+          export JIELI_TOOLCHAIN="$RUNNER_TEMP/jieli/toolchain"
+          sh build-only/galaxia-pro/native-build.sh "$sdk" 2>&1 | tee "$out/target-build.log"
+          cp "$sdk/build/galaxia_pro_dual/"{galaxia_pro_dual.bin,galaxia_pro_dual.elf,native-report.json} "$out/"
+          (cd "$out" && sha256sum galaxia_pro_dual.bin galaxia_pro_dual.elf native-report.json > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+      - name: Compile EBB Lab
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/GalaxiaSDK"
+          out="$RUNNER_TEMP/occean-native/ebb"
+          export JIELI_TOOLCHAIN="$RUNNER_TEMP/jieli/toolchain"
+          sh build-only/occean-suite/ebb/sdk/build-native.sh "$sdk" 2>&1 | tee "$out/target-build.log"
+          cp "$sdk/build/occean_ebb_lab/"{occean_ebb_lab.bin,occean_ebb_lab.elf,native-report.json} "$out/"
+          (cd "$out" && sha256sum occean_ebb_lab.bin occean_ebb_lab.elf native-report.json > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+      - name: Include applicable licenses and notices
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$RUNNER_TEMP/GalaxiaSDK"
+          out="$RUNNER_TEMP/occean-native"
+          cp "$sdk/LICENSE" "$out/LICENSE-MPL-2.0.txt"
+          cp "$sdk/NOTICE" "$out/NOTICE-GalaxiaSDK.txt"
+          cp "$sdk/bsp/NOTICE" "$out/NOTICE-felucca-bsp.txt"
+          cp build-only/galaxia-pro/LICENSE "$out/LICENSE-MIT.txt"
+      - name: Retain temporary build-only evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: occean-native-build-only-unvalidated
+          path: ${{ runner.temp }}/occean-native
+          if-no-files-found: warn
+          retention-days: 7
