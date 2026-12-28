@@ -4,7 +4,7 @@
 
 Native macOS firmware management for M-VAVE and compatible devices. This standalone project contains the updater only, not custom device firmware, original firmware dumps or private hardware research.
 
-**Current version: 0.3.50 (experimental stereo pedal backup and crossflash).** Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
+**Current version on this experimental branch: 0.3.52 (user-authorized FWSC transfer and native WL82 stereo ROM application install).** See [0.3.52 experimental procedures and hardware limits](tools/PocketFXSwift/README.md#0352--experimental-fwsc-on-usb-midi-or-wl82-rom). Older sections below describe the reviewed-mode history. Download compiled packages from the successful [macOS CI runs](https://github.com/zentreq/pocket-updater/actions). The app is ad hoc signed, not notarized. The native build targets macOS 12+; the FM-1 ROM helper requires macOS 14+.
 
 ## Features
 
@@ -17,7 +17,7 @@ Native macOS firmware management for M-VAVE and compatible devices. This standal
 
 An accepted package or successful CI test is not a guarantee of flashability. Back up your device, use only compatible firmware, and do not disconnect during a write. CPU-view pad backups are not physical ROM recovery images.
 
-## Galaxia / Elemental Pro (0.3.50, experimental)
+## Galaxia / Elemental Pro (0.3.50 reviewed-mode history; see 0.3.52 above)
 
 Both pedals report JieLi USB **4C4A:C755**, often with a generic USB composite device or FM-1 MIDI name. Pocket Updater identifies the model through the live MIDI handshake, not the USB name or individual serial number. Stock identities `Galaxia_001…004` and `ELEMENTAL PRO_001…004` are recognized; a normal `SDK-Galaxia_N` identity represents either physical pedal. The two stock models are separate targets. Use only one pedal at a time; no USB serials or firmware backups are published.
 

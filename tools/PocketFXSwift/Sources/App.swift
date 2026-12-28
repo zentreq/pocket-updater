@@ -38,6 +38,35 @@ final class Model: ObservableObject {
     @Published var consent = false
     @Published var confirm = false
     @Published var experimentalGalaxiaMode = false
+    @Published private(set) var scanUSBDevices=[JieliUSBDevice]()
+    @Published private(set) var experimentalROMIssue:String?
+    private var scannedROMs:[JieliUSBDevice] {scanUSBDevices.filter{JieliROMRoute.romIDs.contains($0.id)}}
+    var experimentalROMLabel:String? {
+        scannedROMs.isEmpty ? nil : scannedROMs.map{$0.id.description+" at "+String(format:"0x%08X",$0.location)}.joined(separator:", ")
+    }
+    private func singleStereoROM(_ devices:[JieliUSBDevice])->JieliUSBDevice? {
+        let known=devices.filter{JieliROMRoute.knownNormal.contains($0.id) || JieliROMRoute.romIDs.contains($0.id) || $0.id==JieliROMRoute.galaxiaStockOTAUSB}
+        guard known.count==1,let rom=known.first,rom.id==JieliROMRoute.wl82,rom.location != 0,
+              devices.filter({$0.location==rom.location}).count==1 else{return nil}
+        return rom
+    }
+    private var scannedStereoROM:JieliUSBDevice? {ports.isEmpty ? singleStereoROM(scanUSBDevices) : nil}
+    private func experimentalBlocker(_ p:FirmwarePackage)->String? {
+        guard p.experimentalUserAuthorized else{return "Re-verify this FWSC in experimental mode with its SHA-256."}
+        if !scannedROMs.isEmpty {
+            guard scannedStereoROM != nil else{return "ROM detected, but no unique supported WL82 ROM target. Disconnect other MIDI/JieLi devices. WL83/BR25 and other ROM writers are not implemented for generic FWSC."}
+            if let issue=experimentalROMIssue {return issue}
+            guard galaxiaBackup?.nativeManifest != nil else{return "Choose the original native stereo-pedal backup. ROM install checks the live protected regions against it and saves a fresh dual-read rollback."}
+            return nil
+        }
+        guard let d=detected else{return ports.isEmpty ? "No responsive USB MIDI or supported ROM transport. Connect or enter ROM and Scan." : "Select and identify the MIDI endpoint before experimental transfer."}
+        guard ports==[d.port],selected==d.port.source else{return "Connect exactly one MIDI pair and identify it. Experimental mode overrides compatibility, not the live connection."}
+        return nil
+    }
+    var flashActionTitle:String {
+        if experimentalGalaxiaMode {return scannedStereoROM != nil ? "Flash FWSC via ROM…" : (detected?.identity.hasPrefix("ota-")==true ? "Resume Experimental FWSC…" : "Flash Experimental FWSC…")}
+        return package?.pendelRollback == true ? "Restore Pendel 1.1.0" : (detected?.identity.hasPrefix("ota-")==true ? "Resume Update" : "Flash Firmware")
+    }
     @Published var backup: BackupEvidence?
     @Published var galaxiaBackup:GalaxiaBackupEvidence?
     private var stereoSession:(backupSHA:String, location:UInt32)?
@@ -112,6 +141,10 @@ final class Model: ObservableObject {
     }
     var updateBlocker: String? {
         if busy { return "An operation is in progress." }
+        if experimentalGalaxiaMode {
+            guard let p=package else{return "Choose a structurally valid FWSC and verify its exact SHA-256."}
+            return experimentalBlocker(p)
+        }
         guard let d = detected else { return ports.isEmpty ? "No eligible USB MIDI port. Connect the device in normal USB MIDI mode, then Scan." : "Identify the connected device (Scan or Identify)." }
         guard ports == [d.port] else { return "Disconnect other MIDI hardware and scan again." }
         if OTA.family(d.identity) == "TANK PRO" { return "Tank Pro firmware writes are not qualified. Use its read-only backup and stock file verification tools." }
@@ -159,16 +192,17 @@ final class Model: ObservableObject {
     func scan() {
         guard !busy else { append("Scan ignored: another operation is busy."); return }
         append("Scan requested: enumerating CoreMIDI devices and private endpoints.")
-        busy=true; detected=nil; consent=false; backupConfirmed=false; status="Scanning MIDI devices…"; fraction=nil
+        busy=true; detected=nil; scanUSBDevices=[]; consent=false; backupConfirmed=false; status="Scanning MIDI and USB ROM devices…"; fraction=nil
         work.async {
             do {
                 // Recreate the idle client so a scan does not reuse cached endpoint state after USB re-enumeration.
                 self.transport = try CoreTransport()
                 let ports = self.transport!.ports()
-                let usb=(try? JieliUSBInventory.snapshot()).map{JieliROMRoute.describe($0)} ?? "USB descriptor inventory unavailable."
+                let usbDevices=(try? JieliUSBInventory.snapshot()) ?? []
+                let usb=JieliROMRoute.describe(usbDevices)
                 let inventory = self.transport!.inventory()+"\n"+usb
                 let service = ports.filter { PadStockRead.privateName($0.name) }
-                DispatchQueue.main.async { self.ports=ports; self.midiInventory=inventory; self.selected=(service.count == 1 ? service.first : ports.first)?.source ?? 0; self.busy=false; self.status=ports.isEmpty ? "No eligible USB MIDI port. Check the Device card and Diagnostics." : "Select a device and identify it."; self.append("Found \(ports.count) paired MIDI port(s).")
+                DispatchQueue.main.async { self.ports=ports; self.scanUSBDevices=usbDevices; self.midiInventory=inventory; self.selected=(service.count == 1 ? service.first : ports.first)?.source ?? 0; self.busy=false; self.status=ports.isEmpty ? (self.experimentalROMLabel.map{"USB ROM detected: "+$0+". Use Experimental mode for supported ROM FWSC installation."} ?? "No eligible USB MIDI or detected ROM port. Check the Device card and Diagnostics.") : "Select a device and identify it."; self.append("Found \(ports.count) paired MIDI port(s).")
                     if !inventory.isEmpty { self.append(inventory) }
                     for p in ports { self.append("Eligible pair: \(p.name) [IN \(p.source), OUT \(p.destination)]") }
                     if ports.count == 1 || service.count == 1 { self.identify() }
@@ -297,9 +331,16 @@ final class Model: ObservableObject {
         let sha=backupHash(input.bytes)
         do {
             let p=try input.verified(expectedSHA:expectedSHA,hash:{self.backupHash(Data($0))},experimentalGalaxia:self.experimentalGalaxiaMode)
+            var romIssue:String?=nil
+            if p.experimentalUserAuthorized {
+                do{_ = try p.stereoROMApplication(hash:{self.backupHash(Data($0))})}
+                catch{romIssue=error.localizedDescription}
+            }
+            let issue=romIssue
             DispatchQueue.main.async {
                 self.firmwareInput=input;self.hasFirmwareInput=true;self.fileSHA=sha;self.filename=input.name;self.firmwareSource=source
-                self.package=p;self.busy=false;self.status=p.experimentalGalaxia ? "Experimental package parsed and SHA-256 verified. Compatibility NOT verified." : "Firmware checksum and compatibility checks passed."
+                self.experimentalROMIssue=issue
+                self.package=p;self.busy=false;self.status=p.experimentalUserAuthorized ? "Experimental FWSC parsed and SHA-256 verified. Compatibility NOT verified." : "Firmware checksum and compatibility checks passed."
                 if CommandLine.arguments.contains("--smoke-test") {AppDelegate.smokeImportVerified=p.trusted}
                 self.append("Verified "+input.name+" · "+p.product+" · "+source+" · SHA-256 "+p.sha)
             }
@@ -575,6 +616,12 @@ final class Model: ObservableObject {
         }
     }
     func requestFirmwareUpdate() {
+        if experimentalGalaxiaMode {
+            guard canUpdate,let p=package else{return}
+            if let rom=scannedStereoROM {requestExperimentalROM(p,rom:rom)}
+            else if let d=detected {requestExperimentalMIDI(p,device:d)}
+            return
+        }
         guard canUpdate,let d=detected,let p=package else{return}
         stereoCrossflashAuthorization=nil
         if p.isGalaxia,let b=galaxiaBackup,(p.experimentalGalaxia || b.needsCrossflashConsent(p,device:d.identity)) {
@@ -591,6 +638,81 @@ final class Model: ObservableObject {
             stereoCrossflashAuthorization=p.sha
         }
         confirm=true
+    }
+    private func confirmExperimental(_ p:FirmwarePackage,target:String,details:String)->Bool {
+        let alert=NSAlert();alert.alertStyle = .critical
+        alert.messageText="Authorize experimental firmware transfer?"
+        alert.informativeText="Target: "+target+"\nPackage: "+p.product+"\nFWSC SHA-256: "+p.sha+"\nLoader SHA-256: "+p.loaderHash+"\n\n"+details+"\n\nCompatibility is your decision. Firmware may not boot or may overwrite data. Recovery is not guaranteed. Connect only the intended physical device, mute audio, and keep power and USB connected."
+        let field=NSTextField(frame:NSRect(x:0,y:0,width:240,height:24));field.placeholderString="Type FLASH"
+        alert.accessoryView=field;alert.addButton(withTitle:"Flash Experimental");alert.addButton(withTitle:"Cancel")
+        return alert.runModal() == .alertFirstButtonReturn && field.stringValue=="FLASH"
+    }
+    private func requestExperimentalMIDI(_ p:FirmwarePackage,device d:Detected) {
+        guard confirmExperimental(p,target:d.identity+" · "+d.port.name,details:"USB MIDI OTA uses the device's existing updater protocol. No firmware model allowlist or same-model backup requirement is applied in this mode. Keep an independent recovery backup. This operation does not create one. Only resume a loader you intentionally selected."),
+              canUpdate,experimentalGalaxiaMode,detected==d,package?.sha==p.sha else{return}
+        busy=true;flashing=true;AppDelegate.updating=true;fraction=nil;status="Rechecking experimental MIDI target…"
+        work.async{
+            var assertion:IOPMAssertionID=0
+            let result=IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep as CFString,IOPMAssertionLevel(kIOPMAssertionLevelOn),"Pocket Updater experimental MIDI" as CFString,&assertion)
+            guard result==kIOReturnSuccess else{DispatchQueue.main.async{self.fail(FXError("Could not prevent sleep; no update started."))};return}
+            defer{IOPMAssertionRelease(assertion)}
+            do {
+                guard let t=self.transport else{throw FXError("MIDI transport unavailable. Scan again.")}
+                let id=try self.updater(t).experimentalUpdate(p,d)
+                DispatchQueue.main.async {
+                    self.busy=false;self.flashing=false;AppDelegate.updating=false;self.detected=nil;self.stereoSession=nil;self.stereoResumeTicket=nil
+                    self.status="Restart observed: "+id+(id==p.product ? "." : " (does not match package identity "+p.product+").")+" Scan to reconnect. No flash readback."
+                    self.fraction=1
+                }
+            }catch{DispatchQueue.main.async{self.detected=nil;self.fail(error);self.append("Keep power connected. Scan to determine whether OTA or ROM is present. No automatic retry.")}}
+        }
+    }
+    private func requestExperimentalROM(_ p:FirmwarePackage,rom:JieliUSBDevice) {
+        guard let b=galaxiaBackup,let input=firmwareInput,
+              confirmExperimental(p,target:"WL82 ROM "+rom.id.description+" · "+String(format:"0x%08X",rom.location),details:"Use the native WL82 writer, not the FWSC's MIDI loader. The supported stereo application interval 0x4000–0x7BFFF is installed; boot head and factory data are preserved. Live flash geometry and protected regions must match your original backup. Two full pre-write reads are saved, then two full readbacks verify the target. Leave the pedal in ROM until the result is reported."),
+              canUpdate,experimentalGalaxiaMode,package?.sha==p.sha,galaxiaBackup==b,scannedStereoROM==rom else{return}
+        let panel=NSSavePanel();panel.title="Save Pre-Install ROM Rollback";panel.prompt="Save and Flash"
+        panel.directoryURL=FileManager.default.homeDirectoryForCurrentUser
+        let date=DateFormatter();date.dateFormat="yyyyMMdd-HHmmss";panel.nameFieldStringValue="Stereo-before-fwsc-"+date.string(from:Date())
+        guard panel.runModal() == .OK,let folder=panel.url,canUpdate,package?.sha==p.sha,galaxiaBackup==b,scannedStereoROM==rom else{return}
+        do {
+            guard !FileManager.default.fileExists(atPath:folder.path) else{throw FXError("Choose a new private rollback folder.")}
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        }catch{fail(error);return}
+        busy=true;flashing=true;AppDelegate.updating=true;fraction=nil;status="Rechecking ROM device and FWSC…"
+        work.async {
+            var assertion:IOPMAssertionID=0
+            let result=IOPMAssertionCreateWithName(kIOPMAssertionTypeNoIdleSleep as CFString,IOPMAssertionLevel(kIOPMAssertionLevelOn),"Pocket Updater experimental ROM" as CFString,&assertion)
+            guard result==kIOReturnSuccess else{DispatchQueue.main.async{self.fail(FXError("Could not prevent sleep; no ROM install started."))};return}
+            defer{IOPMAssertionRelease(assertion)}
+            let stage=FileManager.default.temporaryDirectory.appendingPathComponent("pocket-fwsc-"+UUID().uuidString,isDirectory:true)
+            do {
+                guard let t=self.transport,t.ports().isEmpty,
+                      self.singleStereoROM(try JieliUSBInventory.snapshot())==rom,
+                      try GalaxiaBackupEvidence.verify(b.url,hash:self.backupHash)==b,
+                      self.backupHash(input.bytes)==p.sha else{throw FXError("ROM target, original backup or package changed. Scan again.")}
+                _=try p.stereoROMApplication(hash:{self.backupHash(Data($0))})
+                try FileManager.default.createDirectory(at:stage,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+                defer{try? FileManager.default.removeItem(at:stage)}
+                let fwsc=stage.appendingPathComponent("selected.fwsc");try input.bytes.write(to:fwsc,options:.atomic)
+                let runner=try BackupRunner()
+                let args=["--gx-install-fwsc","--source",b.url.path,"--output",folder.path,"--fwsc",fwsc.path,"--sha256",p.sha,"--location",String(rom.location)]
+                DispatchQueue.main.async{self.status="Authorize native ROM install and rollback capture…"}
+                try runner.run(args,administrator:true){o in
+                    if o["event"] as? String=="progress" {
+                        let f=o["fraction"] as? Double,message=o["message"] as? String ?? "ROM FWSC install…"
+                        DispatchQueue.main.async{self.fraction=f;self.status=message}
+                    }
+                    if o["event"] as? String=="rollback_saved"{DispatchQueue.main.async{self.append("Two matching rollback reads saved; protected regions match original.")}}
+                }
+                DispatchQueue.main.async {
+                    self.busy=false;self.flashing=false;AppDelegate.updating=false;self.detected=nil;self.ports=[];self.scanUSBDevices=[];self.stereoSession=nil;self.stereoResumeTicket=nil
+                    self.fraction=1;self.status="ROM application installed; two full flash readbacks matched. Power-cycle, then Scan to check actual boot."
+                    self.append("Experimental ROM install verified: "+p.sha+"; rollback: "+folder.path)
+                    NSWorkspace.shared.open(folder)
+                }
+            }catch{DispatchQueue.main.async{self.detected=nil;self.fail(error);self.append("ROM install stopped. Keep power connected. Preserve rollback folder: "+folder.path)}}
+        }
     }
     func chooseFM1Recovery() {
         guard !busy else {return}
@@ -1611,6 +1733,10 @@ struct ContentView: View {
     private var firmware: some View {
         VStack(alignment:.leading,spacing:18) {
             Card(title:"Device",symbol:"cable.connector") {
+                if let rom=model.experimentalROMLabel {
+                    ValueRow(key:"USB ROM",value:rom)
+                    Text("No MIDI identity is expected in mask ROM. Experimental mode selects the supported native ROM adapter; other ROM IDs are shown, not sent MIDI commands.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
                 if model.ports.isEmpty {
                     Text("Connect your device directly with a USB data cable.").foregroundColor(.secondary)
                     if model.package?.isFM1 == true || model.package == nil {
@@ -1672,8 +1798,12 @@ struct ContentView: View {
                 }
             }
             Card(title:"Before updating",symbol:"exclamationmark.triangle") {
+                Toggle("Experimental — I decide firmware compatibility",isOn:$model.experimentalGalaxiaMode).disabled(model.busy).onChange(of:model.experimentalGalaxiaMode) { _ in
+                    model.package=nil;model.consent=false;model.status="Mode changed. Re-verify the selected FWSC and its SHA-256."
+                }
+                Text("Experimental accepts any structurally valid supported-format FWSC with exact SHA-256 and per-flash consent, independently of product/model matching. USB MIDI normal and OTA loader are separate from native ROM. WL82 stereo app install uses original backup plus dual-read rollback; other ROM writers are not implemented.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
                 let recoveryKind = UpdateRecoveryKind.choose(identity:model.detected?.identity,packageIsFM1:model.package?.isFM1)
-                if model.detected.map({OTA.galaxiaNormal($0.identity) || ($0.identity=="ota-SDK-Galaxia_900" || $0.identity=="ota-Galaxia_002")}) == true || model.package?.isGalaxia == true || model.galaxiaBackup != nil {
+                if model.detected.map({OTA.galaxiaNormal($0.identity) || ($0.identity=="ota-SDK-Galaxia_900" || $0.identity=="ota-Galaxia_002")}) == true || model.package?.isGalaxia == true || model.galaxiaBackup != nil || model.experimentalROMLabel != nil {
                     stereoControls
                 } else if recoveryKind == .fm1 {
                     if let r=model.fm1Recovery {ValueRow(key:"FM-1 recovery file",value:r.url.lastPathComponent)}
@@ -1701,15 +1831,13 @@ struct ContentView: View {
                 if model.package?.pendelRollback == true {
                     Text("Rollback uses your existing compatible same-unit recovery backup. Only resume your own interrupted update. This restores the Pendel app, not the original Fame raw flash.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
-                HStack { Button(model.package?.pendelRollback == true ? "Restore Pendel 1.1.0" : (model.detected?.identity.hasPrefix("ota-")==true ? "Resume Update":"Flash Firmware")) { model.requestFirmwareUpdate() }.buttonStyle(.borderedProminent).tint(Color(nsColor:.labelColor)).disabled(!model.canUpdate);Spacer() }
+                HStack { Button(model.flashActionTitle) { model.requestFirmwareUpdate() }.buttonStyle(.borderedProminent).tint(Color(nsColor:.labelColor)).disabled(!model.canUpdate);Spacer() }
             }
         }
     }
     private var stereoControls:some View {
         VStack(alignment:.leading,spacing:10) {
-            Toggle("Experimental — I decide firmware compatibility",isOn:$model.experimentalGalaxiaMode).disabled(model.busy).onChange(of:model.experimentalGalaxiaMode) { _ in model.package=nil;model.consent=false;model.status="Mode changed. Re-verify the selected FWSC and its SHA-256." }
-            Text("Experimental mode accepts structurally valid but unreviewed stereo-pedal FWSC files with an exact checksum and explicit per-flash consent. It cannot guarantee a compatible loader, successful write, or recovery. Original same-unit native backup remains required.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
-            Text("Preserve both physical pedals before converting either. Stock → reviewed SDK bridge → opposite official V04 FWSC. Routine stock updates belong in M-UPGRADE.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
+            Text(model.experimentalGalaxiaMode ? "ROM installation requires the same-unit native backup and matching protected regions. For experimental MIDI, a verified backup is strongly recommended." : "Preserve both physical pedals before converting either. Stock → reviewed SDK bridge → opposite official V04 FWSC. Routine stock updates belong in M-UPGRADE.").foregroundColor(.secondary).fixedSize(horizontal:false,vertical:true)
             if let b=model.galaxiaBackup {
                 ValueRow(key:"Original backup",value:b.identity+" · 1 MiB")
                 ValueRow(key:"Capture",value:b.nativeManifest != nil ? "Native dual-read · serial associated" : "External V04 raw image")

@@ -94,6 +94,62 @@ final class Updater {
         if pkg.isFM1 { log("FM-1 restart identity only; build suffix and exact flashed bytes cannot be read back via this protocol.") }
         return pkg.product
     }
+    // Universal experimental MIDI path. The identity is evidence of a live
+    // protocol, not a product allowlist. No blind sends to unresponsive ports.
+    // A loader transition must return an OTA identity; report the actual restart.
+    func experimentalUpdate(_ pkg:FirmwarePackage,_ device:Detected)throws->String {
+        guard pkg.experimentalUserAuthorized,pkg.permits(device.identity),
+              transport.ports()==[device.port] else {throw FXError("Select exactly one responsive MIDI device and verify the FWSC.")}
+        let stereo=OTA.galaxiaNormal(device.identity) || device.identity.hasPrefix("ota-Galaxia_") || device.identity.hasPrefix("ota-SDK-Galaxia_") || device.identity.hasPrefix("ota-ELEMENTAL PRO_")
+        let location:UInt32?
+        if stereo {location=try transport.galaxiaUSBLocation()} else {location=nil}
+        if stereo && location == nil {throw FXError("Cannot bind this stereo device to its live USB location.")}
+        var link=try transport.open(device.port);defer{link.close()}
+        guard try identity(link)==device.identity,transport.ports()==[device.port] else{throw FXError("MIDI identity or endpoint changed. Scan again.")}
+        if let location=location {guard try transport.galaxiaUSBLocation()==location else{throw FXError("USB location changed.")}}
+        if !device.identity.hasPrefix("ota-") {
+            progress("Preparing experimental updater",0);try link.send(OTA.arm)
+            if pkg.isFM1 {Thread.sleep(forTimeInterval:2)}
+            try serve(link,pkg.image,OTA.loaderEnd,10,"Loading updater",fm1:pkg.isFM1)
+            link.close()
+            progress("Waiting for OTA loader",nil)
+            let next=try waitForExperimental(loader:true,location:location,timeout:60)
+            link=next.0
+            log("Experimental loader identity: "+next.1)
+        }
+        if let location=location {guard try transport.galaxiaUSBLocation()==location else{throw FXError("USB location changed before flash transfer.")}}
+        guard transport.ports().count==1 else{throw FXError("MIDI topology changed before flash transfer.")}
+        progress("Writing experimental firmware",0);try link.send(OTA.arm)
+        if pkg.isFM1 {Thread.sleep(forTimeInterval:2)}
+        try serve(link,pkg.image,OTA.flashEnd,180,"Writing firmware",fm1:pkg.isFM1)
+        link.close();progress("Waiting for actual restart identity",nil)
+        let back=try waitForExperimental(loader:false,location:location,timeout:60)
+        back.0.close()
+        log("Observed restart: "+back.1+"; requested package: "+pkg.product+". Identity is not byte-for-byte flash verification.")
+        progress("Restart observed",1)
+        return back.1
+    }
+    private func waitForExperimental(loader:Bool,location:UInt32?,timeout:TimeInterval)throws->(DeviceLink,String) {
+        let end=ProcessInfo.processInfo.systemUptime+timeout
+        while ProcessInfo.processInfo.systemUptime<end {
+            let ports=transport.ports()
+            guard ports.count<=1 else{throw FXError("Multiple MIDI devices appeared; update stopped.")}
+            if let location=location,let observed=try transport.galaxiaUSBLocation(),observed != location {
+                throw FXError("A different USB location appeared; update stopped.")
+            }
+            if let port=ports.first,let link=try? transport.open(port) {
+                if let id=try? identity(link,allowUnnamedGalaxiaLoader:loader && location != nil),
+                   id.hasPrefix("ota-")==loader,transport.ports()==[port] {
+                    if let bound=location {
+                        if try transport.galaxiaUSBLocation()==bound {return (link,id)}
+                    } else {return (link,id)}
+                }
+                link.close()
+            }
+            Thread.sleep(forTimeInterval:0.6)
+        }
+        throw FXError(loader ? "No responsive OTA loader appeared; flash transfer was not started. Inspect ROM recovery." : "Transfer ended, but no normal-mode restart identity was observed. Do not assume the firmware booted.")
+    }
     // Called only after the UI verifies the live-session ticket, exact
     // package digest, backup and explicit owner confirmation.
     func resumeGalaxia(_ pkg:FirmwarePackage,_ device:Detected,location:UInt32)throws->String {

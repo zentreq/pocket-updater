@@ -262,6 +262,7 @@ struct BackupRunner {
     let tankProNative: URL
 
     static func validateAdministratorArguments(_ arguments: [String]) throws {
+        if arguments.first=="--gx-install-fwsc" {_ = try StereoFWSCInstallArguments(arguments);return}
         if ["--gx-restore","--gx-check-restore"].contains(arguments.first ?? "") {_ = try StereoRestoreArguments(arguments);return}
         if ["--gx-dump","--gx-check-output"].contains(arguments.first ?? "") {_ = try StereoBackupArguments(arguments);return}
         if arguments.first=="--tank-pro-dump" {

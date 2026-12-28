@@ -5,6 +5,22 @@ import Darwin
 var outputFolder: URL?
 do {
     let jobArgs=Array(CommandLine.arguments.dropFirst())
+    if jobArgs.first=="--gx-install-fwsc" {
+        guard geteuid()==0 else{throw FXError("ROM FWSC install requires administrator authorization.")}
+        let args=try StereoFWSCInstallArguments(jobArgs)
+        let (stock,application)=try args.verifiedInputs(hash:ROMBackup.sha256)
+        _=try ROMFiles.validate(args.output);outputFolder=args.output
+        let resources=URL(fileURLWithPath:CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/Backup")
+        let loader=Array(try Data(contentsOf:resources.appendingPathComponent("wl82loader.bin")))
+        try ROMBackup.verifyReader(loader)
+        do {
+            let connection=try NativeUSB.open(expectedLocation:args.location);defer{connection.close()}
+            let bulk=ROMBulk(connection),reader=ROMReader(bulk)
+            let id=try reader.start(loader,stereo:true)
+            try StereoNativeRestore.install(reader,bulk:bulk,flashID:id,args:args,stock:stock,application:application)
+        }
+        ROMBackup.emit("helper_exit",["status":0]);exit(0)
+    }
     if ["--gx-restore","--gx-check-restore"].contains(jobArgs.first ?? "") {
         guard geteuid()==0 else{throw FXError("Stereo raw restore requires administrator authorization.")}
         let args=try StereoRestoreArguments(jobArgs)

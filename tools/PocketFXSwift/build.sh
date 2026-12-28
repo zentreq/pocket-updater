@@ -23,6 +23,12 @@ gxbase='https://raw.githubusercontent.com/dhilowitz/GalaxiaSDK/45d83961646602954
 curl -fsSL --retry 2 -o build/fixtures/gx-reverb.fwsc "$gxbase/reverb.fwsc"
 curl -fsSL --retry 2 -o build/fixtures/gx-multi-fx.fwsc "$gxbase/multi-fx.fwsc"
 printf '%s\n' 'de31580dad0dd51557cd2ef06fe322db33d6e898bdf32f07aede52b9a7c3f4b9  build/fixtures/gx-reverb.fwsc' '1b4170e076e4ed986a7303fae2326772d2a13aa4269f638e83a258e0baf2a681  build/fixtures/gx-multi-fx.fwsc' | shasum -a 256 -c -
+# Exact public distribution files; tests parse and plan only, never write hardware.
+export POCKET_EXPERIMENTAL_FIXTURES="$PWD/build/fixtures/galaxia-pro-lab-901.fwsc:$PWD/build/fixtures/occean-ebb-920.fwsc"
+distribution='https://raw.githubusercontent.com/zentreq/galactic-euphoria/fd17d2fcf0d44a549d8ca5743ec734e46bebde5c/firmware/bench-901-920'
+curl -fsSL --retry 2 -o build/fixtures/galaxia-pro-lab-901.fwsc "$distribution/Galaxia-Pro-Lab-901-UNTESTED.fwsc"
+curl -fsSL --retry 2 -o build/fixtures/occean-ebb-920.fwsc "$distribution/OCCEAN-EBB-Lab-920-UNTESTED.fwsc"
+printf '%s\n' 'f11733172651c6738e55ca86a9f8c05b55368d79972ed32ed6c3a42c5835e389  build/fixtures/galaxia-pro-lab-901.fwsc' '3f8ba981f86841e90dce54e65342bf172d0e41b9016659941726fe164eeb8a8b  build/fixtures/occean-ebb-920.fwsc' | shasum -a 256 -c -
 xcrun swiftc -swift-version 5 Sources/Protocol.swift Sources/StereoPedal.swift Sources/Updater.swift Sources/Backup.swift Tests/main.swift -o build/protocol-tests
 ./build/protocol-tests
 xcrun swiftc -swift-version 5 Sources/Protocol.swift Sources/Updater.swift Sources/PadSettings.swift Tests/PadSettings/main.swift -o build/pad-settings-tests

@@ -123,6 +123,46 @@ struct StereoRestoreArguments {
     }
 }
 
+// A separate explicit ROM install job; never routes a FWSC through raw restore.
+struct StereoFWSCInstallArguments {
+    let source:URL, output:URL, firmware:URL, sha:String, location:UInt32
+    init(_ args:[String])throws {
+        guard args.count==11, args[0]=="--gx-install-fwsc",
+              args[1]=="--source",args[3]=="--output",args[5]=="--fwsc",
+              args[7]=="--sha256",args[9]=="--location",
+              [args[2],args[4],args[6]].allSatisfy({$0.hasPrefix("/") && !$0.utf8.contains(0)}),
+              Set([args[2],args[4],args[6]]).count==3,
+              args[8].range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil,
+              let loc=UInt32(args[10]),loc != 0 else{throw FXError("Invalid experimental stereo ROM install authorization.")}
+        source=URL(fileURLWithPath:args[2],isDirectory:true)
+        output=URL(fileURLWithPath:args[4],isDirectory:true)
+        firmware=URL(fileURLWithPath:args[6]);sha=args[8];location=loc
+    }
+    func verifiedInputs(hash:(Data)->String)throws->(Data,Data) {
+        let b=try GalaxiaBackupEvidence.verify(source,hash:hash)
+        guard b.nativeManifest != nil else{throw FXError("ROM install requires the original native dual-read backup.")}
+        let stock=try FirmwareInput.bounded(source.appendingPathComponent("flash_full_1MiB.bin"),maximum:GalaxiaBackupEvidence.size)
+        guard stock.count==GalaxiaBackupEvidence.size,hash(stock)==b.sha256 else{throw FXError("Original backup changed.")}
+        let raw=try FirmwareInput.bounded(firmware,maximum:2097152)
+        guard hash(raw)==sha else{throw FXError("FWSC changed after authorization.")}
+        let p=try FirmwarePackage.parse(Array(raw),sha256:{hash(Data($0))},experimentalGalaxia:true).authorizingExperimental(expectedSHA:sha)
+        return (stock,try p.stereoROMApplication(hash:{hash(Data($0))}))
+    }
+    // Only the SDK's app-area interval may change. The boot head, settings
+    // outside this interval and the protected factory sector remain untouched.
+    static func target(before:Data,stock:Data,application:Data)throws->Data {
+        guard before.count==GalaxiaBackupEvidence.size,stock.count==before.count,
+              before.prefix(0x4000)==stock.prefix(0x4000),
+              before.suffix(from:0xff000)==stock.suffix(from:0xff000),
+              application.count==0x7c000-0x4000 else {
+            throw FXError("Live protected regions or application size differ; no ROM write.")
+        }
+        var result=before
+        result.replaceSubrange(0x4000..<0x7c000,with:application)
+        return result
+    }
+}
+
 // Same range as the pinned upstream gx_flash.py restore. No boot-head,
 // factory-key, whole-chip erase, arbitrary RAM or arbitrary page writes.
 struct StereoRestorePlan {

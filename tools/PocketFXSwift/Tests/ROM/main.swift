@@ -355,6 +355,19 @@ var wrongProtected=restoreBefore;wrongProtected[0x3fff]=0
 reject("changed boot head"){_=try StereoRestorePlan(before:wrongProtected,stock:restoreStock)}
 wrongProtected=restoreBefore;wrongProtected[0xff000]=0
 reject("changed factory sector"){_=try StereoRestorePlan(before:wrongProtected,stock:restoreStock)}
+let application=Data(repeating:0x25,count:0x7c000-0x4000)
+let installTarget=try StereoFWSCInstallArguments.target(before:restoreBefore,stock:restoreStock,application:application)
+let stereoInstallPlan=try StereoRestorePlan(before:restoreBefore,stock:installTarget)
+check(stereoInstallPlan.sectors.allSatisfy{$0>=0x4000 && $0<0x7c000},"ROM FWSC only plans app sectors")
+check(installTarget.prefix(0x4000)==restoreBefore.prefix(0x4000) && installTarget.suffix(from:0x7c000)==restoreBefore.suffix(from:0x7c000),"ROM FWSC preserves other data")
+reject("ROM FWSC changed protected sector"){_=try StereoFWSCInstallArguments.target(before:wrongProtected,stock:restoreStock,application:application)}
+reject("ROM FWSC wrong app size"){_=try StereoFWSCInstallArguments.target(before:restoreBefore,stock:restoreStock,application:Data([0]))}
+let installArgs=["--gx-install-fwsc","--source","/tmp/original","--output","/tmp/rollback","--fwsc","/tmp/test.fwsc","--sha256",String(repeating:"a",count:64),"--location","1"]
+try BackupRunner.validateAdministratorArguments(installArgs)
+var badInstallArgs=installArgs;badInstallArgs[10]="0"
+reject("ROM install missing location"){try BackupRunner.validateAdministratorArguments(badInstallArgs)}
+badInstallArgs=installArgs;badInstallArgs[8]="short"
+reject("ROM install invalid digest"){try BackupRunner.validateAdministratorArguments(badInstallArgs)}
 let restorePipe=PipeFixture(),restoreBulk=ROMBulk(restorePipe)
 restoreBulk.flashSize=GalaxiaBackupEvidence.size
 let goodPage=restoreStock.subdata(in:0x4000..<0x4100)

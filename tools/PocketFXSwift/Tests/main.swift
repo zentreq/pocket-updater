@@ -680,7 +680,27 @@ check(!gxFake.trusted && !gxFake.permits("Galaxia_004"),"unparsed SDK metadata d
 let gxExperimentalHash=String(repeating:"a",count:64)
 let gxExperimental=try FirmwarePackage(product:"ELEMENTAL PRO_001",image:img,sha:gxExperimentalHash,loaderHash:"unreviewed-loader").authorizingExperimental(expectedSHA:gxExperimentalHash)
 check(gxExperimental.experimentalGalaxia && gxExperimental.trusted && gxExperimental.permits("Galaxia_002"),"explicit SHA-bound experimental stereo package allows owner-selected target")
-check(!gxExperimental.permits("FM-1_015"),"experimental stereo authorization cannot target unrelated hardware")
+check(gxExperimental.permits("FM-1_015") && gxExperimental.permits("ota-Unreviewed_123"),"experimental user authorization does not impose a product allowlist")
+let universal=FirmwareInput(name:"test.fwsc",bytes:Data(raw),checksums:[gxExperimentalHash])
+let anyPackage=try universal.verified(hash:{_ in gxExperimentalHash},experimentalGalaxia:true)
+check(anyPackage.experimentalUserAuthorized && anyPackage.trusted && anyPackage.permits("UNKNOWN_123"),"non-stereo experimental package is accepted with exact checksum")
+reject{_=try FirmwareInput(name:"test.fwsc",bytes:Data(raw),checksums:[]).verified(hash:{_ in gxExperimentalHash},experimentalGalaxia:true)}
+reject{_=try universal.verified(expectedSHA:String(repeating:"c",count:64),hash:{_ in gxExperimentalHash},experimentalGalaxia:true)}
+reject{_=try FirmwareInput(name:"bad.fwsc",bytes:Data(broken),checksums:[gxExperimentalHash]).verified(hash:{_ in gxExperimentalHash},experimentalGalaxia:true)}
+reject{_=try anyPackage.stereoROMApplication(hash:{_ in gxExperimentalHash})}
+let anyTransport=FakeTransport();anyTransport.id="UNKNOWN_123";anyTransport.nextLoader="ota-CustomLoader_1";anyTransport.nextProduct="OtherFirmware_9"
+let anyUpdater=Updater(anyTransport,log:{_ in},progress:{_,_ in})
+let anyDevice=try anyUpdater.detect(anyTransport.port)
+reject{_=try anyUpdater.experimentalUpdate(pkg,anyDevice)}
+check(anyTransport.arms==0,"unverified FWSC cannot arm experimental transport")
+check(try anyUpdater.experimentalUpdate(anyPackage,anyDevice)=="OtherFirmware_9" && anyTransport.arms==2,"experimental normal-to-OTA accepts unknown source/loader and returns actual restart")
+anyTransport.id="ota-Unreviewed_123";anyTransport.arms=0
+let anyResume=try anyUpdater.detect(anyTransport.port)
+check(try anyUpdater.experimentalUpdate(anyPackage,anyResume)=="OtherFirmware_9" && anyTransport.arms==1,"experimental already-OTA skips loader upload")
+anyTransport.id="ChangedDevice_1";anyTransport.arms=0
+reject{_=try anyUpdater.experimentalUpdate(anyPackage,anyResume)}
+check(anyTransport.arms==0,"changed identity cannot arm")
+print("PASS: explicit universal FWSC admission, corrupt/missing checksum rejection, simulated unknown normal and OTA transfer, actual restart identity.")
 // Regression: interrupted experimental OTA resume must not depend on the USB
 // location recorded when the original native backup was captured.
 let gxResumeTransport=FakeTransport()
@@ -787,6 +807,23 @@ if let paths=ProcessInfo.processInfo.environment["POCKET_GALAXIA_FIXTURES"] {
         check(try up.resumeGalaxia(p,loader,location:9)==p.product && t.arms==1,"explicit resume sends only second-stage arm")
         t.id="Galaxia_004";t.arms=0;t.gxLocation=9;t.gxNextLocation=10
         reject{_=try up.update(p,up.detect(t.port))};check(t.arms==1,"different USB location prevents second arm")
+    }
+    if let candidates=ProcessInfo.processInfo.environment["POCKET_EXPERIMENTAL_FIXTURES"] {
+        let expected=["SDK-Galaxia_901","SDK-Galaxia_920"]
+        for (index,path) in candidates.split(separator:":").enumerated() {
+            let raw=Array(try Data(contentsOf:URL(fileURLWithPath:String(path))))
+            let digest=gxHash(raw)
+            let input=FirmwareInput(name:String(path),bytes:Data(raw),checksums:[digest])
+            let p=try input.verified(hash:gxHash,experimentalGalaxia:true)
+            check(p.product==expected[index] && p.permits("Galaxia_002") && p.permits("ota-Galaxia_002") && p.permits("Other_1"),"distribution FWSC experimental admission")
+            let area=try p.stereoROMApplication(hash:gxHash)
+            check(area.count==0x78000,"distribution FWSC maps to exact WL82 ROM app interval")
+            let before=Data(repeating:0x42,count:GalaxiaBackupEvidence.size)
+            let target=try StereoFWSCInstallArguments.target(before:before,stock:before,application:area)
+            check(target.prefix(0x4000)==before.prefix(0x4000) && target.suffix(from:0x7c000)==before.suffix(from:0x7c000) && target.subdata(in:0x4000..<0x7c000)==area,"ROM install preserves all bytes outside app interval")
+        }
+        check(candidates.split(separator:":").count==2,"both distribution candidates tested")
+        print("PASS: exact public Galaxia Pro Lab 901 and OCCEAN EBB 920 FWSCs admitted and mapped to ROM without hardware.")
     }
     print("PASS: authentic upstream GalaxiaSDK FWSCs, model gates and simulated location-bound OTA.")
 }

@@ -1,3 +1,18 @@
+## 0.3.52 — Experimental FWSC on USB MIDI or WL82 ROM
+
+Experimental is now a global option in **Firmware / USB → Before updating**. Select it before verifying the file; a mode or checksum change invalidates approval. Choose any structurally valid supported-format FWSC and verify the full published SHA-256. A product name, model allowlist, same version, or a foreign model backup no longer blocks experimental USB MIDI OTA. The app still requires a single responsive paired MIDI endpoint and a fresh identity before it sends an update, and asks you to type **FLASH** for every attempt. Normal/reviewed mode is unchanged. The actual loader must understand the existing Pocket OTA protocol. Experimental mode does not turn unrelated USB hardware into that protocol.
+
+- **Normal MIDI application:** identify, select FWSC, verify digest, Flash Experimental FWSC. Transfer stages the package loader, waits for an actual OTA identity, sends the package, and reports the observed restart identity.
+- **Already in OTA loader:** Scan/Identify, verify the FWSC, Resume Experimental FWSC. The first loader transfer is skipped. Only resume a loader you intended to use. No automatic retry.
+- **Already in WL82 ROM (4C4A:8057):** Scan, select the original same-unit native stereo backup, select/verify FWSC, Flash FWSC via ROM. ROM has no MIDI identity. Native helper checks the connected location, flash geometry and protected head/factory sector, reads the current full image twice, saves a private rollback, writes only the validated stereo application interval (0x4000–0x7BFFF), and reads the full result twice. The packaged MIDI loader is *not* executed under ROM. A final power-cycle and scan are separate physical boot verification.
+- **Other ROM devices or malformed FWSC:** unsupported transport or layout is reported explicitly; no invented flash protocol or unchecked raw write. Current parser accepts bounded AC791N FWSC containers, and ROM install requires the known WL82 stereo app layout/config/flash geometry. WL83/BR25 and other ROM adapters are not implemented for generic FWSC. Do not initialize a ROM disk.
+
+Use exactly one intended physical device, keep independent same-unit recovery and power connected, mute external audio. A SHA-256 verifies bytes, not the publisher or compatibility. A MIDI restart is not raw-readback evidence. Two matching ROM reads are not boot/audio qualification. No physical device write is performed in CI.
+
+Public bench packages and exact checksums: [Galaxia Pro Lab 901 and OCCEAN EBB 920](https://github.com/zentreq/galactic-euphoria/tree/main/firmware/bench-901-920). CI verifies the immutable distribution hashes, exercises generic normal/OTA via a fake transport and validates the ROM application mapping of both actual packages.
+
+---
+
 ## 0.3.51 stereo recovery (experimental)
 
 - SDK loader \(1209:0007\) is now included in USB diagnostics. A conservative one-to-one global CoreMIDI endpoint fallback is limited to one SDK USB device; exact SysEx identity is still required. Scan recreates the idle MIDI client.

@@ -320,11 +320,18 @@ enum StereoNativeBackup {
 // Explicit restore only. Read-only backup entry points cannot reach this job.
 enum StereoNativeRestore {
     static func run(_ reader:ROMReader,bulk:ROMBulk,flashID:Int,args:StereoRestoreArguments,stock:Data)throws {
+        guard ROMBackup.sha256(stock)==args.sha else{throw FXError("Original backup digest differs.")}
+        try apply(reader,bulk:bulk,flashID:flashID,folder:args.output,stock:stock,application:nil,packageSHA:nil)
+    }
+    static func install(_ reader:ROMReader,bulk:ROMBulk,flashID:Int,args:StereoFWSCInstallArguments,stock:Data,application:Data)throws {
+        try apply(reader,bulk:bulk,flashID:flashID,folder:args.output,stock:stock,application:application,packageSHA:args.sha)
+    }
+    private static func apply(_ reader:ROMReader,bulk:ROMBulk,flashID:Int,folder:URL,stock:Data,application:Data?,packageSHA:String?)throws {
         guard flashID==GalaxiaBackupEvidence.flashID,reader.tankKey==GalaxiaBackupEvidence.key,
-              reader.flashSize==GalaxiaBackupEvidence.size,ROMBackup.sha256(stock)==args.sha else{throw FXError("Stereo live geometry or backup digest differs.")}
-        let owner=try ROMFiles.validate(args.output),size=reader.flashSize
+              reader.flashSize==GalaxiaBackupEvidence.size else{throw FXError("Stereo live geometry differs.")}
+        let owner=try ROMFiles.validate(folder),size=reader.flashSize
         func save(_ name:String,_ data:Data)throws {
-            let path=args.output.appendingPathComponent(name)
+            let path=folder.appendingPathComponent(name)
             let h=try ROMFiles.exclusive(path,owner:owner);defer{try? h.close()}
             try h.write(contentsOf:data);try h.synchronize();try h.close()
             guard try Data(contentsOf:path)==data else{throw FXError("Rollback file readback differs.")}
@@ -346,24 +353,31 @@ enum StereoNativeRestore {
         let a=try readAll("Preserving current flash (1/2)",0,0.15);try save("before-1.bin",a)
         let b=try readAll("Preserving current flash (2/2)",0.15,0.15);try save("before-2.bin",b)
         guard a==b,let first=a.first,a.contains(where:{$0 != first}) else{throw FXError("Pre-restore reads differ or are blank; nothing written.")}
-        let plan=try StereoRestorePlan(before:a,stock:stock)
-        try save("rollback.json",try JSONSerialization.data(withJSONObject:["kind":"pocketfx-stereo-pre-restore","sha256":ROMBackup.sha256(a),"target_sha256":args.sha,"bytes":size,"sectors":plan.sectors.count],options:[.sortedKeys,.prettyPrinted]))
+        let target:Data
+        if let application=application {target=try StereoFWSCInstallArguments.target(before:a,stock:stock,application:application)}
+        else {target=stock}
+        let targetSHA=ROMBackup.sha256(target)
+        let plan=try StereoRestorePlan(before:a,stock:target)
+        var record:[String:Any]=["kind":application == nil ? "pocketfx-stereo-pre-restore" : "pocketfx-stereo-pre-fwsc-install",
+                                 "sha256":ROMBackup.sha256(a),"target_sha256":targetSHA,"bytes":size,"sectors":plan.sectors.count]
+        if let packageSHA=packageSHA {record["fwsc_sha256"]=packageSHA}
+        try save("rollback.json",try JSONSerialization.data(withJSONObject:record,options:[.sortedKeys,.prettyPrinted]))
         ROMBackup.emit("rollback_saved",["sectors":plan.sectors.count])
         let deadline=ProcessInfo.processInfo.systemUptime+900
         for (i,address) in plan.sectors.enumerated() {
             guard ProcessInfo.processInfo.systemUptime<=deadline else{throw FXError("Restore write timed out. Keep the pedal powered.")}
             try bulk.stereoErase(address,plan:plan)
             for off in stride(from:address,to:address+StereoRestorePlan.sector,by:StereoRestorePlan.page) {
-                let page=stock.subdata(in:off..<off+StereoRestorePlan.page)
+                let page=target.subdata(in:off..<off+StereoRestorePlan.page)
                 if page.contains(where:{$0 != 0xff}) {try bulk.stereoProgram(off,data:page,plan:plan)}
             }
-            ROMBackup.emit("progress",["message":"Restoring original stock: sector \(i+1)/\(plan.sectors.count)","fraction":0.3+0.4*Double(i+1)/Double(plan.sectors.count)])
+            ROMBackup.emit("progress",["message":"\(application == nil ? "Restoring original stock" : "Installing FWSC app"): sector \(i+1)/\(plan.sectors.count)","fraction":0.3+0.4*Double(i+1)/Double(plan.sectors.count)])
         }
         let restored=try readAll("Verifying restored full flash (1/2)",0.7,0.15)
-        guard restored==stock else{throw FXError("Restored flash does not match original. Keep power connected.")}
+        guard restored==target else{throw FXError("Flash readback does not match target. Keep power connected.")}
         let again=try readAll("Verifying restored full flash (2/2)",0.85,0.15)
-        guard again==stock else{throw FXError("Second restore readback differs. Keep power connected.")}
-        try save("restored.sha256",Data((args.sha+"\n").utf8))
-        ROMBackup.emit("complete",["sha256":args.sha,"flash_size":size,"sectors":plan.sectors.count])
+        guard again==target else{throw FXError("Second full readback differs. Keep power connected.")}
+        try save(application == nil ? "restored.sha256" : "installed.sha256",Data((targetSHA+"\n").utf8))
+        ROMBackup.emit("complete",["sha256":targetSHA,"flash_size":size,"sectors":plan.sectors.count])
     }
 }

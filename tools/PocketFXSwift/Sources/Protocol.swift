@@ -172,8 +172,8 @@ struct FirmwarePackage {
     private(set) var experimentalUserAuthorized = false
     var experimentalGalaxia: Bool { isGalaxia && experimentalUserAuthorized }
     func authorizingExperimental(expectedSHA:String) throws -> FirmwarePackage {
-        guard isGalaxia,expectedSHA == sha,expectedSHA.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil else {
-            throw FXError("Experimental Galaxia approval requires an exact SHA-256 and a stereo-pedal FWSC.")
+        guard expectedSHA == sha,expectedSHA.range(of:"^[0-9a-f]{64}$",options:.regularExpression) != nil else {
+            throw FXError("Experimental approval requires an exact SHA-256 and a structurally valid FWSC.")
         }
         var copy=self;copy.experimentalUserAuthorized=true;return copy
     }
@@ -188,6 +188,19 @@ struct FirmwarePackage {
     let product: String, image: [UInt8], sha: String, loaderHash: String
     private(set) var customLayout = false
     private var flashEntry: [UInt8] = []
+    // ROM does not execute the FWSC's updater loader or write its boot head.
+    // This adapter accepts only the known WL82 stereo app-area geometry.
+    func stereoROMApplication(hash:([UInt8])->String) throws -> Data {
+        guard experimentalUserAuthorized,flashEntry.count>=0x7c000 else {
+            throw FXError("WL82 stereo ROM needs an authorized FWSC containing the complete app area.")
+        }
+        let area=try Self.galaxiaApp(flashEntry,hash:hash)
+        guard area.cfgHash==Self.galaxiaCfgSHA,area.end<=0x7c000,
+              flashEntry[0x7c000...].allSatisfy({$0==0xff}) else {
+            throw FXError("FWSC cannot be mapped to the supported WL82 stereo app geometry.")
+        }
+        return Data(flashEntry[0x4000..<0x7c000])
+    }
     private(set) var fm1Layout = false
     private(set) var fm1Approved = false
     var isFM1: Bool { OTA.fm1Custom(product) }
@@ -232,6 +245,9 @@ struct FirmwarePackage {
         var copy = self; copy.customApproved = true; return copy
     }
     func permits(_ identity: String) -> Bool {
+        // Experimental authorization bypasses product/identity admission only.
+        // The selected transport still has to exchange its real protocol.
+        if experimentalUserAuthorized {return trusted && !identity.isEmpty}
         // USB1 and USB2 have the same reported ID. Same-ID installs are permitted
         // only for the separate reviewed FM-1 profile; restart ID cannot prove suffix.
         if isGalaxia {
@@ -324,7 +340,7 @@ struct FirmwarePackage {
             }
             package.galaxiaLayout=true
         }
-        if package.isFM1 {
+        if package.isFM1 && !experimentalGalaxia {
             guard count == 2, flash.count == 0x93000,
                   Self.fm1Loaders[package.loaderHash] == loader.count,
                   loader.indices.contains(where:{ i in
@@ -502,7 +518,7 @@ struct FirmwarePackage {
         }
         guard ended,app,vm,prct,btif,otp,usr else { throw FXError("App or protected-region layout differs from Pendel Pocket AMP.") }
     }
-    var trusted: Bool { if isGalaxia {return experimentalGalaxia || galaxiaPinned || (galaxiaApproved && galaxiaCandidate)}; if isFM1 { return fm1Pinned || (fm1Approved && fm1Candidate) }; return (product == "Pocket AMP_105" && sha == Self.officialSHA && loaderHash == Self.loaderSHA) || (customApproved && customCandidate) || pendelRollback || pinnedBeta }
+    var trusted: Bool { if experimentalUserAuthorized {return true}; if isGalaxia {return experimentalGalaxia || galaxiaPinned || (galaxiaApproved && galaxiaCandidate)}; if isFM1 { return fm1Pinned || (fm1Approved && fm1Candidate) }; return (product == "Pocket AMP_105" && sha == Self.officialSHA && loaderHash == Self.loaderSHA) || (customApproved && customCandidate) || pendelRollback || pinnedBeta }
 }
 
 
@@ -612,7 +628,7 @@ struct FirmwareInput {
         if !expectedSHA.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {expected.append(try Self.pastedDigest(expectedSHA))}
         let p=try FirmwarePackage.parse(Array(bytes),sha256:hash,experimentalGalaxia:experimentalGalaxia)
         guard expected.allSatisfy({$0==p.sha}) else {throw FXError("SHA-256 mismatch. No firmware will be written.")}
-        if experimentalGalaxia && p.isGalaxia {
+        if experimentalGalaxia {
             guard !expected.isEmpty else {throw MissingChecksum()}
             return try p.authorizingExperimental(expectedSHA:expected[0])
         }
