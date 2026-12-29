@@ -1,7 +1,7 @@
 name: OCCEAN native and FWSC candidate build-only
 on:
   push:
-    branches: [build-only/galaxia-pro-ebb]
+    branches: [build-only/ebb-921]
     paths:
       - 'build-only/galaxia-pro/**'
       - 'build-only/occean-suite/**'
@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: occean-native-build-only
+  group: occean-native-ebb-921
   cancel-in-progress: true
 jobs:
   compile:
@@ -80,6 +80,13 @@ jobs:
           sh build-only/occean-suite/ebb/sdk/build-native.sh "$sdk" 2>&1 | tee "$out/target-build.log"
           cp "$sdk/build/occean_ebb_lab/"{occean_ebb_lab.bin,occean_ebb_lab.elf,native-report.json} "$out/"
           (cd "$out" && sha256sum occean_ebb_lab.bin occean_ebb_lab.elf native-report.json > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          # Clean rebuild at the identical path: all generated example/build files only.
+          rm -rf "$sdk/examples/occean_ebb_lab" "$sdk/build/occean_ebb_lab"
+          sh build-only/occean-suite/ebb/sdk/build-native.sh "$sdk" 2>&1 | tee "$out/repeat-target-build.log"
+          for file in occean_ebb_lab.bin occean_ebb_lab.elf native-report.json; do
+            cmp "$out/$file" "$sdk/build/occean_ebb_lab/$file"
+          done
+          echo 'Clean repeat matches BIN, ELF and report' | tee "$out/repeat-build-check.txt"
       - name: Package and validate both offline FWSC candidates
         shell: bash
         run: |
@@ -100,7 +107,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: occean-fwsc-build-only-unvalidated
+          name: occean-fwsc-921-build-only-unvalidated
           path: ${{ runner.temp }}/occean-native
           if-no-files-found: error
           retention-days: 7

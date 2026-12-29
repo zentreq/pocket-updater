@@ -176,10 +176,15 @@ int ebb_process(Ebb *s,const EbbControl *c,const float *in,float *out,uint32_t f
     OcControl room={c->decay,700u,0u,700u,1023u,2u,0u,c->wet_hold!=0u};
     float route=norm(c->cross)*.65f;
     float delay_time=EBB_RATE*(.025f+.325f*norm(c->time));
+    if(c->wet_hold&&!s->hold_seen)s->hold_delay=(uint32_t)(s->delay_time+.5f);
+    s->hold_seen=c->wet_hold!=0u;
+    if(s->hold_seen)delay_time=(float)s->hold_delay;
     for(uint32_t i=0;i<frames;i++){
         float dry[2]={sane(in[2*i]),sane(in[2*i+1])},loop[2]={0,0},record[2],down[2],feed[2],echo[2],wet[2],space[2];
         s->lm=approach(s->lm,norm(c->loop_mix));s->wm=approach(s->wm,norm(c->wet_mix));
         s->route=approach(s->route,route);
+        s->freeze=approach(s->freeze,s->hold_seen?1.f:0.f);
+        s->pitch_mix=approach(s->pitch_mix,mode==EBB_WASH?norm(c->pitch_mix):0.f);
         s->active=approach(s->active,s->held?1.f:0.f);
         s->wet_select=approach(s->wet_select,mode==EBB_ECHO?0.f:1.f);
         s->wash_select=approach(s->wash_select,mode==EBB_WASH?1.f:0.f);
@@ -217,6 +222,7 @@ int ebb_process(Ebb *s,const EbbControl *c,const float *in,float *out,uint32_t f
         }
         colour(&s->colour[0],loop,s->clock,s->crush,s->drive);
         s->delay_time=lerp(s->delay_time,delay_time,.002f);
+        if(abs1(s->delay_time-delay_time)<.005f)s->delay_time=delay_time;
         uint32_t ago=(uint32_t)s->delay_time;
         float frac=s->delay_time-(float)ago;
         for(uint32_t ch=0;ch<2;ch++){
@@ -224,15 +230,36 @@ int ebb_process(Ebb *s,const EbbControl *c,const float *in,float *out,uint32_t f
             echo[ch]=lerp(delayed(s,ago,ch),delayed(s,ago+1u,ch),frac);
             s->delay_lp[ch]=lerp(s->delay_lp[ch],echo[ch],.3f);
         }
-        float feedback=.15f+.65f*norm(c->decay);
+        /* A complementary two-head reader transposes the echo up an octave.
+         * Each head decreases its delay by one sample per sample, giving
+         * 2x read rate; triangular windows crossfade every 1024 samples.
+         * Both heads share the existing delay ring; neither enters feedback. */
+        float pitched[2]={echo[0],echo[1]};
+        if(s->pitch_mix>0.f){
+            uint32_t p=s->pitch_phase, q=(p+1024u)&2047u;
+            uint32_t base=ago>EBB_DELAY-2049u?EBB_DELAY-2049u:ago;
+            uint32_t a=base+2048u-p,b=base+2048u-q;
+            float w=1.f-abs1((float)p*(1.f/1024.f)-1.f);
+            for(uint32_t ch=0;ch<2;ch++)
+                pitched[ch]=lerp(echo[ch],lerp(delayed(s,b,ch),delayed(s,a,ch),w),s->pitch_mix);
+        }
+        s->pitch_phase=(s->pitch_phase+1u)&2047u;
+        float feedback=lerp(.15f+.79f*norm(c->decay),.9995f,s->freeze);
         for(uint32_t ch=0;ch<2;ch++){
             float fb=lerp(s->delay_lp[ch],s->delay_lp[ch^1u],s->route);
-            s->delay[s->dw][ch]=q16(feed[ch]+feedback*fb);
-            space[ch]=lerp(feed[ch],echo[ch],s->wash_select);
+            /* Freeze: close input, fade out crossfeed and damping, retain
+             * a fixed integral delay. Finite PCM16 and subunity gain mean
+             * it slowly decays; never promise mathematically infinite hold. */
+            fb=lerp(fb,echo[ch],s->freeze);
+            s->delay[s->dw][ch]=q16((1.f-s->freeze)*feed[ch]+feedback*fb);
+            space[ch]=lerp(feed[ch],pitched[ch],s->wash_select);
         }
         s->dw=(s->dw+1u)&(EBB_DELAY-1u);if(s->dv<EBB_DELAY)s->dv++;
         (void)oc_process(&s->space,&room,space,space,1u);
-        for(uint32_t ch=0;ch<2;ch++)wet[ch]=lerp(echo[ch],space[ch],s->wet_select);
+        for(uint32_t ch=0;ch<2;ch++){
+            float washed=lerp(space[ch],pitched[ch],.45f*s->pitch_mix);
+            wet[ch]=lerp(echo[ch],washed,s->wet_select);
+        }
         colour(&s->colour[1],wet,s->clock,s->crush,s->drive);
         for(uint32_t ch=0;ch<2;ch++){
             s->last_wet[ch]=sane(wet[ch]);

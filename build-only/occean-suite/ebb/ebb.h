@@ -12,7 +12,7 @@ typedef struct {
     uint32_t length, loop_mix, wet_mix, time, decay, cross;
     uint32_t rate, wet_mode, overdub, wet_hold, capture, clear;
     uint32_t grain_mix, grain_size, grain_density, grain_position, grain_scatter, grain_spread;
-    uint32_t clock, crush, drive;
+    uint32_t clock, crush, drive, pitch_mix;
 } EbbControl; /* knobs 0..1023, switches Boolean, capture/clear event counters */
 /* Small state only. The voices read the held window in ring; no extra audio buffer. */
 typedef struct {
@@ -32,7 +32,8 @@ typedef struct {
     float lm, wm, route, active, wet_select, wash_select, dub_gain;
     EbbGrain voices[EBB_GRAIN_VOICES];
     uint32_t grain_rng, grain_wait;
-    float gm, clock, crush, drive;
+    float gm, clock, crush, drive, pitch_mix, freeze;
+    uint32_t pitch_phase, hold_seen, hold_delay;
     EbbColour colour[2]; /* loop and wet returns, independent filter history */
 } Ebb;
 typedef char ebb_state_fits[(sizeof(Ebb)<=365000u)?1:-1];
