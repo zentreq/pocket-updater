@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* EBB native bench adapter. Experimental; not a qualified installer. */
-#define GX_USB_PRODUCT "Galaxia EBB Lab 921"
-#define GX_UPDATE_ID "SDK-Galaxia_921"
+#define GX_USB_PRODUCT "Galaxia EBB Lab 922"
+#define GX_UPDATE_ID "SDK-Galaxia_922"
 #ifdef EBB_HOST_TEST
 #include "gx_test_stub.inc"
 #else
@@ -15,7 +15,8 @@ static EbbControl control[2];
 static volatile uint32_t generation, held_state, peak_ticks, blocks, deadline_hits;
 static uint32_t wet_enabled, capture, clear, previous_switches, selector, last_ms;
 static uint32_t page, wet_hold, picked, press_ms[2], long_done, armed;
-static uint32_t knobs[5], bank[2][5]={{0},{350u,0u,0u,512u,0u}};
+/* Rhythm: 8 slices, Free, sensitivity 50%, 120 BPM, unity. */
+static uint32_t knobs[5], bank[3][5]={{0},{350u,0u,0u,512u,0u},{512u,0u,512u,394u,512u}};
 #define PICKUP 24u
 #define LONG_MS 600u
 static int ready;
@@ -39,6 +40,12 @@ static void read_knobs(void){
 }
 /* Single core: main publishes integer-only snapshots; the ISR may preempt
  * main, but main cannot preempt the ISR. No float work in app_poll. */
+static void advance_page(void){page=page==2u?0u:page+1u;picked=0u;}
+static uint32_t transport(uint32_t raw){
+    /* 0..50..100% -> 0.25..1..2x; middle pickup lands at exact unity. */
+    if(raw<=512u)return 256u+raw*768u/512u;
+    return 1024u+(raw-512u)*1024u/511u;
+}
 static void publish(void){
     EbbControl c={0};
     uint32_t n=generation;
@@ -51,6 +58,10 @@ static void publish(void){
     c.grain_mix=bank[1][1];c.grain_size=bank[1][0];c.grain_density=512u;
     c.grain_position=512u;c.grain_scatter=768u;c.grain_spread=512u;
     c.drive=bank[1][2];c.clock=bank[1][4];c.crush=bank[1][4];
+    c.rhythm_slices=2u<<(bank[2][0]/256u);
+    c.rhythm_pattern=bank[2][1]*6u/1024u;
+    c.rhythm_react=bank[2][2];c.rhythm_bpm=45u+(195u*bank[2][3]+511u)/1023u;
+    c.transport_q10=transport(bank[2][4]);
     c.pitch_mix=768u; /* Wash column: harmonic haze, unlike 920's plain wash. */
     control[(n+1u)&1u]=c;
     RING_PUBLISH(); generation=n+1u;
@@ -101,13 +112,13 @@ static void app_poll(uint32_t now){
         if(pressed&mask){armed|=bit;long_done&=~bit;press_ms[i]=now;}
         if((armed&bit)&&!(long_done&bit)&&(sw&mask)&&now-press_ms[i]>=LONG_MS){
             long_done|=bit;
-            if(i){page^=1u;picked=0u;}else{wet_enabled=1u;wet_hold^=1u;}
+            if(i){advance_page();}else{wet_enabled=1u;wet_hold^=1u;}
         }
         if((released&mask)&&(armed&bit)){
             /* A poll may skip the exact threshold; classify on release too. */
             if(!(long_done&bit)){
                 if(now-press_ms[i]>=LONG_MS){
-                    if(i){page^=1u;picked=0u;}else{wet_enabled=1u;wet_hold^=1u;}
+                    if(i){advance_page();}else{wet_enabled=1u;wet_hold^=1u;}
                 }else if(i)capture++;
                 else {wet_enabled^=1u;if(!wet_enabled)wet_hold=0u;}
             }
@@ -117,29 +128,40 @@ static void app_poll(uint32_t now){
     selector=gx_selector_position(gx_in.knob[GX_KNOB_SELECTOR],selector);
     if(selector>8u)selector=8u;
     publish();
-    /* Red steady = capture in play page; texture page: red toggles at 2 Hz
-     * (inverse of held for 125 ms each 500 ms). Green pulses on freeze. */
-    gx_led((held_state!=0u)^(page&&(now%500u<125u)),
+    /* Red: Play steady; Texture one pulse/dip; Rhythm two per 750 ms.
+     * The base red state still indicates capture. Green pulses on freeze. */
+    uint32_t phase=now%750u;
+    uint32_t page_blink=page==1u?(now%500u<125u):
+        page==2u?(phase<80u||(phase>=160u&&phase<240u)):0u;
+    gx_led((held_state!=0u)^page_blink,
            (wet_enabled!=0u)&&(!wet_hold||now%500u>=125u));
 }
 static void app_status(void){
     uint32_t f=irq_save(),n=blocks,peak=peak_ticks,late=deadline_hits;
+    uint32_t step=engine.rhythm_step,slice=engine.slice,hits=engine.reaction_hits;
+    uint32_t open=engine.rhythm_open;
     irq_restore(f);
     gx_putd("ebb_ready=",(uint32_t)ready);gx_putd("ebb_bytes=",(uint32_t)sizeof engine);
     gx_putd("held=",held_state);gx_putd("wet=",wet_enabled);gx_putd("selector=",selector);
-    gx_putd("texture_page=",page);gx_putd("pickup_mask=",picked);
+    gx_putd("control_page=",page);gx_putd("texture_page=",page==1u);gx_putd("pickup_mask=",picked);
+    gx_putd("rhythm_pattern=",bank[2][1]*6u/1024u);
+    gx_putd("rhythm_slices=",2u<<(bank[2][0]/256u));
+    gx_putd("rhythm_bpm=",45u+(195u*bank[2][3]+511u)/1023u);
+    gx_putd("transport_q10=",transport(bank[2][4]));
+    gx_putd("rhythm_step=",step);gx_putd("rhythm_slice=",slice);
+    gx_putd("rhythm_gate=",open);gx_putd("reaction_hits=",hits);
     gx_putd("grain=",bank[1][1]);gx_putd("freeze=",wet_hold);
     gx_putd("callback_budget_ticks=",BLOCK_TICKS);
     gx_putd("callback_blocks=",n);gx_putd("callback_peak_ticks=",peak);gx_putd("callback_deadline_hits=",late);
 }
 static int app_command(const char *s,uint32_t n){
-    if(n==1u&&s[0]=='h'){gx_puts("EBB: C clear, G grain toggle, F freeze toggle, T texture page, M report, P reset callback counters\r\n");return 0;}
+    if(n==1u&&s[0]=='h'){gx_puts("EBB: C clear, G grain toggle, F freeze toggle, T cycle control page, M report, P reset callback counters\r\n");return 0;}
     if(n!=1u)return 0;
     switch(s[0]){
         case 'C':clear++;break;
-        case 'G':bank[1][1]=bank[1][1]?0u:1023u;if(page)picked&=~2u;break;
+        case 'G':bank[1][1]=bank[1][1]?0u:1023u;if(page==1u)picked&=~2u;break;
         case 'F':wet_enabled=1u;wet_hold^=1u;break;
-        case 'T':page^=1u;picked=0u;break;
+        case 'T':advance_page();break;
         case 'M':app_status();return 1;
         case 'P':{uint32_t f=irq_save();peak_ticks=blocks=deadline_hits=0u;irq_restore(f);return 1;}
         default:return 0;

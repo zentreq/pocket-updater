@@ -21,3 +21,7 @@ trap 'rm -rf "$out"' EXIT HUP INT TERM
 "$CC" -std=c99 -O1 -g -Wall -Wextra -Werror $SANITIZERS -I../src \
     ebb.c ../src/fx_occean.c test_921.c -lm -o "$out/ebb921"
 "$out/ebb921"
+
+"$CC" -std=c99 -O1 -g -Wall -Wextra -Werror $SANITIZERS -I../src \
+    ebb.c ../src/fx_occean.c test_922.c -lm -o "$out/ebb922"
+"$out/ebb922"

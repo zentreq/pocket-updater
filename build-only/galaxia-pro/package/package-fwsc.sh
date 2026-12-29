@@ -29,5 +29,5 @@ package_one() {
   (cd "$dir" && sha256sum "$app" *.elf native-report.json "$pkg" FWSC-MANIFEST.json > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
 }
 package_one "$out/galaxia-pro" galaxia_pro_dual.bin Galaxia-Pro-Lab-901-UNTESTED.fwsc SDK-Galaxia_901
-package_one "$out/ebb" occean_ebb_lab.bin OCCEAN-EBB-Lab-921-UNTESTED.fwsc SDK-Galaxia_921
+package_one "$out/ebb" occean_ebb_lab.bin OCCEAN-EBB-Lab-922-UNTESTED.fwsc SDK-Galaxia_922
 cp "$sdk/bsp/LICENSES/Apache-2.0.txt" "$out/AC79-SDK-APACHE-2.0.txt"

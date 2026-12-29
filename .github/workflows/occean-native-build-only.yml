@@ -1,7 +1,7 @@
 name: OCCEAN native and FWSC candidate build-only
 on:
   push:
-    branches: [build-only/ebb-921]
+    branches: [build-only/ebb-922]
     paths:
       - 'build-only/galaxia-pro/**'
       - 'build-only/occean-suite/**'
@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: occean-native-ebb-921
+  group: occean-native-ebb-922
   cancel-in-progress: true
 jobs:
   compile:
@@ -107,7 +107,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: occean-fwsc-921-build-only-unvalidated
+          name: occean-fwsc-922-build-only-unvalidated
           path: ${{ runner.temp }}/occean-native
           if-no-files-found: error
           retention-days: 7

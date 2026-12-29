@@ -40,12 +40,14 @@ static void grain_spawn(Ebb *s,const EbbControl *c,float rate){
     uint32_t i;
     for(i=0;i<EBB_GRAIN_VOICES;i++)if(!s->voices[i].len)break;
     if(i==EBB_GRAIN_VOICES)return;
-    const float z=norm(c->grain_size),n=(float)s->length;
+    const uint32_t begin=s->rhythm_mode?s->slice_begin:0u;
+    const uint32_t span=s->rhythm_mode?s->slice_span:s->length;
+    const float z=norm(c->grain_size),n=(float)span;
     uint32_t len=882u+(uint32_t)(z*z*12348.f); /* 20..300 ms at audio rate */
     float position=norm(c->grain_position)*(n-1.f);
     float scatter=(unipolar(s)*2.f-1.f)*norm(c->grain_scatter)*.5f*n;
     EbbGrain *v=&s->voices[i];
-    v->at=wrap(position+scatter,n);
+    v->at=wrap(position+scatter,n);v->begin=begin;v->span=span;
     v->len=len;v->age=0;v->rate=rate;v->inv_len=1.f/(float)(len-1u);
     v->pan=(unipolar(s)*2.f-1.f)*norm(c->grain_spread);
     uint32_t overlap=2u+(uint32_t)(norm(c->grain_density)*4.f);
@@ -64,17 +66,17 @@ static void grain_render(Ebb *s,const EbbControl *c,float rate,float out[2]){
         /* Smooth zero-ended parabolic-squared window. */
         float w=4.f*t*(1.f-t);
         w*=w;
-        uint32_t p=(uint32_t)v->at,k=ring_index(s,p);
-        uint32_t k2=ring_index(s,inc(p,s->length));
+        uint32_t p=(uint32_t)v->at,k=ring_index(s,v->begin+p);
+        uint32_t k2=ring_index(s,v->begin+inc(p,v->span));
         float f=v->at-(float)p;
         /* Taper the captured seam even during a very short repeating grain. */
-        float edge=v->at<(float)s->length-v->at?v->at:(float)s->length-v->at;
-        float taper=clip(edge/clip((float)s->length*.25f,1.f,32.f),0.f,1.f);
+        float edge=v->at<(float)v->span-v->at?v->at:(float)v->span-v->at;
+        float taper=clip(edge/clip((float)v->span*.25f,1.f,32.f),0.f,1.f);
         float gl=1.f-clip(v->pan,0.f,1.f)*.75f,gr=1.f+clip(v->pan,-1.f,0.f)*.75f;
         out[0]+=w*taper*gl*lerp(uq(s->ring[k][0]),uq(s->ring[k2][0]),f);
         out[1]+=w*taper*gr*lerp(uq(s->ring[k][1]),uq(s->ring[k2][1]),f);
         weights+=w;
-        v->at=wrap(v->at+v->rate,(float)s->length);
+        v->at=wrap(v->at+v->rate,(float)v->span);
         if(++v->age>=v->len)v->len=0;
     }
     /* Prevent overlapping voices from boosting peak level or amplifying a
@@ -130,23 +132,97 @@ int ebb_init(Ebb *s){
     if(!s)return -1;
     memset(s,0,sizeof(*s));s->delay_time=4411.8f;s->grain_rng=0x9e3779b9u;
     if(oc_init(&s->space,OC_ETHER,EBB_RATE,s->space_memory,OC_ETHER_WORDS))return -1;
-    s->space.wet=1.f; return 0;
+    s->space.wet=1.f;s->rhythm_gate=1.f; return 0;
+}
+/* Equal divisions of the captured window, triggered by an independent
+ * sample-counted sixteenth-note clock or by the live input envelope.
+ * This is not a beat detector, clocked resampler, or automatic transient
+ * segmentation of the recorded phrase. No extra sample buffer or scan. */
+static void rhythm_reset(Ebb *s){
+    s->rhythm_mode=s->rhythm_count=s->rhythm_step=s->rhythm_phase=0u;
+    s->slice=s->slice_begin=s->slice_span=s->slice_fade=0u;
+    s->rhythm_open=1u;s->rhythm_gate=1.f;
+    s->reaction_phase=s->reaction_cooldown=0u;s->reaction_armed=1u;
+    s->onset_fast=s->onset_slow=0.f;
+}
+static uint32_t slice_count(uint32_t n){
+    return n>=16u?16u:n>=8u?8u:n>=4u?4u:2u;
+}
+static void slice_select(Ebb *s,uint32_t index,float rate){
+    s->slice=index&(s->rhythm_count-1u);
+    s->slice_begin=s->length*s->slice/s->rhythm_count;
+    s->slice_span=s->length*(s->slice+1u)/s->rhythm_count-s->slice_begin;
+    s->slice_at=rate<0.f?(float)(s->slice_span-1u):0.f;
+    s->slice_previous[0]=s->last_loop[0];s->slice_previous[1]=s->last_loop[1];
+    s->slice_fade=96u;
+}
+static void grid_step(Ebb *s,float rate){
+    static const uint8_t order[16]={0,5,2,7,1,6,3,4,8,13,10,15,9,14,11,12};
+    uint32_t step=s->rhythm_step,index=step,mask=0xffffu;
+    if(s->rhythm_mode==EBB_SYNC)mask=0xb6d5u; /* accents + rests */
+    if(s->rhythm_mode==EBB_STUTTER){index=(step/4u)*(s->rhythm_count>=4u?s->rhythm_count/4u:1u);mask=0x7777u;}
+    if(s->rhythm_mode==EBB_SCATTER){index=order[step];mask=0xededU;}
+    s->rhythm_open=(mask>>step)&1u;
+    slice_select(s,index,rate);
+}
+/* Called once per audio frame only for an active held-loop rhythm.
+ * One input onset per refractory window; envelope is dry only, so
+ * feedback/cross cannot self-trigger. Clock phase is never reset by onsets. */
+static void rhythm_tick(Ebb *s,const EbbControl *c,const float dry[2],float rate,uint32_t bpm){
+    const uint32_t mode=c->rhythm_pattern<=EBB_REACTIVE?c->rhythm_pattern:EBB_FREE;
+    const uint32_t count=slice_count(c->rhythm_slices);
+    if(mode!=s->rhythm_mode||(mode&&count!=s->rhythm_count)){
+        s->rhythm_mode=mode;s->rhythm_count=count;
+        s->rhythm_step=s->rhythm_phase=s->reaction_phase=0u;
+        s->reaction_cooldown=0u;s->reaction_armed=1u;
+        s->onset_fast=s->onset_slow=abs1(dry[0])>abs1(dry[1])?abs1(dry[0]):abs1(dry[1]);
+        if(mode){
+            if(mode==EBB_REACTIVE){s->rhythm_open=1u;slice_select(s,0u,rate);}
+            else grid_step(s,rate);
+        }else{
+            s->rhythm_open=1u;
+            s->slice_previous[0]=s->last_loop[0];s->slice_previous[1]=s->last_loop[1];s->slice_fade=96u;
+        }
+    }
+    if(!mode)return;
+    s->rhythm_phase+=bpm;
+    if(s->rhythm_phase>=EBB_STEP_TICKS){
+        s->rhythm_phase-=EBB_STEP_TICKS;s->rhythm_step=(s->rhythm_step+1u)&15u;
+        if(mode!=EBB_REACTIVE)grid_step(s,rate);
+    }
+    if(mode==EBB_REACTIVE&&s->rhythm_open){
+        s->reaction_phase+=bpm;
+        if(s->reaction_phase>=EBB_STEP_TICKS)s->rhythm_open=0u;
+    }
+    if(!c->rhythm_react)return;
+    float v=abs1(dry[0]),r=abs1(dry[1]);if(r>v)v=r;
+    s->onset_fast=lerp(s->onset_fast,v,.04f);
+    s->onset_slow=lerp(s->onset_slow,v,.00045f);
+    float threshold=.10f-.085f*norm(c->rhythm_react);
+    float novelty=s->onset_fast-s->onset_slow;
+    if(s->reaction_cooldown)s->reaction_cooldown--;
+    if(novelty<threshold*.45f)s->reaction_armed=1u;
+    if(s->reaction_armed&&!s->reaction_cooldown&&novelty>threshold){
+        s->reaction_armed=0u;s->reaction_cooldown=EBB_RATE*8u/100u;
+        s->reaction_hits++;s->reaction_phase=0u;s->rhythm_open=1u;
+        slice_select(s,s->slice+1u,rate);
+    }
 }
 static void events(Ebb *s,const EbbControl *c){
     if(c->clear!=s->seen_clear){
         s->seen_clear=c->clear;s->seen_capture=c->capture;
-        s->held=s->valid=s->length=0;s->at=0.f;grains_reset(s);
+        s->held=s->valid=s->length=0;s->at=0.f;grains_reset(s);rhythm_reset(s);
         s->half=0;s->fp=0;memset(s->filter,0,sizeof(s->filter));return;
     }
     if(c->capture==s->seen_capture)return;
     s->seen_capture=c->capture;
-    if(s->held){s->held=0;s->valid=0;grains_reset(s);s->half=0;s->fp=0;
+    if(s->held){s->held=0;s->valid=0;grains_reset(s);rhythm_reset(s);s->half=0;s->fp=0;
         memset(s->filter,0,sizeof(s->filter));return;}
     if(s->valid<64u)return;
     uint32_t n=64u+(uint32_t)(norm(c->length)*(EBB_CAPTURE-64u));
     if(n>s->valid)n=s->valid;
     s->length=n;s->start=s->write>=n?s->write-n:s->write+EBB_CAPTURE-n;
-    s->at=c->rate<=EBB_REVERSE_HALF?(float)(n-1u):0.f;s->held=1;grains_reset(s);
+    s->at=c->rate<=EBB_REVERSE_HALF?(float)(n-1u):0.f;s->held=1;grains_reset(s);rhythm_reset(s);
 }
 static uint32_t decimate(Ebb *s,const float x[2],float y[2]){
     static const float taps[8]={-.00165263f,.00539232f,.01140531f,-.02048394f,
@@ -171,8 +247,16 @@ int ebb_process(Ebb *s,const EbbControl *c,const float *in,float *out,uint32_t f
     events(s,c);
     uint32_t rate=c->rate<=EBB_DOUBLE?c->rate:EBB_FORWARD;
     uint32_t mode=c->wet_mode<=EBB_WASH?c->wet_mode:EBB_ECHO;
-    /* Overdub only while forward at unity and the granular reader is off. */
-    uint32_t dub=s->held&&c->overdub&&rate==EBB_FORWARD&&!c->grain_mix;
+    uint32_t speed=c->transport_q10?c->transport_q10:1024u;
+    if(speed<256u)speed=256u;
+    if(speed>2048u)speed=2048u;
+    float read_rate=rates[rate]*(float)speed*(1.f/1024.f);
+    uint32_t bpm=c->rhythm_bpm?c->rhythm_bpm:120u;
+    if(bpm<45u)bpm=45u;
+    if(bpm>240u)bpm=240u;
+    /* Do not write while using shifted transport, grains, or slice readers. */
+    uint32_t dub=s->held&&c->overdub&&rate==EBB_FORWARD&&!c->grain_mix&&
+        speed==1024u&&!c->rhythm_pattern;
     OcControl room={c->decay,700u,0u,700u,1023u,2u,0u,c->wet_hold!=0u};
     float route=norm(c->cross)*.65f;
     float delay_time=EBB_RATE*(.025f+.325f*norm(c->time));
@@ -203,21 +287,35 @@ int ebb_process(Ebb *s,const EbbControl *c,const float *in,float *out,uint32_t f
                 s->write=inc(s->write,EBB_CAPTURE);if(s->valid<EBB_CAPTURE)s->valid++;
             }
         }else{
-            uint32_t p=(uint32_t)s->at,k=ring_index(s,p),k2=ring_index(s,inc(p,s->length));
-            float f=s->at-(float)p;
-            /* Bounded raised-ish edge taper rather than a hard discontinuity. */
-            float edge=s->at<(float)s->length-s->at?s->at:(float)s->length-s->at;
-            float fade=clip(edge/32.f,0.f,1.f);
+            if(c->rhythm_pattern||s->rhythm_mode)rhythm_tick(s,c,dry,read_rate,bpm);
+            uint32_t begin=s->rhythm_mode?s->slice_begin:0u;
+            uint32_t span=s->rhythm_mode?s->slice_span:s->length;
+            float at=s->rhythm_mode?s->slice_at:s->at;
+            uint32_t p=(uint32_t)at,k=ring_index(s,begin+p),k2=ring_index(s,begin+inc(p,span));
+            float f=at-(float)p;
+            /* Taper seams, including a 4-sample minimum slice. */
+            float edge=at<(float)span-at?at:(float)span-at;
+            float fade=clip(edge/(s->rhythm_mode?clip((float)span*.25f,1.f,32.f):32.f),0.f,1.f);
             for(uint32_t ch=0;ch<2;ch++){
                 float a=uq(s->ring[k][ch]),b=uq(s->ring[k2][ch]);
                 loop[ch]=lerp(a,b,f)*fade;
                 if(dub&&sampled&&s->gm==0.f)s->ring[k][ch]=q16(lerp(a,down[ch],s->dub_gain));
             }
-            s->at=wrap(s->at+rates[rate],(float)s->length);
+            s->at=wrap(s->at+read_rate,(float)s->length);
+            if(s->rhythm_mode)s->slice_at=wrap(s->slice_at+read_rate,(float)span);
             if(s->gm>0.f){
-                float grains[2];grain_render(s,c,rates[rate],grains);
+                float grains[2];grain_render(s,c,read_rate,grains);
                 for(uint32_t ch=0;ch<2;ch++)loop[ch]=lerp(loop[ch],grains[ch],s->gm);
             }else if(old_gm>0.f)grains_reset(s);
+            if(s->rhythm_mode||s->rhythm_gate!=1.f){
+                s->rhythm_gate=approach(s->rhythm_gate,s->rhythm_open?1.f:0.f);
+                for(uint32_t ch=0;ch<2;ch++)loop[ch]*=s->rhythm_gate;
+            }
+            if(s->slice_fade){
+                float mix=(float)s->slice_fade*(1.f/96.f);
+                for(uint32_t ch=0;ch<2;ch++)loop[ch]=lerp(loop[ch],s->slice_previous[ch],mix);
+                s->slice_fade--;
+            }
             for(uint32_t ch=0;ch<2;ch++)s->last_loop[ch]=loop[ch];
         }
         colour(&s->colour[0],loop,s->clock,s->crush,s->drive);
