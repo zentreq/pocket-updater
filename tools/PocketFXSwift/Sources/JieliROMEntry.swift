@@ -10,6 +10,7 @@ struct JieliUSBID: Hashable {
 struct JieliUSBDevice: Equatable {
     let id: JieliUSBID
     let location: UInt32
+    var serial:String?=nil
 }
 struct JieliROMRoute: Equatable {
     let name: String
@@ -25,12 +26,24 @@ struct JieliROMRoute: Equatable {
     static let sinco = JieliUSBID(vendor:0x3654,product:0x7756)
     static let customUSB = JieliUSBID(vendor:0x1209,product:0x000a)
     static let fm1USB = JieliUSBID(vendor:0x4c4a,product:0xc755)
-    static let knownNormal: Set<JieliUSBID> = [sinco,customUSB,fm1USB]
+    // Observed on physical Galaxia while MIDI identifies as ota-Galaxia_002.
+    static let stereoOTAUSB = JieliUSBID(vendor:0x4d4a,product:0x4155)
+    static let galaxiaSDKUSB = JieliUSBID(vendor:0x1209,product:0x0007)
+    static let knownNormal: Set<JieliUSBID> = [sinco,customUSB,fm1USB,galaxiaSDKUSB,stereoOTAUSB]
     static func profile(_ identity: String) -> JieliROMRoute? {
         // GHR v0.11 source handles the exact software key; Rxx is reset source,
         // not a board ID. This is intentionally not a general GHR grammar.
         if identity.range(of:"^GHR-AMBIENT-0\\.11 R[0-9A-Fa-f]{2}$",options:.regularExpression) != nil {
             return JieliROMRoute(name:"GHR AMBIENT 0.11",normal:[customUSB],rom:wl82,needsTankProInputs:false)
+        }
+        if identity.range(of:"^(Galaxia|ELEMENTAL PRO)_(001|002|003|004)$",options:.regularExpression) != nil {
+            return JieliROMRoute(name:identity.hasPrefix("Galaxia") ? "Galaxia stock" : "Elemental Pro stock",normal:[fm1USB],rom:wl82,needsTankProInputs:false)
+        }
+        if identity.range(of:"^ota-(Galaxia|ELEMENTAL PRO)_[0-9]{1,8}$",options:.regularExpression) != nil {
+            return JieliROMRoute(name:"Stereo stock OTA loader",normal:[stereoOTAUSB],rom:wl82,needsTankProInputs:false)
+        }
+        if identity.range(of:"^SDK-Galaxia_[0-9]{1,8}$",options:.regularExpression) != nil {
+            return JieliROMRoute(name:"Galaxia SDK (shared stereo board)",normal:[galaxiaSDKUSB],rom:wl82,needsTankProInputs:false)
         }
         switch identity {
         case "TANK-Gv2_097","TANK-Bv2_099","TANK-B2_099":
@@ -45,8 +58,13 @@ struct JieliROMRoute: Equatable {
     // A single eligible MIDI pair must also be freshly identified by the caller.
     // The shared normal USB IDs alone do not identify a physical model.
     func preflight(_ devices:[JieliUSBDevice])->UInt32? {
+        // SDK and OTA have dedicated IDs: unrelated HUSH hardware may remain
+        // connected. Shared 4C4A:C755 stock mode retains the strict gate.
+        let candidates = normal == [Self.galaxiaSDKUSB] || normal == [Self.stereoOTAUSB]
+            ? devices.filter({normal.contains($0.id) || Self.romIDs.contains($0.id)})
+            : devices.filter({Self.knownNormal.contains($0.id) || Self.romIDs.contains($0.id)})
         guard devices.filter({Self.romIDs.contains($0.id)}).isEmpty,
-              devices.filter({Self.knownNormal.contains($0.id)}).count == 1 else{return nil}
+              candidates.count == 1 else{return nil}
         let matches=devices.filter{normal.contains($0.id)}
         guard matches.count == 1,let match=matches.first,match.location != 0,
               devices.filter({$0.location == match.location}).count == 1 else{return nil}
@@ -68,12 +86,13 @@ struct JieliROMRoute: Equatable {
         return .waiting
     }
     static func describe(_ devices:[JieliUSBDevice])->String {
-        let jieli = devices.filter{$0.id.vendor==0x4c4a}
+        let jieli = devices.filter{$0.id.vendor==0x4c4a || $0.id==galaxiaSDKUSB}
         guard !jieli.isEmpty else{return "No JieLi USB identifiers observed. This is not a hardware recovery capability test."}
         let ids=Dictionary(grouping:jieli,by:{$0.id})
         return ids.keys.sorted{$0.description<$1.description}.map { id in
-            let label = romIDs.contains(id) ? "ROM VID/PID candidate" : "unclassified JieLi USB"
+            let label = romIDs.contains(id) ? "ROM VID/PID candidate" : (id==galaxiaSDKUSB ? "Galaxia SDK application or update loader; identify via MIDI" : (id==fm1USB ? "shared FM-1 / Galaxia / Elemental Pro normal USB candidate; identify via MIDI" : "unclassified JieLi USB"))
             return "\(id.description) · \(ids[id]!.count) · \(label)"
         }.joined(separator:"\n")
     }
 }
+
